@@ -2,13 +2,57 @@
     <string name="app_name">MusicWallpaper</string>
     <string name="app_subtitle">Live Lockscreen Animated Artwork</string>
 
+    <string name="preview_section_label">LIVE PREVIEW</string>
+    <string name="preview_tab_lockscreen">Lockscreen</string>
+    <string name="preview_tab_home">Home Screen</string>
+    <string name="preview_home_blur_badge">Diffused Blur</string>
+    <string name="preview_home_photo_badge">Custom Photo</string>
+
+    <string name="service_status_active">Service Active</string>
+    <string name="service_status_inactive">Wallpaper Inactive</string>
+    <string name="service_status_perm_needed">Permission Needed</string>
+    <string name="btn_configure_wallpaper">Set Live Wallpaper</string>
+
+    <string name="tab_appearance">Appearance</string>
+    <string name="tab_behavior">Behavior</string>
+    <string name="tab_system">System</string>
+
+    <string name="section_shadows_title">Shadows &amp; Gradients</string>
+    <string name="section_diffusion_anim_title">Diffusion &amp; Motion</string>
+    <string name="section_wallpapers_title">Standby &amp; Home Wallpapers</string>
+    <string name="section_playback_title">Playback &amp; Network</string>
+    <string name="section_backup_title">Settings Backup</string>
+    <string name="menu_settings_title">Options &amp; About</string>
+
+    <string name="slider_lock_offset_title">Top Offset (Clock)</string>
+    <string name="slider_lock_offset_sub">Lockscreen only.</string>
+    <string name="slider_home_offset_title">Vertical Position (Home Screen)</string>
+    <string name="slider_home_offset_sub">Home Screen only.</string>
+    <string name="slider_landscape_offset_title">Horizontal Position (Landscape)</string>
+    <string name="slider_landscape_offset_sub">Lockscreen only (landscape / tablet).</string>
+    <string name="slider_blur_title">Blur Intensity</string>
+    <string name="slider_blur_sub">Lockscreen and Home Screen Diffusion.</string>
+    <string name="slider_blur_sat_title">Blur Saturation Boost</string>
+    <string name="slider_blur_sat_sub">Lockscreen and Home Screen Diffusion.</string>
+    <string name="slider_expand_title">Cover Expansion (Lockscreen)</string>
+    <string name="slider_expand_sub">Lockscreen only (up to 95% of screen).</string>
+    <string name="slider_home_expand_title">Cover Expansion (Home Screen)</string>
+    <string name="slider_home_expand_sub">Home Screen only (up to 95% of screen).</string>
+    <string name="slider_dim_title">Cover Dimming</string>
+    <string name="slider_dim_sub">Lockscreen only.</string>
+    <string name="slider_home_brightness_title">Home Diffusion Brightness</string>
+    <string name="slider_home_brightness_sub">Home Screen Diffusion only.</string>
+
+    <string name="chk_force_square_title">Use 1:1 square covers only</string>
+    <string name="chk_force_square_desc">Displays full 1:1 square artwork without side cropping and prioritizes official 1:1 animated covers when available.</string>
+
     <string name="theme_selector_title">App Theme</string>
     <string name="theme_system">System</string>
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
 
-    <string name="card_perm_title">1. Music Detection</string>
-    <string name="card_perm_desc">Detects media playing from any app on your device. Use the exception list below to ignore specific apps (like YouTube or browsers).</string>
+    <string name="card_perm_title">Music Detection</string>
+    <string name="card_perm_desc">Detects media playing from any app on your device. Use the exception list to ignore specific apps (like YouTube or browsers).</string>
     <string name="perm_status_ok">● Permission Granted</string>
     <string name="perm_status_missing">● Permission Required</string>
     <string name="btn_grant_perm">Configure Permission</string>
@@ -33,7 +77,7 @@
     <string name="search_mode_auto">Auto</string>
     <string name="search_mode_offline">Offline</string>
     <string name="search_mode_desc_online">Always searches online for official animated (.m3u8) and high-res covers.</string>
-    <string name="search_mode_desc_auto">Smart mode: uses cached covers normally, but switches directly to local notification artwork on slow or unstable connections.</string>
+    <string name="search_mode_desc_auto">Smart mode (offline-first): shows your player\'s cover immediately on track change, then upgrades to the official online cover once loaded (stays local on slow connections).</string>
     <string name="search_mode_desc_offline">100% Offline: skips all online searches and uses exclusively the cover embedded in your media player notification.</string>
 
     <string name="chk_wifi_only_title">Animated covers on Wi-Fi only</string>
@@ -54,7 +98,7 @@
     <string name="diag_box_empty">No active music detected yet. Play a song on your media player to inspect its metadata.</string>
     <string name="toast_diag_copied">Diagnostic metadata copied to clipboard!</string>
 
-    <string name="card_photo_title">2. Standby &amp; Home Wallpapers</string>
+    <string name="card_photo_title">Standby &amp; Home Wallpapers</string>
     <string name="card_photo_desc">Lockscreen standby photo is displayed automatically after music is paused.</string>
     <string name="btn_pick_photo">Choose Lockscreen Standby Photo</string>
     <string name="status_photo_ok">✅ Custom lockscreen photo active</string>
@@ -64,7 +108,7 @@
 
     <string name="pause_delay_title">Standby delay after pausing</string>
     <string name="chk_keep_cover_title">Keep last album cover when paused</string>
-    <string name="chk_keep_cover_desc">Ignores the standby wallpaper when music stops and keeps the last animated or static cover active on screen.</string>
+    <string name="chk_keep_cover_desc">Ignores the standby wallpaper when music stops and keeps the last animated or static cover active on the Lockscreen.</string>
 
     <string name="chk_lockscreen_only_title">Show music artwork on Lockscreen only</string>
     <string name="chk_lockscreen_only_desc">Use only if your device doesn\'t allow applying MusicWallpaper to the Lockscreen alone. Pick a photo below and apply to \"Home and lock screens\".</string>
@@ -79,7 +123,7 @@
     <string name="status_home_photo_ok">✅ Custom home screen photo active</string>
     <string name="status_home_photo_none">ℹ️ Using lockscreen standby photo as fallback</string>
 
-    <string name="card_pos_title">3. Artwork &amp; Blur Adjustments</string>
+    <string name="card_pos_title">Artwork &amp; Blur Adjustments</string>
     <string name="preview_caption">Live Lockscreen Preview</string>
     <string name="preview_caption_home">Live Home Screen Preview</string>
     <string name="preview_date_sample">Sat, Nov 21</string>
@@ -88,14 +132,18 @@
     <string name="landscape_pos_label_format">Horizontal Position (Landscape / Tablet): %1$d%%</string>
     <string name="blur_label_format">Blur Intensity: %1$d%%</string>
     <string name="blur_sat_label_format">Blur Saturation Boost: %1$d%%</string>
+    <string name="chk_progressive_blur_title">Progressive far diffusion (iOS-style)</string>
+    <string name="chk_progressive_blur_desc">Lockscreen only. Gradually dissolves distant blur behind the clock and footer into a smooth mist.</string>
     <string name="expand_label_format">Cover Expansion (up to 95%% screen): %1$d%%</string>
     <string name="dim_label_format">Cover Dimming: %1$d%%</string>
-    <string name="chk_clock_gradient_title">Top gradient shadow for clock</string>
-    <string name="chk_clock_gradient_desc">Adds a subtle dark vignette at the top of the Lockscreen to improve clock readability on bright album covers.</string>
-    <string name="chk_bottom_gradient_title">Bottom gradient shadow (footer)</string>
-    <string name="chk_bottom_gradient_desc">Adds a subtle dark fade along the bottom 15% of the screen to improve contrast for shortcuts, fingerprint icon, and charging info.</string>
+    <string name="chk_clock_gradient_title">Top gradient shadow (Clock)</string>
+    <string name="chk_clock_gradient_desc">Lockscreen only. Adds a subtle top vignette to improve clock readability on bright covers.</string>
+    <string name="chk_bottom_gradient_title">Bottom gradient shadow (Footer)</string>
+    <string name="chk_bottom_gradient_desc">Lockscreen only. Adds a subtle fade along the bottom 15% for shortcuts and fingerprint icon.</string>
+    <string name="chk_tinted_gradients_title">Tint shadows (iOS-style)</string>
+    <string name="chk_tinted_gradients_desc">Lockscreen only. Uses cover edge tones for a smooth matte finish instead of pure black.</string>
     <string name="chk_static_zoom_title">Subtle zoom animation on static covers</string>
-    <string name="chk_static_zoom_desc">Applies a gentle zoom in/out breathing effect when an album has no animated artwork available.</string>
+    <string name="chk_static_zoom_desc">Lockscreen only. Applies a gentle breathing zoom when an album has no animated artwork.</string>
     <string name="static_zoom_speed_title">Zoom animation speed</string>
     <string name="static_zoom_speed_fast">Fast (8s)</string>
     <string name="static_zoom_speed_medium">Medium (12s)</string>
@@ -152,7 +200,7 @@
     <string name="faq_a4">On Android 13+, sideloaded APKs have Notification Access restricted by default.\n\nOption A — On your phone:\n1. Tap \"Configure Permission\" and select MusicWallpaper (tap OK on the warning).\n2. Open App Info, tap the 3 dots (⋮) in the top-right corner, and select \"Allow restricted settings\".\n3. Return and enable MusicWallpaper normally.\n\nOption B — Via ADB (PC or Shizuku/Termux):\nadb shell appops set com.lucasvinicius.musicwallpaper2 ACCESS_RESTRICTED_SETTINGS allow\n\nadb shell cmd notification allow_listener com.lucasvinicius.musicwallpaper2/com.lucasvinicius.musicwallpaper2.MusicNotificationListener</string>
 
     <string name="faq_q5">5. How do I stop YouTube, Reels, or browsers from changing my wallpaper?</string>
-    <string name="faq_a5">In Card 1 (Music Detection), tap \"Ignored Apps\" and check any video players, social media apps, or browsers you don\'t want MusicWallpaper to track.</string>
+    <string name="faq_a5">In the Behavior tab, tap \"Ignored Apps\" and check any video players, social media apps, or browsers you don\'t want MusicWallpaper to track.</string>
 
     <string name="faq_q6">6. Why are some songs static or take a few seconds to update on slow Wi-Fi?</string>
     <string name="faq_a6">Not all albums have official animated artwork in Apple Music. When unavailable, the app automatically downloads the 1000x1000 static cover or uses your player\'s notification artwork. On slow connections, you can switch Artwork Search Mode to \"Auto\" to fall back instantly to the player\'s cover.</string>

@@ -2,13 +2,57 @@
     <string name="app_name">MusicWallpaper</string>
     <string name="app_subtitle">Capas Animadas na Tela de Bloqueio</string>
 
+    <string name="preview_section_label">PRÉVIA AO VIVO</string>
+    <string name="preview_tab_lockscreen">Tela de Bloqueio</string>
+    <string name="preview_tab_home">Tela Inicial</string>
+    <string name="preview_home_blur_badge">Difusão (Blur)</string>
+    <string name="preview_home_photo_badge">Foto Fixa</string>
+
+    <string name="service_status_active">Serviço Ativo</string>
+    <string name="service_status_inactive">Wallpaper Inativo</string>
+    <string name="service_status_perm_needed">Permissão Pendente</string>
+    <string name="btn_configure_wallpaper">Configurar Live Wallpaper</string>
+
+    <string name="tab_appearance">Aparência</string>
+    <string name="tab_behavior">Comportamento</string>
+    <string name="tab_system">Sistema</string>
+
+    <string name="section_shadows_title">Sombras &amp; Gradientes</string>
+    <string name="section_diffusion_anim_title">Difusão &amp; Animação</string>
+    <string name="section_wallpapers_title">Papéis de Parede</string>
+    <string name="section_playback_title">Reprodução &amp; Rede</string>
+    <string name="section_backup_title">Backup de Configurações</string>
+    <string name="menu_settings_title">Opções e Sobre</string>
+
+    <string name="slider_lock_offset_title">Deslocamento Superior (Relógio)</string>
+    <string name="slider_lock_offset_sub">Apenas na Tela de Bloqueio.</string>
+    <string name="slider_home_offset_title">Posição Vertical (Tela Inicial)</string>
+    <string name="slider_home_offset_sub">Apenas na Tela Inicial.</string>
+    <string name="slider_landscape_offset_title">Posição Horizontal (Paisagem)</string>
+    <string name="slider_landscape_offset_sub">Apenas na Tela de Bloqueio (paisagem / tablet).</string>
+    <string name="slider_blur_title">Intensidade do Blur</string>
+    <string name="slider_blur_sub">Tela de Bloqueio e Difusão da Tela Inicial.</string>
+    <string name="slider_blur_sat_title">Realce de Saturação no Blur</string>
+    <string name="slider_blur_sat_sub">Tela de Bloqueio e Difusão da Tela Inicial.</string>
+    <string name="slider_expand_title">Expansão da Capa (Tela de Bloqueio)</string>
+    <string name="slider_expand_sub">Apenas na Tela de Bloqueio (até 95% da tela).</string>
+    <string name="slider_home_expand_title">Expansão da Capa (Tela Inicial)</string>
+    <string name="slider_home_expand_sub">Apenas na Tela Inicial (até 95% da tela).</string>
+    <string name="slider_dim_title">Escurecimento da Capa</string>
+    <string name="slider_dim_sub">Apenas na Tela de Bloqueio.</string>
+    <string name="slider_home_brightness_title">Brilho da Difusão na Tela Inicial</string>
+    <string name="slider_home_brightness_sub">Apenas na Difusão da Tela Inicial.</string>
+
+    <string name="chk_force_square_title">Usar somente capas na proporção 1:1</string>
+    <string name="chk_force_square_desc">Exibe a capa quadrada inteira sem cortar as laterais e prioriza capas animadas 1:1 oficiais quando disponíveis.</string>
+
     <string name="theme_selector_title">Tema do Aplicativo</string>
     <string name="theme_system">Sistema</string>
     <string name="theme_light">Claro</string>
     <string name="theme_dark">Escuro</string>
 
-    <string name="card_perm_title">1. Detecção de Música</string>
-    <string name="card_perm_desc">Detecta mídias tocando em qualquer app do celular. Use a lista de exceção abaixo para ignorar apps específicos (como YouTube ou navegadores).</string>
+    <string name="card_perm_title">Detecção de Música</string>
+    <string name="card_perm_desc">Detecta mídias tocando em qualquer app do celular. Use a lista de exceção para ignorar apps específicos (como YouTube ou navegadores).</string>
     <string name="perm_status_ok">● Permissão Concedida</string>
     <string name="perm_status_missing">● Permissão Pendente</string>
     <string name="btn_grant_perm">Configurar Permissão</string>
@@ -33,7 +77,7 @@
     <string name="search_mode_auto">Auto</string>
     <string name="search_mode_offline">Offline</string>
     <string name="search_mode_desc_online">Busca sempre online por capas animadas oficiais (.m3u8) e artes em alta resolução.</string>
-    <string name="search_mode_desc_auto">Modo inteligente: usa o cache normalmente, mas vai direto para a capa da notificação em conexões lentas ou instáveis.</string>
+    <string name="search_mode_desc_auto">Modo inteligente: exibe imediatamente a capa do player ao trocar de música e atualiza para a capa oficial online assim que carregar (mantém a local em redes lentas).</string>
     <string name="search_mode_desc_offline">100% Offline: ignora buscas online e usa exclusivamente a arte local enviada pela notificação do player.</string>
 
     <string name="chk_wifi_only_title">Capas animadas apenas no Wi-Fi</string>
@@ -54,7 +98,7 @@
     <string name="diag_box_empty">Nenhuma música detectada ainda. Coloque uma música para tocar para inspecionar os metadados enviados pelo player.</string>
     <string name="toast_diag_copied">Metadados de diagnóstico copiados!</string>
 
-    <string name="card_photo_title">2. Papéis de Parede (Bloqueio e Inicial)</string>
+    <string name="card_photo_title">Papéis de Parede (Bloqueio e Inicial)</string>
     <string name="card_photo_desc">A foto de espera da tela de bloqueio é exibida automaticamente após pausar a música.</string>
     <string name="btn_pick_photo">Escolher Foto da Tela de Bloqueio</string>
     <string name="status_photo_ok">✅ Foto da tela de bloqueio ativa</string>
@@ -64,7 +108,7 @@
 
     <string name="pause_delay_title">Tempo de espera ao pausar</string>
     <string name="chk_keep_cover_title">Manter última capa quando a música parar</string>
-    <string name="chk_keep_cover_desc">Ignora a foto de espera ao pausar e mantém a última capa (animada ou estática) ativa na tela de bloqueio.</string>
+    <string name="chk_keep_cover_desc">Ignora a foto de espera ao pausar e mantém a última capa (animada ou estática) ativa na Tela de Bloqueio.</string>
 
     <string name="chk_lockscreen_only_title">Exibir música apenas na Tela de Bloqueio</string>
     <string name="chk_lockscreen_only_desc">Use apenas se seu aparelho não permitir aplicar o MusicWallpaper só na tela de bloqueio. Escolha a foto abaixo e aplique em \"Tela inicial e tela de bloqueio\".</string>
@@ -79,7 +123,7 @@
     <string name="status_home_photo_ok">✅ Foto da tela inicial personalizada ativa</string>
     <string name="status_home_photo_none">ℹ️ Usando a foto de espera como padrão</string>
 
-    <string name="card_pos_title">3. Ajustes da Capa e Blur</string>
+    <string name="card_pos_title">Ajustes da Capa e Blur</string>
     <string name="preview_caption">Prévia da Tela de Bloqueio</string>
     <string name="preview_caption_home">Prévia da Tela Inicial</string>
     <string name="preview_date_sample">Sáb, 21 Nov</string>
@@ -88,14 +132,18 @@
     <string name="landscape_pos_label_format">Posição Horizontal (Paisagem / Tablet): %1$d%%</string>
     <string name="blur_label_format">Intensidade do Blur: %1$d%%</string>
     <string name="blur_sat_label_format">Realce de Saturação no Blur: %1$d%%</string>
+    <string name="chk_progressive_blur_title">Difusão progressiva à distância (estilo iOS)</string>
+    <string name="chk_progressive_blur_desc">Apenas na Tela de Bloqueio. Dissolve o blur distante atrás do relógio e do rodapé em uma névoa lisa.</string>
     <string name="expand_label_format">Expansão da Capa (até 95%% da tela): %1$d%%</string>
     <string name="dim_label_format">Escurecimento da Capa (Dimmer): %1$d%%</string>
-    <string name="chk_clock_gradient_title">Sombra superior para o relógio</string>
-    <string name="chk_clock_gradient_desc">Aplica um degradê escuro suave no topo da Tela de Bloqueio para melhorar a leitura do relógio em capas claras.</string>
-    <string name="chk_bottom_gradient_title">Sombra inferior sutil (rodapé)</string>
-    <string name="chk_bottom_gradient_desc">Aplica um degradê escuro suave nos 15% inferiores da tela para melhorar o contraste dos atalhos, ícone da digital e texto de carregamento.</string>
+    <string name="chk_clock_gradient_title">Sombra Superior (Relógio)</string>
+    <string name="chk_clock_gradient_desc">Apenas na Tela de Bloqueio. Aplica um degradê suave no topo para melhorar a leitura do relógio em capas claras.</string>
+    <string name="chk_bottom_gradient_title">Sombra Inferior (Rodapé)</string>
+    <string name="chk_bottom_gradient_desc">Apenas na Tela de Bloqueio. Aplica um degradê suave nos 15% inferiores para atalhos e digital.</string>
+    <string name="chk_tinted_gradients_title">Tingir Sombras (Estilo iOS)</string>
+    <string name="chk_tinted_gradients_desc">Apenas na Tela de Bloqueio. Usa tons da capa nas bordas em vez de preto puro.</string>
     <string name="chk_static_zoom_title">Animação suave em capas estáticas (Zoom)</string>
-    <string name="chk_static_zoom_desc">Aplica um efeito lento de aproximação e afastamento quando o álbum não possui capa animada.</string>
+    <string name="chk_static_zoom_desc">Apenas na Tela de Bloqueio. Aplica efeito lento de aproximação e afastamento quando o álbum não tem capa animada.</string>
     <string name="static_zoom_speed_title">Velocidade da animação de zoom</string>
     <string name="static_zoom_speed_fast">Rápida (8s)</string>
     <string name="static_zoom_speed_medium">Média (12s)</string>
@@ -152,7 +200,7 @@
     <string name="faq_a4">No Android 13+, APKs instalados fora da Play Store têm essa permissão bloqueada por padrão.\n\nOpção A — Pelo celular:\n1. Toque em \"Configurar Permissão\" e selecione MusicWallpaper (toque em OK no aviso).\n2. Abra Informações do App, toque nos 3 pontinhos (⋮) no canto superior direito e escolha \"Permitir configurações restritas\".\n3. Volte e ative o MusicWallpaper normalmente.\n\nOpção B — Via ADB (PC ou Shizuku/Termux):\nadb shell appops set com.lucasvinicius.musicwallpaper2 ACCESS_RESTRICTED_SETTINGS allow\n\nadb shell cmd notification allow_listener com.lucasvinicius.musicwallpaper2/com.lucasvinicius.musicwallpaper2.MusicNotificationListener</string>
 
     <string name="faq_q5">5. Como evitar que vídeos do YouTube, Reels ou navegadores troquem a capa do papel de parede?</string>
-    <string name="faq_a5">No Cartão 1 (Detecção de Música), toque em \"Apps Ignorados\" e marque os aplicativos de vídeo, redes sociais ou navegadores que você não deseja monitorar.</string>
+    <string name="faq_a5">Na aba Comportamento, toque em \"Apps Ignorados\" e marque os aplicativos de vídeo, redes sociais ou navegadores que você não deseja monitorar.</string>
 
     <string name="faq_q6">6. Por que algumas músicas ficam estáticas ou demoram alguns segundos no Wi-Fi lento?</string>
     <string name="faq_a6">Nem todos os álbuns possuem arte animada oficial na Apple Music. Quando não há vídeo, o app baixa a capa estática 1000x1000 ou usa a arte da notificação. Em conexões lentas, você pode deixar o Modo de Busca em \"Auto\" para usar imediatamente a capa do player.</string>

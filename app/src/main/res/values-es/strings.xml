@@ -2,12 +2,56 @@
     <string name="app_name">MusicWallpaper</string>
     <string name="app_subtitle">Portadas Animadas en la Pantalla de Bloqueo</string>
 
+    <string name="preview_section_label">VISTA PREVIA EN VIVO</string>
+    <string name="preview_tab_lockscreen">Pantalla de Bloqueo</string>
+    <string name="preview_tab_home">Pantalla de Inicio</string>
+    <string name="preview_home_blur_badge">Difusión (Blur)</string>
+    <string name="preview_home_photo_badge">Foto Fija</string>
+
+    <string name="service_status_active">Servicio Activo</string>
+    <string name="service_status_inactive">Fondo Inactivo</string>
+    <string name="service_status_perm_needed">Permiso Pendiente</string>
+    <string name="btn_configure_wallpaper">Configurar Live Wallpaper</string>
+
+    <string name="tab_appearance">Apariencia</string>
+    <string name="tab_behavior">Comportamiento</string>
+    <string name="tab_system">Sistema</string>
+
+    <string name="section_shadows_title">Sombras y Degradados</string>
+    <string name="section_diffusion_anim_title">Difusión y Animación</string>
+    <string name="section_wallpapers_title">Fondos de Pantalla</string>
+    <string name="section_playback_title">Reproducción y Red</string>
+    <string name="section_backup_title">Copia de Seguridad</string>
+    <string name="menu_settings_title">Opciones y Acerca de</string>
+
+    <string name="slider_lock_offset_title">Desplazamiento Superior (Reloj)</string>
+    <string name="slider_lock_offset_sub">Solo en la Pantalla de Bloqueo.</string>
+    <string name="slider_home_offset_title">Posición Vertical (Inicio)</string>
+    <string name="slider_home_offset_sub">Solo en la Pantalla de Inicio.</string>
+    <string name="slider_landscape_offset_title">Posición Horizontal (Horizontal)</string>
+    <string name="slider_landscape_offset_sub">Solo en la Pantalla de Bloqueo (horizontal / tablet).</string>
+    <string name="slider_blur_title">Intensidad del Blur</string>
+    <string name="slider_blur_sub">Pantalla de Bloqueo y Difusión en Inicio.</string>
+    <string name="slider_blur_sat_title">Realce de Saturación en Blur</string>
+    <string name="slider_blur_sat_sub">Pantalla de Bloqueo y Difusión en Inicio.</string>
+    <string name="slider_expand_title">Expansión de Portada (Bloqueo)</string>
+    <string name="slider_expand_sub">Solo en la Pantalla de Bloqueo (hasta 95% de la pantalla).</string>
+    <string name="slider_home_expand_title">Expansión de Portada (Inicio)</string>
+    <string name="slider_home_expand_sub">Solo en la Pantalla de Inicio (hasta 95% de la pantalla).</string>
+    <string name="slider_dim_title">Oscurecimiento de Portada</string>
+    <string name="slider_dim_sub">Solo en la Pantalla de Bloqueo.</string>
+    <string name="slider_home_brightness_title">Brillo de Difusión en Inicio</string>
+    <string name="slider_home_brightness_sub">Solo en la Difusión de Inicio.</string>
+
+    <string name="chk_force_square_title">Usar solo portadas en proporción 1:1</string>
+    <string name="chk_force_square_desc">Muestra la portada cuadrada completa sin recortar los lados y prioriza portadas animadas 1:1 oficiales cuando estén disponibles.</string>
+
     <string name="theme_selector_title">Tema de la Aplicación</string>
     <string name="theme_system">Sistema</string>
     <string name="theme_light">Claro</string>
     <string name="theme_dark">Oscuro</string>
 
-    <string name="card_perm_title">1. Detección de Música</string>
+    <string name="card_perm_title">Detección de Música</string>
     <string name="card_perm_desc">Detecta el contenido multimedia que suena en cualquier app del dispositivo. Usa la lista de excepciones para ignorar apps específicas (como YouTube o navegadores).</string>
     <string name="perm_status_ok">● Permiso Concedido</string>
     <string name="perm_status_missing">● Permiso Pendiente</string>
@@ -33,7 +77,7 @@
     <string name="search_mode_auto">Auto</string>
     <string name="search_mode_offline">Offline</string>
     <string name="search_mode_desc_online">Busca siempre en línea portadas animadas oficiales (.m3u8) y artes en alta resolución.</string>
-    <string name="search_mode_desc_auto">Modo inteligente: usa la caché normalmente, pero pasa directo a la portada de la notificación en conexiones lentas o inestables.</string>
+    <string name="search_mode_desc_auto">Modo inteligente: muestra al instante la portada del reproductor al cambiar de canción y actualiza a la portada oficial en línea al cargarla (mantiene la local en redes lentas).</string>
     <string name="search_mode_desc_offline">100% Offline: omite búsquedas en línea y usa exclusivamente la portada incluida en la notificación de tu reproductor.</string>
 
     <string name="chk_wifi_only_title">Portadas animadas solo por Wi-Fi</string>
@@ -54,7 +98,7 @@
     <string name="diag_box_empty">Aún no se detecta música activa. Reproduce una canción en tu reproductor para inspeccionar sus metadatos.</string>
     <string name="toast_diag_copied">¡Metadatos de diagnóstico copiados!</string>
 
-    <string name="card_photo_title">2. Fondos de Espera y Pantalla de Inicio</string>
+    <string name="card_photo_title">Fondos de Espera y Pantalla de Inicio</string>
     <string name="card_photo_desc">La foto de espera de la pantalla de bloqueo se muestra automáticamente al pausar la música.</string>
     <string name="btn_pick_photo">Elegir Foto de Pantalla de Bloqueo</string>
     <string name="status_photo_ok">✅ Foto personalizada de bloqueo activa</string>
@@ -64,7 +108,7 @@
 
     <string name="pause_delay_title">Tiempo de espera al pausar</string>
     <string name="chk_keep_cover_title">Mantener la última portada al pausar</string>
-    <string name="chk_keep_cover_desc">Ignora el fondo de espera cuando la música se detiene y mantiene activa la última portada animada o estática.</string>
+    <string name="chk_keep_cover_desc">Ignora el fondo de espera cuando la música se detiene y mantiene activa la última portada en la Pantalla de Bloqueo.</string>
 
     <string name="chk_lockscreen_only_title">Mostrar música solo en la Pantalla de Bloqueo</string>
     <string name="chk_lockscreen_only_desc">Úsalo solo si tu dispositivo no permite aplicar MusicWallpaper únicamente en la pantalla de bloqueo. Elige una foto abajo y aplícalo en \"Pantalla de inicio y bloqueo\".</string>
@@ -79,7 +123,7 @@
     <string name="status_home_photo_ok">✅ Foto personalizada de inicio activa</string>
     <string name="status_home_photo_none">ℹ️ Usando la foto de bloqueo como respaldo</string>
 
-    <string name="card_pos_title">3. Ajustes de Portada y Blur</string>
+    <string name="card_pos_title">Ajustes de Portada y Blur</string>
     <string name="preview_caption">Vista Previa de Pantalla de Bloqueo</string>
     <string name="preview_caption_home">Vista Previa de Pantalla de Inicio</string>
     <string name="preview_date_sample">Sáb, 21 Nov</string>
@@ -88,14 +132,18 @@
     <string name="landscape_pos_label_format">Posición Horizontal (Horizontal / Tablet): %1$d%%</string>
     <string name="blur_label_format">Intensidad del Blur: %1$d%%</string>
     <string name="blur_sat_label_format">Realce de Saturación en Blur: %1$d%%</string>
+    <string name="chk_progressive_blur_title">Difusión progresiva a distancia (estilo iOS)</string>
+    <string name="chk_progressive_blur_desc">Solo en Pantalla de Bloqueo. Disuelve gradualmente el desenfoque lejano detrás del reloj y el pie en una neblina suave.</string>
     <string name="expand_label_format">Expansión de Portada (hasta 95%%): %1$d%%</string>
     <string name="dim_label_format">Oscurecimiento de Portada (Dimmer): %1$d%%</string>
-    <string name="chk_clock_gradient_title">Sombra superior para el reloj</string>
-    <string name="chk_clock_gradient_desc">Añade un degradado oscuro sutil en la parte superior para mejorar la lectura del reloj en portadas claras.</string>
-    <string name="chk_bottom_gradient_title">Sombra inferior sutil (pie)</string>
-    <string name="chk_bottom_gradient_desc">Añade un degradado oscuro suave en el 15% inferior de la pantalla para mejorar el contraste de accesos directos, huella e información de carga.</string>
+    <string name="chk_clock_gradient_title">Sombra Superior (Reloj)</string>
+    <string name="chk_clock_gradient_desc">Solo en Pantalla de Bloqueo. Añade un degradado suave arriba para mejorar la lectura del reloj en portadas claras.</string>
+    <string name="chk_bottom_gradient_title">Sombra Inferior (Pie)</string>
+    <string name="chk_bottom_gradient_desc">Solo en Pantalla de Bloqueo. Añade un degradado suave en el 15% inferior para accesos directos y huella.</string>
+    <string name="chk_tinted_gradients_title">Teñir Sombras (Estilo iOS)</string>
+    <string name="chk_tinted_gradients_desc">Solo en Pantalla de Bloqueo. Usa tonos de la portada en los bordes en lugar de negro puro.</string>
     <string name="chk_static_zoom_title">Animación suave en portadas estáticas (Zoom)</string>
-    <string name="chk_static_zoom_desc">Aplica un efecto lento de acercamiento y alejamiento cuando un álbum no tiene portada animada.</string>
+    <string name="chk_static_zoom_desc">Solo en Pantalla de Bloqueo. Aplica un efecto lento de acercamiento y alejamiento cuando no hay portada animada.</string>
     <string name="static_zoom_speed_title">Velocidad de animación de zoom</string>
     <string name="static_zoom_speed_fast">Rápida (8s)</string>
     <string name="static_zoom_speed_medium">Media (12s)</string>
@@ -152,7 +200,7 @@
     <string name="faq_a4">En Android 13+, los APK instalados fuera de Play Store tienen restringido el Acceso a Notificaciones por defecto.\n\nOpción A — Desde el teléfono:\n1. Toca \"Configurar Permiso\" y selecciona MusicWallpaper (pulsa OK en el aviso).\n2. Abre Información de la App, pulsa los 3 puntos (⋮) arriba a la derecha y elige \"Permitir ajustes restringidos\".\n3. Vuelve atrás y activa MusicWallpaper normalmente.\n\nOpción B — Vía ADB (PC o Shizuku/Termux):\nadb shell appops set com.lucasvinicius.musicwallpaper2 ACCESS_RESTRICTED_SETTINGS allow\n\nadb shell cmd notification allow_listener com.lucasvinicius.musicwallpaper2/com.lucasvinicius.musicwallpaper2.MusicNotificationListener</string>
 
     <string name="faq_q5">5. ¿Cómo evito que YouTube, Reels o navegadores cambien mi fondo de pantalla?</string>
-    <string name="faq_a5">En la Tarjeta 1 (Detección de Música), toca \"Apps Ignoradas\" y marca las aplicaciones de video, redes sociales o navegadores que no quieras que MusicWallpaper detecte.</string>
+    <string name="faq_a5">En la pestaña Comportamiento, toca \"Apps Ignoradas\" y marca las aplicaciones de video, redes sociales o navegadores que no quieras que MusicWallpaper detecte.</string>
 
     <string name="faq_q6">6. ¿Por qué algunas canciones aparecen estáticas o tardan unos segundos en actualizarse con Wi-Fi lento?</string>
     <string name="faq_a6">No todos los álbumes tienen portada animada oficial en Apple Music. Cuando no existe, la app descarga la portada estática 1000x1000 o usa la de la notificación. En conexiones lentas, puedes cambiar el Modo de Búsqueda a \"Auto\" para usar al instante la portada del reproductor.</string>
