@@ -366,11 +366,13 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var homeUseAlbumBlur: Boolean = false
         private var pixelDynamicColorsEnabled: Boolean = false
 
-        // Verificação de atualização em segundo plano (1x a cada 24h, 1 notificação por versão)
+        // Verificação de atualização em segundo plano (a cada 12h, 1 notificação por versão)
         private var updateNotificationsEnabled: Boolean = false
         @Volatile
         private var isBgUpdateCheckRunning: Boolean = false
-        private val bgUpdateIntervalMs = 24L * 60L * 60L * 1000L
+        private var lastBgUpdateAttemptRealtimeMs: Long = 0L
+        private val bgUpdateIntervalMs = 12L * 60L * 60L * 1000L
+        private val bgUpdateRetryBackoffMs = 15L * 60L * 1000L
 
         // Controle da animação suave de Zoom (1.00x <-> 1.06x / 1.08x / 1.10x) em capas estáticas (~30 FPS)
         private var currentStaticZoom = 1.0f
@@ -1092,12 +1094,17 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
 
             val prefs = getSharedPreferences("wallpaper_prefs", MODE_PRIVATE)
-            val now = System.currentTimeMillis()
+            val nowWall = System.currentTimeMillis()
             val lastCheck = prefs.getLong("last_bg_update_check_ms", 0L)
-            if (now - lastCheck < bgUpdateIntervalMs) return
+            if (nowWall - lastCheck < bgUpdateIntervalMs) return
+
+            val nowRealtime = SystemClock.elapsedRealtime()
+            if (lastBgUpdateAttemptRealtimeMs != 0L && (nowRealtime - lastBgUpdateAttemptRealtimeMs) < bgUpdateRetryBackoffMs) {
+                return
+            }
 
             isBgUpdateCheckRunning = true
-            prefs.edit().putLong("last_bg_update_check_ms", now).apply()
+            lastBgUpdateAttemptRealtimeMs = nowRealtime
 
             thread {
                 try {
@@ -1116,6 +1123,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                     }
 
                     if (conn.responseCode in 200..299) {
+                        prefs.edit().putLong("last_bg_update_check_ms", System.currentTimeMillis()).apply()
                         val json = JSONObject(conn.inputStream.bufferedReader().readText())
                         val latestTag = json.optString("tag_name", "").removePrefix("v").removePrefix("V").trim()
                         val releaseUrl = json.optString("html_url", "https://github.com/lviniciuss-maker/MusicWallpaper-v2/releases")

@@ -145,6 +145,11 @@ class MainActivity : AppCompatActivity() {
     private var activeTabIndex = 0
     private var isPreviewHomeMode = false
 
+    @Volatile
+    private var isUpdateCheckInProgress = false
+    private var activeUpdateDialog: AlertDialog? = null
+    private var suppressNextAutoUpdateCheck = false
+
     private var serviceStatusDot: View? = null
     private var serviceStatusText: TextView? = null
     private var serviceStatusPill: LinearLayout? = null
@@ -414,6 +419,7 @@ class MainActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
         outState.putInt("active_tab_index", activeTabIndex)
         outState.putBoolean("is_preview_home_mode", isPreviewHomeMode)
+        outState.putBoolean("suppress_next_auto_update_check", suppressNextAutoUpdateCheck)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -425,6 +431,7 @@ class MainActivity : AppCompatActivity() {
         if (savedInstanceState != null) {
             activeTabIndex = savedInstanceState.getInt("active_tab_index", 0).coerceIn(0, 2)
             isPreviewHomeMode = savedInstanceState.getBoolean("is_preview_home_mode", false)
+            suppressNextAutoUpdateCheck = savedInstanceState.getBoolean("suppress_next_auto_update_check", false)
         }
 
         val prefs = getSharedPreferences("wallpaper_prefs", MODE_PRIVATE)
@@ -761,8 +768,10 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 if (!isNotificationListenerEnabled()) {
                     try {
+                        suppressNextAutoUpdateCheck = true
                         startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                     } catch (_: Exception) {
+                        suppressNextAutoUpdateCheck = false
                         Toast.makeText(this@MainActivity, getString(R.string.toast_error_generic), Toast.LENGTH_SHORT).show()
                     }
                 } else {
@@ -1852,8 +1861,10 @@ class MainActivity : AppCompatActivity() {
         val btnPermission = createSecondaryButton(getString(R.string.btn_grant_perm)).apply {
             setOnClickListener {
                 try {
+                    suppressNextAutoUpdateCheck = true
                     startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                 } catch (_: Exception) {
+                    suppressNextAutoUpdateCheck = false
                     Toast.makeText(this@MainActivity, getString(R.string.toast_error_generic), Toast.LENGTH_SHORT).show()
                 }
             }
@@ -1884,6 +1895,7 @@ class MainActivity : AppCompatActivity() {
                     prefs.edit().putBoolean("update_notifications_enabled", true).apply()
                     notifySettingsChanged()
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    suppressNextAutoUpdateCheck = true
                     ActivityCompat.requestPermissions(
                         this,
                         arrayOf(Manifest.permission.POST_NOTIFICATIONS),
@@ -1956,6 +1968,7 @@ class MainActivity : AppCompatActivity() {
             }
             setOnClickListener {
                 try {
+                    suppressNextAutoUpdateCheck = true
                     val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type = "application/json"
@@ -1964,6 +1977,7 @@ class MainActivity : AppCompatActivity() {
                     @Suppress("DEPRECATION")
                     startActivityForResult(intent, exportSettingsRequest)
                 } catch (_: Exception) {
+                    suppressNextAutoUpdateCheck = false
                     Toast.makeText(this@MainActivity, getString(R.string.toast_export_error), Toast.LENGTH_SHORT).show()
                 }
             }
@@ -1975,6 +1989,7 @@ class MainActivity : AppCompatActivity() {
             }
             setOnClickListener {
                 try {
+                    suppressNextAutoUpdateCheck = true
                     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type = "*/*"
@@ -1983,6 +1998,7 @@ class MainActivity : AppCompatActivity() {
                     @Suppress("DEPRECATION")
                     startActivityForResult(intent, importSettingsRequest)
                 } catch (_: Exception) {
+                    suppressNextAutoUpdateCheck = false
                     Toast.makeText(this@MainActivity, getString(R.string.toast_import_error), Toast.LENGTH_SHORT).show()
                 }
             }
@@ -2081,12 +2097,11 @@ class MainActivity : AppCompatActivity() {
         updateDiagnosticUI()
         updateCacheSizeUI()
         loadLatestCachedCoverForPreview()
-
-        checkForGitHubUpdates(isManualCheck = false)
     }
 
     private fun openLiveWallpaperPicker() {
         try {
+            suppressNextAutoUpdateCheck = true
             val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
                 putExtra(
                     WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
@@ -2095,18 +2110,21 @@ class MainActivity : AppCompatActivity() {
             }
             startActivity(intent)
         } catch (_: Exception) {
+            suppressNextAutoUpdateCheck = false
             Toast.makeText(this, getString(R.string.toast_error_generic), Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun pickImage(requestCode: Int) {
         try {
+            suppressNextAutoUpdateCheck = true
             val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
                 type = "image/*"
             }
             @Suppress("DEPRECATION")
             startActivityForResult(Intent.createChooser(intent, getString(R.string.chooser_title)), requestCode)
         } catch (_: Exception) {
+            suppressNextAutoUpdateCheck = false
             Toast.makeText(this, getString(R.string.toast_error_generic), Toast.LENGTH_SHORT).show()
         }
     }
@@ -2197,6 +2215,7 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     if (mode != currentThemeMode) {
                         prefs.edit().putInt("app_theme_mode", mode).apply()
+                        suppressNextAutoUpdateCheck = true
                         dialogRef[0]?.dismiss()
                         recreate()
                     }
@@ -3660,6 +3679,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     notifySettingsChanged()
                     Toast.makeText(this, getString(R.string.toast_import_success), Toast.LENGTH_SHORT).show()
+                    suppressNextAutoUpdateCheck = true
                     recreate()
                 }
             } catch (_: Throwable) {
@@ -3752,8 +3772,10 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(14), dp(12), dp(14), dp(12))
             setOnClickListener {
                 try {
+                    suppressNextAutoUpdateCheck = true
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(paypalDonateUrl)))
                 } catch (_: Exception) {
+                    suppressNextAutoUpdateCheck = false
                     Toast.makeText(this@MainActivity, getString(R.string.toast_error_generic), Toast.LENGTH_SHORT).show()
                 }
             }
@@ -3979,6 +4001,12 @@ class MainActivity : AppCompatActivity() {
             val filter = IntentFilter("com.lucasvinicius.musicwallpaper2.ACTION_DEBUG_METADATA_UPDATED")
             ContextCompat.registerReceiver(this, debugUpdateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         } catch (_: Throwable) {}
+
+        if (suppressNextAutoUpdateCheck) {
+            suppressNextAutoUpdateCheck = false
+        } else {
+            checkForGitHubUpdates(isManualCheck = false)
+        }
     }
 
     override fun onStop() {
@@ -3986,6 +4014,12 @@ class MainActivity : AppCompatActivity() {
         try {
             unregisterReceiver(debugUpdateReceiver)
         } catch (_: Throwable) {}
+    }
+
+    override fun onDestroy() {
+        activeUpdateDialog?.dismiss()
+        activeUpdateDialog = null
+        super.onDestroy()
     }
 
     private fun updateDiagnosticUI() {
@@ -4079,11 +4113,13 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton(getString(R.string.btn_done), null)
             .setPositiveButton(getString(R.string.btn_open_app_info)) { _, _ ->
                 try {
+                    suppressNextAutoUpdateCheck = true
                     val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                         data = Uri.fromParts("package", packageName, null)
                     }
                     startActivity(intent)
                 } catch (_: Exception) {
+                    suppressNextAutoUpdateCheck = false
                     Toast.makeText(this, getString(R.string.toast_error_generic), Toast.LENGTH_SHORT).show()
                 }
             }
@@ -4118,6 +4154,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun checkForGitHubUpdates(isManualCheck: Boolean) {
+        if (activeUpdateDialog?.isShowing == true) return
+        if (isUpdateCheckInProgress && !isManualCheck) return
+        isUpdateCheckInProgress = true
+
         val currentVersion = getInstalledVersionName()
         thread {
             try {
@@ -4149,15 +4189,8 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     if (latestTag.isNotEmpty() && isNewerVersion(currentVersion, latestTag)) {
-                        val prefs = getSharedPreferences("wallpaper_prefs", MODE_PRIVATE)
-                        val lastDismissed = prefs.getString("dismissed_update_tag", "")
-
-                        if (!isManualCheck && lastDismissed == latestTag) {
-                            return@thread
-                        }
-
                         runOnUiThread {
-                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            if (isFinishing || isDestroyed || activeUpdateDialog?.isShowing == true) return@runOnUiThread
                             val fullNotes = releaseNotes.ifEmpty { "Melhorias de desempenho e estabilidade." }
 
                             val dialogContainer = LinearLayout(this).apply {
@@ -4205,18 +4238,25 @@ class MainActivity : AppCompatActivity() {
                             val dialog = AlertDialog.Builder(this)
                                 .setView(dialogContainer)
                                 .setNegativeButton(getString(R.string.btn_later)) { d, _ ->
-                                    prefs.edit().putString("dismissed_update_tag", latestTag).apply()
                                     d.dismiss()
                                 }
                                 .setPositiveButton(getString(R.string.btn_download_update)) { _, _ ->
                                     try {
+                                        suppressNextAutoUpdateCheck = true
                                         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)))
                                     } catch (_: Exception) {
+                                        suppressNextAutoUpdateCheck = false
                                         Toast.makeText(this, getString(R.string.toast_error_generic), Toast.LENGTH_SHORT).show()
                                     }
                                 }
                                 .create()
 
+                            dialog.setOnDismissListener {
+                                if (activeUpdateDialog === dialog) {
+                                    activeUpdateDialog = null
+                                }
+                            }
+                            activeUpdateDialog = dialog
                             dialog.show()
                             styleThemeDialog(dialog)
                         }
@@ -4236,6 +4276,8 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(this, getString(R.string.toast_update_check_error), Toast.LENGTH_SHORT).show()
                     }
                 }
+            } finally {
+                isUpdateCheckInProgress = false
             }
         }
     }

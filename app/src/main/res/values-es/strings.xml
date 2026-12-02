@@ -63,7 +63,7 @@
     <string name="restricted_help_msg">Al instalar un APK fuera de Play Store, Android bloquea el Acceso a Notificaciones por defecto:\n\n1. Toca primero en \"Configurar Permiso\" y selecciona MusicWallpaper (aparecerá un aviso de Ajuste Restringido — toca OK).\n\n2. Toca \"Abrir Información de la App\" abajo, pulsa los 3 puntos (⋮) en la esquina superior derecha y selecciona \"Permitir ajustes restringidos\".\n\n3. ¡Vuelve aquí y activa \"Configurar Permiso\" normalmente!</string>
     <string name="btn_open_app_info">Abrir Información de la App</string>
     <string name="chk_update_notif_title">Avisar cuando haya una nueva actualización</string>
-    <string name="chk_update_notif_desc">Consulta GitHub 1 vez al día en segundo plano y envía una sola notificación por nueva versión.</string>
+    <string name="chk_update_notif_desc">Consulta GitHub cada 12 horas en segundo plano y envía una sola notificación por nueva versión.</string>
     <string name="toast_notif_perm_denied">Permiso de notificaciones denegado. Los avisos fueron desactivados.</string>
     <string name="notif_channel_updates_name">Actualizaciones de la App</string>
     <string name="notif_channel_updates_desc">Avisa una única vez cuando se publica una nueva versión de MusicWallpaper en GitHub.</string>
