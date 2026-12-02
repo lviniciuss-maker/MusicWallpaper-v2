@@ -29,14 +29,15 @@ MusicWallpaper is free, open-source, and ad-free. If you enjoy using it and want
 
 ---
 
-## ✨ What's New in v3.0
+## ✨ What's New in v3.0 / v3.0.1
 
-* **Material Expressive UI Redesign:** Fixed real-time **Live Preview Stage** pinned at the top across all tabs (**Appearance**, **Behavior**, **System**) with instant **Lockscreen / Home Screen** simulation.
-* **Cover-Driven Dynamic Palette:** The app automatically extracts accent and surface colors from your latest cached album cover in both Light and Dark themes.
-* **Progressive Far Diffusion (iOS-style):** Optional lightweight atmospheric blur stage (`64×85`) that dissolves distant blur areas behind the clock and footer into a smooth color mist without altering the cover transition seam.
-* **Tinted Edge Shadows (iOS-style):** Optional matte-tinted top and bottom gradients sampled directly from the album cover's edges instead of pure black.
+* **Material Expressive UI Redesign:** Fixed real-time **Live Preview Stage** pinned at the top across all tabs (**Appearance**, **Behavior**, **System**) with instant **Lockscreen / Home Screen** simulation that reacts live to blur intensity, framing, and shadow tinting.
+* **Cover-Driven Dynamic Palette:** Automatically extracts accent and surface colors from your latest cached album cover in both Light and Dark themes.
+* **Independent Lockscreen & Home Screen Blur (`20%–100%`):** Separate sliders for Lockscreen and Home Screen blur intensity with a calibrated quadratic curve—preserving the rich blur at `100%` while letting mirrored cover/video motion show through cleanly at lower values (`20%–50%`).
+* **Enhanced Tinted Edge Shadows (iOS-style):** Optional matte-tinted top and bottom gradients that blend edge samples with the album's dominant color for vivid yet readable clock and footer contrast instead of pure black.
+* **Progressive Far Diffusion (iOS-style):** Optional lightweight atmospheric blur stage (`64×85`) that dissolves distant blur areas behind the clock and footer into a smooth color mist, scaling gracefully with your blur intensity setting.
 * **1:1 Square Cover Mode:** Option to display full `1:1` square covers without side cropping, automatically prioritizing official `1:1` animated `.m3u8` streams when available.
-* **Independent Home Screen Cover Expansion:** Customize vertical position and cover expansion independently for Lockscreen and Home Screen with a synchronized `260ms` unlock animation.
+* **Independent Home Screen Framing:** Customize vertical position, blur intensity, and cover expansion independently for Lockscreen and Home Screen with a synchronized `260ms` unlock animation.
 * **Offline-First Auto Mode:** Shows your media player's local cover immediately on track change, then upgrades smoothly (`350ms` crossfade) to the official online animated or `1000×1000` artwork—staying seamlessly local on slow or unstable networks.
 
 ---
