@@ -30,8 +30,10 @@
     <string name="slider_home_offset_sub">Apenas na Tela Inicial.</string>
     <string name="slider_landscape_offset_title">Posição Horizontal (Paisagem)</string>
     <string name="slider_landscape_offset_sub">Apenas na Tela de Bloqueio (paisagem / tablet).</string>
-    <string name="slider_blur_title">Intensidade do Blur</string>
-    <string name="slider_blur_sub">Tela de Bloqueio e Difusão da Tela Inicial.</string>
+    <string name="slider_blur_title">Intensidade do Blur (Tela de Bloqueio)</string>
+    <string name="slider_blur_sub">Apenas na Tela de Bloqueio.</string>
+    <string name="slider_home_blur_title">Intensidade do Blur (Tela Inicial)</string>
+    <string name="slider_home_blur_sub">Apenas na Tela Inicial (capa e Difusão).</string>
     <string name="slider_blur_sat_title">Realce de Saturação no Blur</string>
     <string name="slider_blur_sat_sub">Tela de Bloqueio e Difusão da Tela Inicial.</string>
     <string name="slider_expand_title">Expansão da Capa (Tela de Bloqueio)</string>

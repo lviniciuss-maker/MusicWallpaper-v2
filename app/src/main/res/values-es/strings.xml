@@ -30,8 +30,10 @@
     <string name="slider_home_offset_sub">Solo en la Pantalla de Inicio.</string>
     <string name="slider_landscape_offset_title">Posición Horizontal (Horizontal)</string>
     <string name="slider_landscape_offset_sub">Solo en la Pantalla de Bloqueo (horizontal / tablet).</string>
-    <string name="slider_blur_title">Intensidad del Blur</string>
-    <string name="slider_blur_sub">Pantalla de Bloqueo y Difusión en Inicio.</string>
+    <string name="slider_blur_title">Intensidad del Blur (Bloqueo)</string>
+    <string name="slider_blur_sub">Solo en la Pantalla de Bloqueo.</string>
+    <string name="slider_home_blur_title">Intensidad del Blur (Inicio)</string>
+    <string name="slider_home_blur_sub">Solo en la Pantalla de Inicio (portada y Difusión).</string>
     <string name="slider_blur_sat_title">Realce de Saturación en Blur</string>
     <string name="slider_blur_sat_sub">Pantalla de Bloqueo y Difusión en Inicio.</string>
     <string name="slider_expand_title">Expansión de Portada (Bloqueo)</string>

@@ -30,8 +30,10 @@
     <string name="slider_home_offset_sub">Home Screen only.</string>
     <string name="slider_landscape_offset_title">Horizontal Position (Landscape)</string>
     <string name="slider_landscape_offset_sub">Lockscreen only (landscape / tablet).</string>
-    <string name="slider_blur_title">Blur Intensity</string>
-    <string name="slider_blur_sub">Lockscreen and Home Screen Diffusion.</string>
+    <string name="slider_blur_title">Blur Intensity (Lockscreen)</string>
+    <string name="slider_blur_sub">Lockscreen only.</string>
+    <string name="slider_home_blur_title">Blur Intensity (Home Screen)</string>
+    <string name="slider_home_blur_sub">Home Screen only (cover and Diffusion).</string>
     <string name="slider_blur_sat_title">Blur Saturation Boost</string>
     <string name="slider_blur_sat_sub">Lockscreen and Home Screen Diffusion.</string>
     <string name="slider_expand_title">Cover Expansion (Lockscreen)</string>

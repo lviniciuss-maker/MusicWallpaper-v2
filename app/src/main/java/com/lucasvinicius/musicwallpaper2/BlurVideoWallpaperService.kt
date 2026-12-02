@@ -283,6 +283,8 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var texPass2Id: Int = 0
         private var fboSoftBlurId: Int = 0
         private var texSoftBlurId: Int = 0
+        private var fboHomeBlurId: Int = 0
+        private var texHomeBlurId: Int = 0
         private val fboWidth = 256
         private val fboHeight = 340
 
@@ -328,11 +330,13 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var userCoverExpansion = 0.00f
         private var userHomeCoverExpansion = 0.00f
         private var activeCoverExpansion = 0.00f
+        private var userBlurScale = 1.00f
+        private var userHomeBlurScale = 1.00f
+        private var activeBlurScale = 1.00f
         private var wasUnlockedForOffset = false
         private var offsetSlideAnimator: ValueAnimator? = null
 
         private var userLandscapeHorizontal = 0.50f
-        private var userBlurScale = 1.00f
         private var userBlurSaturationBoost = 0.00f
         private var userProgressiveFarBlur = false
         private var userForceSquareCover = false
@@ -403,6 +407,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var hasStaticTexture = false
         private var hasHomeTexture = false
         private var hasValidBlurTexture = false
+        private var hasValidHomeBlurTexture = false
         private var hasValidFarBlurTexture = false
         private var wasOnHomeScreen = false
 
@@ -606,7 +611,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                     syncLockAndHomeState()
                     updateStaticZoomLoopState()
                     mainHandler.postDelayed(activePollRunnable, 1000L)
-                    drawFrame(updateTex = false, forceBlurPass = homeUseAlbumBlur && !hasValidBlurTexture)
+                    drawFrame(updateTex = false, forceBlurPass = !hasValidBlurTexture || (homeUseAlbumBlur && !hasReadyHomeBlur()))
                 } else {
                     stopStaticZoomLoop()
                     homeFadeAnimator?.cancel()
@@ -619,6 +624,11 @@ class BlurVideoWallpaperService : WallpaperService() {
                         wasUnlockedForOffset = false
                         activeTopOffset = userTopOffset
                         activeCoverExpansion = userCoverExpansion
+                        if (abs(activeBlurScale - userBlurScale) > 0.0005f) {
+                            activeBlurScale = userBlurScale
+                            hasValidBlurTexture = false
+                            hasValidFarBlurTexture = false
+                        }
                     }
                     exoPlayer?.pause()
                 }
@@ -650,6 +660,20 @@ class BlurVideoWallpaperService : WallpaperService() {
                 return super.onComputeColors()
             }
             return latestCalculatedWallpaperColors ?: super.onComputeColors()
+        }
+
+        private fun getEffectiveBlurScale(rawScale: Float): Float {
+            val t = ((rawScale - 0.20f) / 0.80f).coerceIn(0f, 1f)
+            return 0.10f + 0.90f * (t * t)
+        }
+
+        private fun needsSeparateHomeBlurFbo(): Boolean {
+            return homeUseAlbumBlur && abs(userHomeBlurScale - userBlurScale) > 0.0001f
+        }
+
+        private fun hasReadyHomeBlur(): Boolean {
+            if (!hasValidBlurTexture) return false
+            return !needsSeparateHomeBlurFbo() || hasValidHomeBlurTexture
         }
 
         private fun isLandscapeOrientation(): Boolean = surfaceWidth > surfaceHeight
@@ -831,16 +855,24 @@ class BlurVideoWallpaperService : WallpaperService() {
             val useHomeParamsNow = shouldUseHomeTopOffset()
             val targetOffset = if (useHomeParamsNow) userHomeTopOffset else userTopOffset
             val targetExpansion = if (useHomeParamsNow) userHomeCoverExpansion else userCoverExpansion
+            val targetBlur = if (useHomeParamsNow) userHomeBlurScale else userBlurScale
 
             if (immediate || !isEngineVisible || !useHomeParamsNow) {
                 offsetSlideAnimator?.cancel()
+                val blurChanged = abs(activeBlurScale - targetBlur) > 0.0005f
                 val changed = abs(activeTopOffset - targetOffset) > 0.0005f ||
-                        abs(activeCoverExpansion - targetExpansion) > 0.0005f
+                        abs(activeCoverExpansion - targetExpansion) > 0.0005f ||
+                        blurChanged
                 wasUnlockedForOffset = useHomeParamsNow
                 activeTopOffset = targetOffset
                 activeCoverExpansion = targetExpansion
+                activeBlurScale = targetBlur
+                if (blurChanged) {
+                    hasValidBlurTexture = false
+                    hasValidFarBlurTexture = false
+                }
                 if (!immediate && changed && isEngineVisible) {
-                    drawFrame(updateTex = false)
+                    drawFrame(updateTex = false, forceBlurPass = blurChanged)
                 }
                 return
             }
@@ -850,7 +882,12 @@ class BlurVideoWallpaperService : WallpaperService() {
                 offsetSlideAnimator?.cancel()
                 val startOffset = activeTopOffset
                 val startExpansion = activeCoverExpansion
-                if (abs(startOffset - targetOffset) > 0.0005f || abs(startExpansion - targetExpansion) > 0.0005f) {
+                val startBlur = activeBlurScale
+                val blurWillAnimate = abs(startBlur - targetBlur) > 0.0005f
+                if (abs(startOffset - targetOffset) > 0.0005f ||
+                    abs(startExpansion - targetExpansion) > 0.0005f ||
+                    blurWillAnimate
+                ) {
                     offsetSlideAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
                         duration = 260L
                         interpolator = DecelerateInterpolator()
@@ -858,21 +895,30 @@ class BlurVideoWallpaperService : WallpaperService() {
                             val t = anim.animatedValue as Float
                             activeTopOffset = startOffset + (targetOffset - startOffset) * t
                             activeCoverExpansion = startExpansion + (targetExpansion - startExpansion) * t
-                            drawFrame(updateTex = false)
+                            activeBlurScale = startBlur + (targetBlur - startBlur) * t
+                            drawFrame(updateTex = false, forceBlurPass = blurWillAnimate)
                         }
                         start()
                     }
                 } else {
                     activeTopOffset = targetOffset
                     activeCoverExpansion = targetExpansion
+                    activeBlurScale = targetBlur
                 }
             } else if (offsetSlideAnimator?.isRunning != true) {
+                val blurChanged = abs(activeBlurScale - targetBlur) > 0.0005f
                 val changed = abs(activeTopOffset - targetOffset) > 0.0005f ||
-                        abs(activeCoverExpansion - targetExpansion) > 0.0005f
+                        abs(activeCoverExpansion - targetExpansion) > 0.0005f ||
+                        blurChanged
                 activeTopOffset = targetOffset
                 activeCoverExpansion = targetExpansion
+                activeBlurScale = targetBlur
+                if (blurChanged) {
+                    hasValidBlurTexture = false
+                    hasValidFarBlurTexture = false
+                }
                 if (changed) {
-                    drawFrame(updateTex = false)
+                    drawFrame(updateTex = false, forceBlurPass = blurChanged)
                 }
             }
         }
@@ -889,14 +935,14 @@ class BlurVideoWallpaperService : WallpaperService() {
                 wasOnHomeScreen = onHomeNow
                 homeTransitionAlpha = targetAlpha
                 if (onHomeNow || batterySaver) {
-                    if (batterySaver || !homeUseAlbumBlur || hasValidBlurTexture) {
+                    if (batterySaver || !homeUseAlbumBlur || hasReadyHomeBlur()) {
                         exoPlayer?.pause()
                     }
                 } else if (displayMode == 2 && isEngineVisible && exoPlayer?.isPlaying == false) {
                     exoPlayer?.play()
                 }
                 updateStaticZoomLoopState()
-                drawFrame(updateTex = false, forceBlurPass = onHomeNow && homeUseAlbumBlur && !hasValidBlurTexture)
+                drawFrame(updateTex = false, forceBlurPass = onHomeNow && homeUseAlbumBlur && !hasReadyHomeBlur())
                 return
             }
 
@@ -929,7 +975,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 }
             } else if (homeFadeAnimator?.isRunning != true) {
                 homeTransitionAlpha = targetAlpha
-                if ((onHomeNow && (!homeUseAlbumBlur || hasValidBlurTexture)) || batterySaver) {
+                if ((onHomeNow && (!homeUseAlbumBlur || hasReadyHomeBlur())) || batterySaver) {
                     if (exoPlayer?.isPlaying == true && (!batterySaver || hasVideoFrame)) {
                         exoPlayer?.pause()
                     }
@@ -955,8 +1001,29 @@ class BlurVideoWallpaperService : WallpaperService() {
             val landscapePercent = prefs.getInt("landscape_horizontal_percent", 50).coerceIn(0, 100)
             userLandscapeHorizontal = landscapePercent / 100f
 
-            val blurPercent = prefs.getInt("blur_strength_percent", 100).coerceIn(60, 100)
+            val prevBlurScale = userBlurScale
+            val prevHomeBlurScale = userHomeBlurScale
+            val blurPercent = prefs.getInt("blur_strength_percent", 100).coerceIn(20, 100)
             userBlurScale = blurPercent / 100f
+
+            val homeBlurPercent = if (prefs.contains("home_blur_strength_percent")) {
+                prefs.getInt("home_blur_strength_percent", blurPercent).coerceIn(20, 100)
+            } else {
+                blurPercent
+            }
+            userHomeBlurScale = homeBlurPercent / 100f
+
+            if (abs(prevBlurScale - userBlurScale) > 0.0001f) {
+                hasValidBlurTexture = false
+                hasValidFarBlurTexture = false
+            }
+            if (abs(prevHomeBlurScale - userHomeBlurScale) > 0.0001f) {
+                hasValidHomeBlurTexture = false
+                if (shouldUseHomeTopOffset()) {
+                    hasValidBlurTexture = false
+                    hasValidFarBlurTexture = false
+                }
+            }
 
             val blurSatBoostPercent = prefs.getInt("blur_saturation_boost_percent", 0).coerceIn(0, 60)
             userBlurSaturationBoost = blurSatBoostPercent / 100f
@@ -1744,6 +1811,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             exoPlayer?.clearMediaItems()
             hasVideoFrame = false
             hasValidBlurTexture = false
+            hasValidHomeBlurTexture = false
             hasValidFarBlurTexture = false
             pendingVideoCrossfade = false
             currentPlayingM3u8Url = null
@@ -1775,6 +1843,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 hasStaticTexture = true
                 if (isDefaultFullWallpaper) {
                     hasValidBlurTexture = false
+                    hasValidHomeBlurTexture = false
                     hasValidFarBlurTexture = false
                 }
 
@@ -2728,8 +2797,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                 surfaceHeight = initH[0]
             }
 
-            val textures = IntArray(9)
-            GLES20.glGenTextures(9, textures, 0)
+            val textures = IntArray(10)
+            GLES20.glGenTextures(10, textures, 0)
 
             oesTextureId = textures[0]
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
@@ -2752,6 +2821,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             texSoftBlurId = textures[6]
             texFarPass1Id = textures[7]
             texFarBlurId = textures[8]
+            texHomeBlurId = textures[9]
 
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, homeTextureId)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
@@ -2759,18 +2829,20 @@ class BlurVideoWallpaperService : WallpaperService() {
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
 
-            val fbos = IntArray(6)
-            GLES20.glGenFramebuffers(6, fbos, 0)
+            val fbos = IntArray(7)
+            GLES20.glGenFramebuffers(7, fbos, 0)
             fboPass1Id = fbos[0]
             fboPass2Id = fbos[1]
             fboPrevFrameId = fbos[2]
             fboSoftBlurId = fbos[3]
             fboFarPass1Id = fbos[4]
             fboFarBlurId = fbos[5]
+            fboHomeBlurId = fbos[6]
 
             setupFboTexture(texPass1Id, fboPass1Id, fboWidth, fboHeight)
             setupFboTexture(texPass2Id, fboPass2Id, fboWidth, fboHeight)
             setupFboTexture(texSoftBlurId, fboSoftBlurId, fboWidth, fboHeight)
+            setupFboTexture(texHomeBlurId, fboHomeBlurId, fboWidth, fboHeight)
             setupFboTexture(texFarPass1Id, fboFarPass1Id, farFboWidth, farFboHeight)
             setupFboTexture(texFarBlurId, fboFarBlurId, farFboWidth, farFboHeight)
             ensureSnapshotFboSize()
@@ -2853,7 +2925,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             if (snapshotWidth <= 0 || snapshotHeight <= 0) return
 
             val effectiveHomeAlpha = if ((lockscreenOnlyMode || homeUseAlbumBlur) && !isPreview) homeTransitionAlpha else 0f
-            val canUseAlbumBlurOnHome = homeUseAlbumBlur && hasValidBlurTexture && (displayMode == 1 || displayMode == 2)
+            val canUseAlbumBlurOnHome = homeUseAlbumBlur && hasReadyHomeBlur() && (displayMode == 1 || displayMode == 2)
 
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboPrevFrameId)
             GLES20.glViewport(0, 0, snapshotWidth, snapshotHeight)
@@ -2913,6 +2985,11 @@ class BlurVideoWallpaperService : WallpaperService() {
             val effectiveFarBlur = if (userProgressiveFarBlur && hasValidFarBlurTexture) 1 else 0
             val effectiveTintedGradients = if (userTintedGradients && hasValidFarBlurTexture) 1 else 0
 
+            val rawMainBlurScale = if (homeUseAlbumBlur || lockscreenOnlyMode) userBlurScale else activeBlurScale
+            val effectiveBlurScale = getEffectiveBlurScale(rawMainBlurScale)
+            val effectiveHomeBlurScale = getEffectiveBlurScale(userHomeBlurScale)
+            val homeBlurTexToBind = if (needsSeparateHomeBlurFbo() && hasValidHomeBlurTexture) texHomeBlurId else texPass2Id
+
             GLES20.glUniform2f(GLES20.glGetUniformLocation(compositeProgram, "uResolution"), surfaceWidth.toFloat(), surfaceHeight.toFloat())
             GLES20.glUniform2f(GLES20.glGetUniformLocation(compositeProgram, "uVideoSize"), activeMediaW, activeMediaH)
             GLES20.glUniform2f(GLES20.glGetUniformLocation(compositeProgram, "uHomeSize"), homeWToUse.toFloat(), homeHToUse.toFloat())
@@ -2920,6 +2997,8 @@ class BlurVideoWallpaperService : WallpaperService() {
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uMode"), displayMode)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uTopOffset"), activeTopOffset)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uLandscapeHorizontal"), userLandscapeHorizontal)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uBlurScale"), effectiveBlurScale)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uHomeBlurScale"), effectiveHomeBlurScale)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uBlurSatBoost"), userBlurSaturationBoost)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uProgressiveFarBlur"), effectiveFarBlur)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uForceSquare"), if (userForceSquareCover) 1 else 0)
@@ -2962,6 +3041,10 @@ class BlurVideoWallpaperService : WallpaperService() {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texFarBlurId)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "sFarBlurTexture"), 6)
 
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE7)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, homeBlurTexToBind)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "sHomeBlurTexture"), 7)
+
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         }
 
@@ -2989,6 +3072,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
 
             val effectiveHomeAlpha = if ((lockscreenOnlyMode || homeUseAlbumBlur) && !isPreview) homeTransitionAlpha else 0f
+            val hasMediaForBlur = (displayMode == 2 && hasVideoFrame) || (displayMode == 1 && hasStaticTexture)
 
             val needsBlurForCurrentFrame = when {
                 displayMode == 2 && hasVideoFrame -> (effectiveHomeAlpha < 1f || forceBlurPass || (homeUseAlbumBlur && !hasValidBlurTexture))
@@ -2997,15 +3081,17 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
 
             if (needsBlurForCurrentFrame) {
+                val rawMainBlurScale = if (homeUseAlbumBlur || lockscreenOnlyMode) userBlurScale else activeBlurScale
+                val blurScale = getEffectiveBlurScale(rawMainBlurScale)
                 GLES20.glViewport(0, 0, fboWidth, fboHeight)
 
-                // Estágio 1 (Blur Gaussiano Suave Real -> fboSoftBlurId, congelado v2.1)
+                // Estágio 1 (Blur Gaussiano Suave Real -> fboSoftBlurId, 100% idêntico à v3.0 quando blurScale = 1.0)
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboPass1Id)
                 GLES20.glUseProgram(pass1Program)
                 bindQuadAttributes(pass1Program)
                 GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(pass1Program, "uSTMatrix"), 1, false, stMatrix, 0)
                 GLES20.glUniform1i(GLES20.glGetUniformLocation(pass1Program, "uMode"), displayMode)
-                GLES20.glUniform1f(GLES20.glGetUniformLocation(pass1Program, "uSpread"), 0.0042f * userBlurScale)
+                GLES20.glUniform1f(GLES20.glGetUniformLocation(pass1Program, "uSpread"), 0.0042f * blurScale)
 
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                 GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
@@ -3019,40 +3105,102 @@ class BlurVideoWallpaperService : WallpaperService() {
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboSoftBlurId)
                 GLES20.glUseProgram(pass2Program)
                 bindQuadAttributes(pass2Program)
-                GLES20.glUniform2f(GLES20.glGetUniformLocation(pass2Program, "uDir"), 0.0f, 0.0038f * userBlurScale)
+                GLES20.glUniform2f(GLES20.glGetUniformLocation(pass2Program, "uDir"), 0.0f, 0.0038f * blurScale)
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texPass1Id)
                 GLES20.glUniform1i(GLES20.glGetUniformLocation(pass2Program, "sInputTexture"), 0)
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-                // Estágio 2 (Blur Médio - congelado v2.1)
+                // Estágio 2 (Blur Médio)
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboPass1Id)
-                GLES20.glUniform2f(GLES20.glGetUniformLocation(pass2Program, "uDir"), 0.0105f * userBlurScale, 0.0f)
+                GLES20.glUniform2f(GLES20.glGetUniformLocation(pass2Program, "uDir"), 0.0105f * blurScale, 0.0f)
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texSoftBlurId)
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboPass2Id)
-                GLES20.glUniform2f(GLES20.glGetUniformLocation(pass2Program, "uDir"), 0.0f, 0.0095f * userBlurScale)
+                GLES20.glUniform2f(GLES20.glGetUniformLocation(pass2Program, "uDir"), 0.0f, 0.0095f * blurScale)
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texPass1Id)
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-                // Estágio 3 (Blur Pesado Cremoso -> texPass2Id - congelado v2.1)
+                // Estágio 3 (Blur Pesado Cremoso -> texPass2Id)
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboPass1Id)
-                GLES20.glUniform2f(GLES20.glGetUniformLocation(pass2Program, "uDir"), 0.0195f * userBlurScale, 0.0f)
+                GLES20.glUniform2f(GLES20.glGetUniformLocation(pass2Program, "uDir"), 0.0195f * blurScale, 0.0f)
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texPass2Id)
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboPass2Id)
-                GLES20.glUniform2f(GLES20.glGetUniformLocation(pass2Program, "uDir"), 0.0f, 0.0170f * userBlurScale)
+                GLES20.glUniform2f(GLES20.glGetUniformLocation(pass2Program, "uDir"), 0.0f, 0.0170f * blurScale)
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texPass1Id)
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
                 hasValidBlurTexture = true
+                hasValidHomeBlurTexture = false
                 hasValidFarBlurTexture = false
+            }
+
+            // Passada dedicada para Difusão da Tela Inicial (somente quando o slider da Tela Inicial difere do de Bloqueio)
+            if (needsSeparateHomeBlurFbo() &&
+                hasMediaForBlur &&
+                (effectiveHomeAlpha > 0.001f || (displayMode == 1 && !hasValidHomeBlurTexture)) &&
+                (!hasValidHomeBlurTexture || forceBlurPass || (displayMode == 2 && updateTex))
+            ) {
+                val homeBlurScale = getEffectiveBlurScale(userHomeBlurScale)
+                GLES20.glViewport(0, 0, fboWidth, fboHeight)
+
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboPass1Id)
+                GLES20.glUseProgram(pass1Program)
+                bindQuadAttributes(pass1Program)
+                GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(pass1Program, "uSTMatrix"), 1, false, stMatrix, 0)
+                GLES20.glUniform1i(GLES20.glGetUniformLocation(pass1Program, "uMode"), displayMode)
+                GLES20.glUniform1f(GLES20.glGetUniformLocation(pass1Program, "uSpread"), 0.0042f * homeBlurScale)
+
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
+                GLES20.glUniform1i(GLES20.glGetUniformLocation(pass1Program, "sOesTexture"), 0)
+
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, staticTextureId)
+                GLES20.glUniform1i(GLES20.glGetUniformLocation(pass1Program, "sStaticTexture"), 1)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboHomeBlurId)
+                GLES20.glUseProgram(pass2Program)
+                bindQuadAttributes(pass2Program)
+                GLES20.glUniform2f(GLES20.glGetUniformLocation(pass2Program, "uDir"), 0.0f, 0.0038f * homeBlurScale)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texPass1Id)
+                GLES20.glUniform1i(GLES20.glGetUniformLocation(pass2Program, "sInputTexture"), 0)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboPass1Id)
+                GLES20.glUniform2f(GLES20.glGetUniformLocation(pass2Program, "uDir"), 0.0105f * homeBlurScale, 0.0f)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texHomeBlurId)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboHomeBlurId)
+                GLES20.glUniform2f(GLES20.glGetUniformLocation(pass2Program, "uDir"), 0.0f, 0.0095f * homeBlurScale)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texPass1Id)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboPass1Id)
+                GLES20.glUniform2f(GLES20.glGetUniformLocation(pass2Program, "uDir"), 0.0195f * homeBlurScale, 0.0f)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texHomeBlurId)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboHomeBlurId)
+                GLES20.glUniform2f(GLES20.glGetUniformLocation(pass2Program, "uDir"), 0.0f, 0.0170f * homeBlurScale)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texPass1Id)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+                hasValidHomeBlurTexture = true
             }
 
             // Estágio 4 opcional (64x85 atmosférico -> texFarBlurId, usado por Difusão Progressiva e/ou Sombra Tingida)
@@ -3060,7 +3208,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             if (needsFarBlur &&
                 hasValidBlurTexture &&
                 !hasValidFarBlurTexture &&
-                ((displayMode == 2 && hasVideoFrame) || (displayMode == 1 && hasStaticTexture))
+                hasMediaForBlur
             ) {
                 GLES20.glViewport(0, 0, farFboWidth, farFboHeight)
                 GLES20.glUseProgram(pass2Program)
@@ -3106,7 +3254,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 hasValidFarBlurTexture = true
             }
 
-            val canUseAlbumBlurOnHome = homeUseAlbumBlur && hasValidBlurTexture && (displayMode == 1 || displayMode == 2)
+            val canUseAlbumBlurOnHome = homeUseAlbumBlur && hasReadyHomeBlur() && (displayMode == 1 || displayMode == 2)
 
             if (effectiveHomeAlpha >= 1f && !canUseAlbumBlurOnHome && !hasHomeTexture && !hasStaticTexture) {
                 drawInitialBackground()
@@ -3158,6 +3306,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             eglSurface = EGL14.EGL_NO_SURFACE
             eglConfig = null
             hasValidBlurTexture = false
+            hasValidHomeBlurTexture = false
             hasValidFarBlurTexture = false
             hasPrevFrameSnapshot = false
             hasRenderedAtLeastOneFrame = false
@@ -3289,6 +3438,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             uniform sampler2D sFarBlurTexture;
             uniform sampler2D sHomeTexture;
             uniform sampler2D sPrevFrameTexture;
+            uniform sampler2D sHomeBlurTexture;
             uniform vec2 uResolution;
             uniform vec2 uVideoSize;
             uniform vec2 uHomeSize;
@@ -3296,6 +3446,8 @@ class BlurVideoWallpaperService : WallpaperService() {
             uniform int uMode;
             uniform float uTopOffset;
             uniform float uLandscapeHorizontal;
+            uniform float uBlurScale;
+            uniform float uHomeBlurScale;
             uniform float uBlurSatBoost;
             uniform int uProgressiveFarBlur;
             uniform int uForceSquare;
@@ -3342,16 +3494,49 @@ class BlurVideoWallpaperService : WallpaperService() {
                 return clamp(mix(vec3(luma), rgb, 1.0 + boost), 0.0, 1.0);
             }
 
+            float colorChroma(vec3 c) {
+                float mx = max(c.r, max(c.g, c.b));
+                float mn = min(c.r, min(c.g, c.b));
+                return mx - mn;
+            }
+
+            vec3 sampleDominantAlbumColor() {
+                vec3 c0 = texture2D(sFarBlurTexture, vec2(0.50, 0.50)).rgb;
+                vec3 c1 = texture2D(sFarBlurTexture, vec2(0.25, 0.35)).rgb;
+                vec3 c2 = texture2D(sFarBlurTexture, vec2(0.75, 0.35)).rgb;
+                vec3 c3 = texture2D(sFarBlurTexture, vec2(0.25, 0.65)).rgb;
+                vec3 c4 = texture2D(sFarBlurTexture, vec2(0.75, 0.65)).rgb;
+
+                vec3 best = c0;
+                float bestC = colorChroma(c0);
+
+                float ch1 = colorChroma(c1);
+                if (ch1 > bestC) { best = c1; bestC = ch1; }
+
+                float ch2 = colorChroma(c2);
+                if (ch2 > bestC) { best = c2; bestC = ch2; }
+
+                float ch3 = colorChroma(c3);
+                if (ch3 > bestC) { best = c3; bestC = ch3; }
+
+                float ch4 = colorChroma(c4);
+                if (ch4 > bestC) { best = c4; }
+
+                return best;
+            }
+
             vec3 sampleEdgeMatteTint(float edgeY) {
-                vec3 avg = (
+                vec3 edgeAvg = (
                     texture2D(sFarBlurTexture, vec2(0.20, edgeY)).rgb +
                     texture2D(sFarBlurTexture, vec2(0.50, edgeY)).rgb +
                     texture2D(sFarBlurTexture, vec2(0.80, edgeY)).rgb
                 ) / 3.0;
-                vec3 boosted = applySaturationBoost(avg, uBlurSatBoost);
+                vec3 dominant = sampleDominantAlbumColor();
+                vec3 baseTint = mix(edgeAvg, dominant, 0.35);
+                vec3 boosted = applySaturationBoost(baseTint, uBlurSatBoost + 0.32);
                 float luma = dot(boosted, vec3(0.2126, 0.7152, 0.0722));
-                float targetLuma = min(luma, 0.26);
-                float scale = (luma > 0.001) ? (targetLuma / luma) * 0.78 : 0.0;
+                float targetLuma = min(luma, 0.34);
+                float scale = (luma > 0.001) ? (targetLuma / luma) * 0.84 : 0.0;
                 return clamp(boosted * scale, 0.0, 1.0);
             }
 
@@ -3359,7 +3544,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 vec3 outRgb = rgb;
                 if (uClockGradient == 1) {
                     if (uTintedGradients == 1) {
-                        float topWash = (1.0 - smoothstep(0.0, 0.36, screenY)) * 0.68;
+                        float topWash = (1.0 - smoothstep(0.0, 0.40, screenY)) * 0.78;
                         outRgb = mix(outRgb, sampleEdgeMatteTint(0.10), topWash);
                     } else {
                         float clockShadow = (1.0 - smoothstep(0.0, 0.34, screenY)) * 0.42;
@@ -3368,7 +3553,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 }
                 if (uBottomGradient == 1) {
                     if (uTintedGradients == 1) {
-                        float bottomWash = smoothstep(0.80, 1.0, screenY) * 0.68;
+                        float bottomWash = smoothstep(0.78, 1.0, screenY) * 0.78;
                         outRgb = mix(outRgb, sampleEdgeMatteTint(0.90), bottomWash);
                     } else {
                         float bottomShadow = smoothstep(0.85, 1.0, screenY) * 0.42;
@@ -3398,7 +3583,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
 
             vec4 sampleSilkyBlur(vec2 uv) {
-                vec2 s = vec2(0.018, 0.014);
+                vec2 s = vec2(0.018, 0.014) * uBlurScale;
                 vec4 sum = texture2D(sBlurTexture, mirrorCoords(uv)) * 0.28;
                 sum += texture2D(sBlurTexture, mirrorCoords(uv + vec2( s.x,  0.0))) * 0.11;
                 sum += texture2D(sBlurTexture, mirrorCoords(uv + vec2(-s.x,  0.0))) * 0.11;
@@ -3411,18 +3596,32 @@ class BlurVideoWallpaperService : WallpaperService() {
                 return sum;
             }
 
+            vec4 sampleHomeSilkyBlur(vec2 uv) {
+                vec2 s = vec2(0.018, 0.014) * uHomeBlurScale;
+                vec4 sum = texture2D(sHomeBlurTexture, mirrorCoords(uv)) * 0.28;
+                sum += texture2D(sHomeBlurTexture, mirrorCoords(uv + vec2( s.x,  0.0))) * 0.11;
+                sum += texture2D(sHomeBlurTexture, mirrorCoords(uv + vec2(-s.x,  0.0))) * 0.11;
+                sum += texture2D(sHomeBlurTexture, mirrorCoords(uv + vec2( 0.0,  s.y))) * 0.11;
+                sum += texture2D(sHomeBlurTexture, mirrorCoords(uv + vec2( 0.0, -s.y))) * 0.11;
+                sum += texture2D(sHomeBlurTexture, mirrorCoords(uv + vec2( s.x,  s.y))) * 0.07;
+                sum += texture2D(sHomeBlurTexture, mirrorCoords(uv + vec2(-s.x,  s.y))) * 0.07;
+                sum += texture2D(sHomeBlurTexture, mirrorCoords(uv + vec2( s.x, -s.y))) * 0.07;
+                sum += texture2D(sHomeBlurTexture, mirrorCoords(uv + vec2(-s.x, -s.y))) * 0.07;
+                return sum;
+            }
+
             vec4 sampleHomeDiffusion(vec2 uv) {
-                vec2 s1 = vec2(0.045, 0.035);
-                vec2 s2 = vec2(0.095, 0.075);
-                vec4 sum = sampleSilkyBlur(uv) * 0.24;
-                sum += sampleSilkyBlur(uv + vec2( s1.x,  0.0)) * 0.10;
-                sum += sampleSilkyBlur(uv + vec2(-s1.x,  0.0)) * 0.10;
-                sum += sampleSilkyBlur(uv + vec2( 0.0,  s1.y)) * 0.10;
-                sum += sampleSilkyBlur(uv + vec2( 0.0, -s1.y)) * 0.10;
-                sum += sampleSilkyBlur(uv + vec2( s2.x,  s2.y)) * 0.09;
-                sum += sampleSilkyBlur(uv + vec2(-s2.x,  s2.y)) * 0.09;
-                sum += sampleSilkyBlur(uv + vec2( s2.x, -s2.y)) * 0.09;
-                sum += sampleSilkyBlur(uv + vec2(-s2.x, -s2.y)) * 0.09;
+                vec2 s1 = vec2(0.045, 0.035) * uHomeBlurScale;
+                vec2 s2 = vec2(0.095, 0.075) * uHomeBlurScale;
+                vec4 sum = sampleHomeSilkyBlur(uv) * 0.24;
+                sum += sampleHomeSilkyBlur(uv + vec2( s1.x,  0.0)) * 0.10;
+                sum += sampleHomeSilkyBlur(uv + vec2(-s1.x,  0.0)) * 0.10;
+                sum += sampleHomeSilkyBlur(uv + vec2( 0.0,  s1.y)) * 0.10;
+                sum += sampleHomeSilkyBlur(uv + vec2( 0.0, -s1.y)) * 0.10;
+                sum += sampleHomeSilkyBlur(uv + vec2( s2.x,  s2.y)) * 0.09;
+                sum += sampleHomeSilkyBlur(uv + vec2(-s2.x,  s2.y)) * 0.09;
+                sum += sampleHomeSilkyBlur(uv + vec2( s2.x, -s2.y)) * 0.09;
+                sum += sampleHomeSilkyBlur(uv + vec2(-s2.x, -s2.y)) * 0.09;
                 vec3 boosted = applySaturationBoost(sum.rgb, uBlurSatBoost);
                 return vec4(boosted * uHomeBlurBrightness, 1.0);
             }
@@ -3521,8 +3720,9 @@ class BlurVideoWallpaperService : WallpaperService() {
                             float distLeft = (leftOffset > 0.005) ? max(leftOffset - vTexCoord.x, 0.0) : 0.0;
                             float distRight = (rightLimit < 0.995) ? max(vTexCoord.x - rightLimit, 0.0) : 0.0;
                             float distOutside = max(distLeft, distRight);
-                            if (distOutside > 0.0001) {
-                                float farMix = smoothstep(0.0, 0.13, distOutside);
+                            float farStrength = smoothstep(0.10, 1.0, uBlurScale);
+                            if (distOutside > 0.0001 && farStrength > 0.001) {
+                                float farMix = smoothstep(0.0, 0.13, distOutside) * farStrength;
                                 float edgeU = (distLeft > 0.0)
                                     ? clamp(0.05 + distLeft * 0.35, 0.05, 0.22)
                                     : clamp(0.95 - distRight * 0.35, 0.78, 0.95);
@@ -3598,8 +3798,9 @@ class BlurVideoWallpaperService : WallpaperService() {
                             float distTop = (topOffset > 0.005) ? max(topOffset - screenY, 0.0) : 0.0;
                             float distBot = (bottomLimit < 0.995) ? max(screenY - bottomLimit, 0.0) : 0.0;
                             float distOutside = max(distTop, distBot);
-                            if (distOutside > 0.0001) {
-                                float farMix = smoothstep(0.0, 0.14, distOutside);
+                            float farStrength = smoothstep(0.10, 1.0, uBlurScale);
+                            if (distOutside > 0.0001 && farStrength > 0.001) {
+                                float farMix = smoothstep(0.0, 0.14, distOutside) * farStrength;
                                 float edgeV = (distTop > 0.0)
                                     ? clamp(0.05 + distTop * 0.35, 0.05, 0.22)
                                     : clamp(0.95 - distBot * 0.35, 0.78, 0.95);

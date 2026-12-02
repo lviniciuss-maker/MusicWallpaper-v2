@@ -165,6 +165,7 @@ class MainActivity : AppCompatActivity() {
     private var pauseDelayContainer: LinearLayout? = null
     private var staticZoomSpeedContainer: LinearLayout? = null
     private var homePosSliderContainer: LinearLayout? = null
+    private var homeBlurSliderContainer: LinearLayout? = null
     private var homeExpandSliderContainer: LinearLayout? = null
     private var tintedGradientsContainer: LinearLayout? = null
 
@@ -445,7 +446,12 @@ class MainActivity : AppCompatActivity() {
             currentOffsetPercent
         }
         var currentLandscapeHorizontalPercent = prefs.getInt("landscape_horizontal_percent", 50).coerceIn(0, 100)
-        var currentBlurPercent = prefs.getInt("blur_strength_percent", 100).coerceIn(60, 100)
+        var currentBlurPercent = prefs.getInt("blur_strength_percent", 100).coerceIn(20, 100)
+        var currentHomeBlurPercent = if (prefs.contains("home_blur_strength_percent")) {
+            prefs.getInt("home_blur_strength_percent", currentBlurPercent).coerceIn(20, 100)
+        } else {
+            currentBlurPercent
+        }
         var currentBlurSatBoostPercent = prefs.getInt("blur_saturation_boost_percent", 0).coerceIn(0, 60)
         var currentProgressiveFarBlur = prefs.getBoolean("progressive_far_blur_enabled", false)
         var currentForceSquareCover = prefs.getBoolean("force_square_cover", false)
@@ -520,7 +526,8 @@ class MainActivity : AppCompatActivity() {
             livePreviewStage?.updateParams(
                 lockTopOffsetPercent = currentOffsetPercent,
                 homeTopOffsetPercent = currentHomeOffsetPercent,
-                blurPercent = currentBlurPercent,
+                lockBlurPercent = currentBlurPercent,
+                homeBlurPercent = currentHomeBlurPercent,
                 blurSatBoostPercent = currentBlurSatBoostPercent,
                 progressiveFarBlur = currentProgressiveFarBlur,
                 forceSquareCover = currentForceSquareCover,
@@ -539,9 +546,10 @@ class MainActivity : AppCompatActivity() {
 
         fun updateHomeControlsVisibility() {
             val showHomeCoverControls = !currentHomeUseAlbumBlur && !currentLockscreenOnly
-            val vis = if (showHomeCoverControls) View.VISIBLE else View.GONE
-            homePosSliderContainer?.visibility = vis
-            homeExpandSliderContainer?.visibility = vis
+            val coverVis = if (showHomeCoverControls) View.VISIBLE else View.GONE
+            homePosSliderContainer?.visibility = coverVis
+            homeExpandSliderContainer?.visibility = coverVis
+            homeBlurSliderContainer?.visibility = if (!currentLockscreenOnly) View.VISIBLE else View.GONE
         }
 
         fun updateTintedGradientsVisibility() {
@@ -595,7 +603,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         // =========================================================================
-        // 1. CABEÇALHO COMPACTO (MusicWallpaper v2.2 + ÍCONE MATERIAL EXPRESSIVE)
+        // 1. CABEÇALHO COMPACTO (MusicWallpaper v3.0.1 + ÍCONE MATERIAL EXPRESSIVE)
         // =========================================================================
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -873,7 +881,7 @@ class MainActivity : AppCompatActivity() {
         fixedTopContainer.addView(tabsRow)
 
         // =========================================================================
-        // ABA 1: APARÊNCIA (SLIDERS FINOS + SOMBRAS + DIFUSÃO/ZOOM + MODO 1:1 + EXPANSÃO + RESET)
+        // ABA 1: APARÊNCIA (SLIDERS INDEPENDENTES + SOMBRAS + DIFUSÃO/ZOOM + MODO 1:1 + EXPANSÃO + RESET)
         // =========================================================================
         val lockOffsetCard = createSliderCard(
             title = getString(R.string.slider_lock_offset_title),
@@ -927,9 +935,15 @@ class MainActivity : AppCompatActivity() {
         val blurStrengthCard = createSliderCard(
             title = getString(R.string.slider_blur_title),
             subtitle = getString(R.string.slider_blur_sub),
-            min = 60,
+            min = 20,
             max = 100,
-            initialValue = currentBlurPercent
+            initialValue = currentBlurPercent,
+            onTouchStart = {
+                if (isPreviewHomeMode) {
+                    isPreviewHomeMode = false
+                    refreshLivePreview()
+                }
+            }
         ) { value, fromUser ->
             currentBlurPercent = value
             refreshLivePreview()
@@ -937,6 +951,34 @@ class MainActivity : AppCompatActivity() {
                 prefs.edit().putInt("blur_strength_percent", value).apply()
                 notifySettingsChanged()
             }
+        }
+
+        val homeBlurStrengthCard = createSliderCard(
+            title = getString(R.string.slider_home_blur_title),
+            subtitle = getString(R.string.slider_home_blur_sub),
+            min = 20,
+            max = 100,
+            initialValue = currentHomeBlurPercent,
+            onTouchStart = {
+                if (!isPreviewHomeMode) {
+                    isPreviewHomeMode = true
+                    refreshLivePreview()
+                }
+            }
+        ) { value, fromUser ->
+            currentHomeBlurPercent = value
+            refreshLivePreview()
+            if (fromUser) {
+                prefs.edit().putInt("home_blur_strength_percent", value).apply()
+                notifySettingsChanged()
+            }
+        }
+
+        homeBlurSliderContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (!currentLockscreenOnly) View.VISIBLE else View.GONE
+            addView(homeBlurStrengthCard.container)
+            addView(createSpacer(10))
         }
 
         val blurSatCard = createSliderCard(
@@ -1262,6 +1304,7 @@ class MainActivity : AppCompatActivity() {
                 currentHomeOffsetPercent = 20
                 currentLandscapeHorizontalPercent = 50
                 currentBlurPercent = 100
+                currentHomeBlurPercent = 100
                 currentBlurSatBoostPercent = 0
                 currentProgressiveFarBlur = false
                 currentForceSquareCover = false
@@ -1281,8 +1324,10 @@ class MainActivity : AppCompatActivity() {
                 homeOffsetCard.valueTv.text = "20%"
                 landscapePosCard.seekBar.progress = 50
                 landscapePosCard.valueTv.text = "50%"
-                blurStrengthCard.seekBar.progress = 40
+                blurStrengthCard.seekBar.progress = 80
                 blurStrengthCard.valueTv.text = "100%"
+                homeBlurStrengthCard.seekBar.progress = 80
+                homeBlurStrengthCard.valueTv.text = "100%"
                 blurSatCard.seekBar.progress = 0
                 blurSatCard.valueTv.text = "0%"
                 expandCard.seekBar.progress = 0
@@ -1312,6 +1357,7 @@ class MainActivity : AppCompatActivity() {
                     .putInt("home_top_offset_percent", 20)
                     .putInt("landscape_horizontal_percent", 50)
                     .putInt("blur_strength_percent", 100)
+                    .putInt("home_blur_strength_percent", 100)
                     .putInt("blur_saturation_boost_percent", 0)
                     .putBoolean("progressive_far_blur_enabled", false)
                     .putBoolean("force_square_cover", false)
@@ -1335,6 +1381,7 @@ class MainActivity : AppCompatActivity() {
         tabAppearanceContainer.addView(homePosSliderContainer)
         tabAppearanceContainer.addView(blurStrengthCard.container)
         tabAppearanceContainer.addView(createSpacer(10))
+        tabAppearanceContainer.addView(homeBlurSliderContainer)
         tabAppearanceContainer.addView(shadowsCard)
         tabAppearanceContainer.addView(createSpacer(10))
         tabAppearanceContainer.addView(blurSatCard.container)
@@ -2201,9 +2248,11 @@ class MainActivity : AppCompatActivity() {
     private fun loadLatestCachedCoverForPreview() {
         thread {
             var sharpBmp: Bitmap? = null
-            var blurBmp: Bitmap? = null
+            var softBlurBmp: Bitmap? = null
+            var heavyBlurBmp: Bitmap? = null
             var topAvgColor: Int? = null
             var bottomAvgColor: Int? = null
+            var dominantColor: Int? = null
             var homePhotoBmp: Bitmap? = null
 
             try {
@@ -2226,9 +2275,11 @@ class MainActivity : AppCompatActivity() {
                     }
                     sharpBmp = BitmapFactory.decodeFile(latestFile.absolutePath, opts)
                     if (sharpBmp != null) {
-                        blurBmp = createFastPreviewBlur(sharpBmp)
+                        softBlurBmp = createSoftPreviewBlur(sharpBmp)
+                        heavyBlurBmp = createFastPreviewBlur(sharpBmp)
                         topAvgColor = sampleEdgeAverageColor(sharpBmp, isTop = true)
                         bottomAvgColor = sampleEdgeAverageColor(sharpBmp, isTop = false)
+                        dominantColor = heavyBlurBmp?.let { sampleDominantAlbumColor(it) }
                     }
                 }
             } catch (_: Throwable) {}
@@ -2256,7 +2307,15 @@ class MainActivity : AppCompatActivity() {
 
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
-                    livePreviewStage?.setArtwork(sharpBmp, blurBmp, topAvgColor, bottomAvgColor, homePhotoBmp)
+                    livePreviewStage?.setArtwork(
+                        sharpBmp,
+                        softBlurBmp,
+                        heavyBlurBmp,
+                        topAvgColor,
+                        bottomAvgColor,
+                        dominantColor,
+                        homePhotoBmp
+                    )
                 }
             }
         }
@@ -2282,6 +2341,66 @@ class MainActivity : AppCompatActivity() {
             }
         }
         return if (count > 0) Color.rgb(r / count, g / count, b / count) else Color.rgb(40, 46, 68)
+    }
+
+    private fun sampleDominantAlbumColor(src: Bitmap): Int {
+        val w = src.width.coerceAtLeast(1)
+        val h = src.height.coerceAtLeast(1)
+        val points = arrayOf(
+            Pair((w * 0.50f).toInt().coerceIn(0, w - 1), (h * 0.50f).toInt().coerceIn(0, h - 1)),
+            Pair((w * 0.25f).toInt().coerceIn(0, w - 1), (h * 0.35f).toInt().coerceIn(0, h - 1)),
+            Pair((w * 0.75f).toInt().coerceIn(0, w - 1), (h * 0.35f).toInt().coerceIn(0, h - 1)),
+            Pair((w * 0.25f).toInt().coerceIn(0, w - 1), (h * 0.65f).toInt().coerceIn(0, h - 1)),
+            Pair((w * 0.75f).toInt().coerceIn(0, w - 1), (h * 0.65f).toInt().coerceIn(0, h - 1))
+        )
+        var bestColor = src.getPixel(points[0].first, points[0].second)
+        var bestChroma = -1
+        for ((px, py) in points) {
+            val c = src.getPixel(px, py)
+            val r = Color.red(c)
+            val g = Color.green(c)
+            val b = Color.blue(c)
+            val chroma = max(r, max(g, b)) - min(r, min(g, b))
+            if (chroma > bestChroma) {
+                bestChroma = chroma
+                bestColor = c
+            }
+        }
+        return bestColor
+    }
+
+    private fun createSoftPreviewBlur(src: Bitmap): Bitmap {
+        val tinyW = 54
+        val tinyH = 54
+        val tiny = Bitmap.createScaledBitmap(src, tinyW, tinyH, true)
+        val pixels = IntArray(tinyW * tinyH)
+        tiny.getPixels(pixels, 0, tinyW, 0, 0, tinyW, tinyH)
+        val out = IntArray(tinyW * tinyH)
+
+        for (y in 0 until tinyH) {
+            for (x in 0 until tinyW) {
+                var r = 0
+                var g = 0
+                var b = 0
+                var count = 0
+                for (dy in -1..1) {
+                    val ny = (y + dy).coerceIn(0, tinyH - 1)
+                    for (dx in -1..1) {
+                        val nx = (x + dx).coerceIn(0, tinyW - 1)
+                        val c = pixels[ny * tinyW + nx]
+                        r += Color.red(c)
+                        g += Color.green(c)
+                        b += Color.blue(c)
+                        count++
+                    }
+                }
+                out[y * tinyW + x] = Color.rgb(r / count, g / count, b / count)
+            }
+        }
+
+        val blurredTiny = Bitmap.createBitmap(tinyW, tinyH, Bitmap.Config.ARGB_8888)
+        blurredTiny.setPixels(out, 0, tinyW, 0, 0, tinyW, tinyH)
+        return Bitmap.createScaledBitmap(blurredTiny, 160, 160, true)
     }
 
     private fun createFastPreviewBlur(src: Bitmap): Bitmap {
@@ -2463,7 +2582,8 @@ class MainActivity : AppCompatActivity() {
 
         private var lockTopOffsetFrac = 0.20f
         private var homeTopOffsetFrac = 0.20f
-        private var blurFrac = 1.00f
+        private var lockBlurFrac = 1.00f
+        private var homeBlurFrac = 1.00f
         private var blurSatBoostFrac = 0.00f
         private var progressiveFarBlurEnabled = false
         private var forceSquareCoverEnabled = false
@@ -2479,9 +2599,11 @@ class MainActivity : AppCompatActivity() {
         private var lockscreenOnlyMode = false
 
         private var sharpCoverBitmap: Bitmap? = null
+        private var softBlurredCoverBitmap: Bitmap? = null
         private var blurredCoverBitmap: Bitmap? = null
         private var topEdgeAvgColor: Int? = null
         private var bottomEdgeAvgColor: Int? = null
+        private var dominantAlbumColor: Int? = null
         private var customHomeBitmap: Bitmap? = null
 
         private val stageClipPath = Path()
@@ -2521,15 +2643,19 @@ class MainActivity : AppCompatActivity() {
 
         fun setArtwork(
             sharp: Bitmap?,
-            blurred: Bitmap?,
+            softBlurred: Bitmap?,
+            heavyBlurred: Bitmap?,
             topAvg: Int?,
             bottomAvg: Int?,
+            dominantColor: Int?,
             homePhoto: Bitmap?
         ) {
             sharpCoverBitmap = sharp
-            blurredCoverBitmap = blurred
+            softBlurredCoverBitmap = softBlurred
+            blurredCoverBitmap = heavyBlurred
             topEdgeAvgColor = topAvg
             bottomEdgeAvgColor = bottomAvg
+            dominantAlbumColor = dominantColor
             customHomeBitmap = homePhoto
             invalidate()
         }
@@ -2537,7 +2663,8 @@ class MainActivity : AppCompatActivity() {
         fun updateParams(
             lockTopOffsetPercent: Int,
             homeTopOffsetPercent: Int,
-            blurPercent: Int,
+            lockBlurPercent: Int,
+            homeBlurPercent: Int,
             blurSatBoostPercent: Int,
             progressiveFarBlur: Boolean,
             forceSquareCover: Boolean,
@@ -2554,7 +2681,8 @@ class MainActivity : AppCompatActivity() {
         ) {
             lockTopOffsetFrac = lockTopOffsetPercent.coerceIn(0, 60) / 100f
             homeTopOffsetFrac = homeTopOffsetPercent.coerceIn(0, 60) / 100f
-            blurFrac = blurPercent.coerceIn(60, 100) / 100f
+            lockBlurFrac = lockBlurPercent.coerceIn(20, 100) / 100f
+            homeBlurFrac = homeBlurPercent.coerceIn(20, 100) / 100f
             blurSatBoostFrac = blurSatBoostPercent.coerceIn(0, 60) / 100f
             progressiveFarBlurEnabled = progressiveFarBlur
             forceSquareCoverEnabled = forceSquareCover
@@ -2573,6 +2701,19 @@ class MainActivity : AppCompatActivity() {
 
         private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
+        private fun getEffectiveBlurCurve(rawBlurFrac: Float): Float {
+            val t = ((rawBlurFrac - 0.20f) / 0.80f).coerceIn(0f, 1f)
+            return t * t
+        }
+
+        private fun mixRgb(c1: Int, c2: Int, t: Float): Int {
+            val inv = 1f - t
+            val r = (Color.red(c1) * inv + Color.red(c2) * t).toInt().coerceIn(0, 255)
+            val g = (Color.green(c1) * inv + Color.green(c2) * t).toInt().coerceIn(0, 255)
+            val b = (Color.blue(c1) * inv + Color.blue(c2) * t).toInt().coerceIn(0, 255)
+            return Color.rgb(r, g, b)
+        }
+
         private fun boostColorSaturation(color: Int, boostFrac: Float): Int {
             if (boostFrac <= 0.001f) return color
             val hsv = FloatArray(3)
@@ -2581,14 +2722,19 @@ class MainActivity : AppCompatActivity() {
             return Color.HSVToColor(hsv)
         }
 
-        private fun toMatteTintColor(baseColor: Int, alpha: Int): Int {
-            val boosted = boostColorSaturation(baseColor, blurSatBoostFrac)
-            val r = Color.red(boosted) / 255f
-            val g = Color.green(boosted) / 255f
-            val b = Color.blue(boosted) / 255f
+        private fun toMatteTintColor(edgeColor: Int, dominantColor: Int?, alpha: Int): Int {
+            val baseColor = if (dominantColor != null) mixRgb(edgeColor, dominantColor, 0.35f) else edgeColor
+            val r0 = Color.red(baseColor) / 255f
+            val g0 = Color.green(baseColor) / 255f
+            val b0 = Color.blue(baseColor) / 255f
+            val satBoost = blurSatBoostFrac + 0.32f
+            val luma0 = 0.2126f * r0 + 0.7152f * g0 + 0.0722f * b0
+            val r = (luma0 + (r0 - luma0) * (1f + satBoost)).coerceIn(0f, 1f)
+            val g = (luma0 + (g0 - luma0) * (1f + satBoost)).coerceIn(0f, 1f)
+            val b = (luma0 + (b0 - luma0) * (1f + satBoost)).coerceIn(0f, 1f)
             val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
-            val targetLuma = min(luma, 0.26f)
-            val scale = if (luma > 0.001f) (targetLuma / luma) * 0.78f else 0f
+            val targetLuma = min(luma, 0.34f)
+            val scale = if (luma > 0.001f) (targetLuma / luma) * 0.84f else 0f
             return Color.argb(
                 alpha.coerceIn(0, 255),
                 (r * scale * 255f).toInt().coerceIn(0, 255),
@@ -2618,6 +2764,35 @@ class MainActivity : AppCompatActivity() {
             canvas.drawBitmap(bmp, srcRect, target, paint)
         }
 
+        private fun drawReactiveBlurBackground(canvas: Canvas, target: RectF, satBoost: Float, rawBlurFrac: Float) {
+            val heavy = blurredCoverBitmap ?: return
+            val soft = softBlurredCoverBitmap
+            val heavyWeight = getEffectiveBlurCurve(rawBlurFrac)
+
+            if (satBoost > 0.001f) {
+                val cm = ColorMatrix().apply { setSaturation(1f + satBoost) }
+                bitmapPaint.colorFilter = ColorMatrixColorFilter(cm)
+            } else {
+                bitmapPaint.colorFilter = null
+            }
+
+            if (soft != null && !soft.isRecycled && heavyWeight < 0.999f) {
+                bitmapPaint.alpha = 255
+                drawBitmapCenterCrop(canvas, soft, target, bitmapPaint)
+                val heavyAlpha = (heavyWeight * 255f).toInt().coerceIn(0, 255)
+                if (heavyAlpha > 0 && !heavy.isRecycled) {
+                    bitmapPaint.alpha = heavyAlpha
+                    drawBitmapCenterCrop(canvas, heavy, target, bitmapPaint)
+                }
+            } else if (!heavy.isRecycled) {
+                bitmapPaint.alpha = 255
+                drawBitmapCenterCrop(canvas, heavy, target, bitmapPaint)
+            }
+
+            bitmapPaint.alpha = 255
+            bitmapPaint.colorFilter = null
+        }
+
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val w = width.toFloat()
@@ -2642,6 +2817,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     bitmapPaint.colorFilter = null
                 }
+                bitmapPaint.alpha = 255
                 drawBitmapCenterCrop(canvas, realBlur, stageRect, bitmapPaint)
                 bitmapPaint.colorFilter = null
 
@@ -2716,7 +2892,8 @@ class MainActivity : AppCompatActivity() {
             val realSharp = sharpCoverBitmap
             val realBlur = blurredCoverBitmap
 
-            val blurSoftness = ((blurFrac - 0.6f) / 0.4f).coerceIn(0f, 1f)
+            val activeBlurFrac = if (isHomePreview) homeBlurFrac else lockBlurFrac
+            val blurSoftness = getEffectiveBlurCurve(activeBlurFrac)
             val fallbackTopColor = boostColorSaturation(
                 Color.rgb(
                     (52 + blurSoftness * 18).toInt(),
@@ -2739,12 +2916,7 @@ class MainActivity : AppCompatActivity() {
             // Caso 1: Prévia da Tela Inicial com Difusão (Blur) ativa
             if (isHomePreview && homeUseAlbumBlur) {
                 if (realBlur != null && !realBlur.isRecycled) {
-                    val cm = ColorMatrix().apply {
-                        setSaturation(1f + blurSatBoostFrac)
-                    }
-                    bitmapPaint.colorFilter = ColorMatrixColorFilter(cm)
-                    drawBitmapCenterCrop(canvas, realBlur, rect, bitmapPaint)
-                    bitmapPaint.colorFilter = null
+                    drawReactiveBlurBackground(canvas, rect, blurSatBoostFrac, homeBlurFrac)
                 } else {
                     fillPaint.shader = LinearGradient(
                         px, py, px + pw, py + ph,
@@ -2768,6 +2940,8 @@ class MainActivity : AppCompatActivity() {
             if (isHomePreview && lockscreenOnlyMode) {
                 val homeBmp = customHomeBitmap
                 if (homeBmp != null && !homeBmp.isRecycled) {
+                    bitmapPaint.alpha = 255
+                    bitmapPaint.colorFilter = null
                     drawBitmapCenterCrop(canvas, homeBmp, rect, bitmapPaint)
                 } else {
                     fillPaint.shader = LinearGradient(
@@ -2783,7 +2957,7 @@ class MainActivity : AppCompatActivity() {
                 return
             }
 
-            // Caso 3: Tela de Bloqueio OU Tela Inicial com capa visível (posição e expansão independentes)
+            // Caso 3: Tela de Bloqueio OU Tela Inicial com capa visível (posição, blur e expansão independentes)
             val activeTopOffsetFrac = if (isHomePreview) homeTopOffsetFrac else lockTopOffsetFrac
             val activeExpansionFrac = if (isHomePreview) homeExpansionFrac else lockExpansionFrac
             val baseBoxAspect = if (forceSquareCoverEnabled) 1f else (3f / 4f)
@@ -2800,40 +2974,38 @@ class MainActivity : AppCompatActivity() {
             val bottomFadeBand = lerp(0.18f, 0.06f, activeExpansionFrac) * coverHeight
 
             if (realSharp != null && !realSharp.isRecycled && realBlur != null && !realBlur.isRecycled) {
-                if (blurSatBoostFrac > 0.001f) {
-                    val cm = ColorMatrix().apply { setSaturation(1f + blurSatBoostFrac) }
-                    bitmapPaint.colorFilter = ColorMatrixColorFilter(cm)
-                } else {
-                    bitmapPaint.colorFilter = null
-                }
-                drawBitmapCenterCrop(canvas, realBlur, rect, bitmapPaint)
-                bitmapPaint.colorFilter = null
+                drawReactiveBlurBackground(canvas, rect, blurSatBoostFrac, activeBlurFrac)
 
                 if (progressiveFarBlurEnabled) {
-                    if (topOffset > 0.005f) {
-                        val mistTop = boostColorSaturation(activeTopEdgeColor, blurSatBoostFrac)
-                        val mistColorFull = Color.argb(215, Color.red(mistTop), Color.green(mistTop), Color.blue(mistTop))
-                        fillPaint.shader = LinearGradient(
-                            px, py, px, coverTop,
-                            mistColorFull, Color.TRANSPARENT, Shader.TileMode.CLAMP
-                        )
-                        canvas.drawRect(px, py, px + pw, coverTop, fillPaint)
-                        fillPaint.shader = null
-                    }
-                    if ((topOffset + targetHeightRatio) < 0.995f) {
-                        val mistBot = boostColorSaturation(activeBotEdgeColor, blurSatBoostFrac)
-                        val mistColorFull = Color.argb(215, Color.red(mistBot), Color.green(mistBot), Color.blue(mistBot))
-                        fillPaint.shader = LinearGradient(
-                            px, coverBottom, px, py + ph,
-                            Color.TRANSPARENT, mistColorFull, Shader.TileMode.CLAMP
-                        )
-                        canvas.drawRect(px, coverBottom, px + pw, py + ph, fillPaint)
-                        fillPaint.shader = null
+                    val mistAlpha = (215f * blurSoftness).toInt().coerceIn(0, 215)
+                    if (mistAlpha > 0) {
+                        if (topOffset > 0.005f) {
+                            val mistTop = boostColorSaturation(activeTopEdgeColor, blurSatBoostFrac)
+                            val mistColorFull = Color.argb(mistAlpha, Color.red(mistTop), Color.green(mistTop), Color.blue(mistTop))
+                            fillPaint.shader = LinearGradient(
+                                px, py, px, coverTop,
+                                mistColorFull, Color.TRANSPARENT, Shader.TileMode.CLAMP
+                            )
+                            canvas.drawRect(px, py, px + pw, coverTop, fillPaint)
+                            fillPaint.shader = null
+                        }
+                        if ((topOffset + targetHeightRatio) < 0.995f) {
+                            val mistBot = boostColorSaturation(activeBotEdgeColor, blurSatBoostFrac)
+                            val mistColorFull = Color.argb(mistAlpha, Color.red(mistBot), Color.green(mistBot), Color.blue(mistBot))
+                            fillPaint.shader = LinearGradient(
+                                px, coverBottom, px, py + ph,
+                                Color.TRANSPARENT, mistColorFull, Shader.TileMode.CLAMP
+                            )
+                            canvas.drawRect(px, coverBottom, px + pw, py + ph, fillPaint)
+                            fillPaint.shader = null
+                        }
                     }
                 }
 
                 dstRect.set(px, coverTop, px + pw, coverBottom)
                 val layerId = canvas.saveLayer(dstRect, null)
+                bitmapPaint.alpha = 255
+                bitmapPaint.colorFilter = null
                 drawBitmapCenterCrop(canvas, realSharp, dstRect, bitmapPaint)
 
                 val topFadeEndFrac = if (topOffset > 0.005f) (fadeBand / coverHeight).coerceIn(0.01f, 0.45f) else 0f
@@ -2928,9 +3100,9 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (clockGradientEnabled) {
-                val topEndY = py + ph * (if (tintedGradientsEnabled) 0.36f else 0.34f)
+                val topEndY = py + ph * (if (tintedGradientsEnabled) 0.40f else 0.34f)
                 val topGradColor = if (tintedGradientsEnabled) {
-                    toMatteTintColor(activeTopEdgeColor, 174)
+                    toMatteTintColor(activeTopEdgeColor, dominantAlbumColor, 199)
                 } else {
                     Color.argb((0.42f * 255f).toInt(), 0, 0, 0)
                 }
@@ -2943,9 +3115,9 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (bottomGradientEnabled) {
-                val botStartY = py + ph * (if (tintedGradientsEnabled) 0.80f else 0.85f)
+                val botStartY = py + ph * (if (tintedGradientsEnabled) 0.78f else 0.85f)
                 val botGradColor = if (tintedGradientsEnabled) {
-                    toMatteTintColor(activeBotEdgeColor, 174)
+                    toMatteTintColor(activeBotEdgeColor, dominantAlbumColor, 199)
                 } else {
                     Color.argb((0.42f * 255f).toInt(), 0, 0, 0)
                 }
@@ -3279,6 +3451,13 @@ class MainActivity : AppCompatActivity() {
                     savedTopOffset
                 }
 
+                val savedBlurStrength = prefs.getInt("blur_strength_percent", 100)
+                val savedHomeBlurStrength = if (prefs.contains("home_blur_strength_percent")) {
+                    prefs.getInt("home_blur_strength_percent", savedBlurStrength)
+                } else {
+                    savedBlurStrength
+                }
+
                 val savedCoverExpansion = prefs.getInt("cover_expansion_percent", 0)
                 val savedHomeCoverExpansion = if (prefs.contains("home_cover_expansion_percent")) {
                     prefs.getInt("home_cover_expansion_percent", savedCoverExpansion)
@@ -3288,12 +3467,13 @@ class MainActivity : AppCompatActivity() {
 
                 val root = JSONObject().apply {
                     put("app", "MusicWallpaper")
-                    put("schema_version", 6)
+                    put("schema_version", 7)
                     put("app_theme_mode", prefs.getInt("app_theme_mode", 0))
                     put("top_offset_percent", savedTopOffset)
                     put("home_top_offset_percent", savedHomeTopOffset)
                     put("landscape_horizontal_percent", prefs.getInt("landscape_horizontal_percent", 50))
-                    put("blur_strength_percent", prefs.getInt("blur_strength_percent", 100))
+                    put("blur_strength_percent", savedBlurStrength)
+                    put("home_blur_strength_percent", savedHomeBlurStrength)
                     put("blur_saturation_boost_percent", prefs.getInt("blur_saturation_boost_percent", 0))
                     put("progressive_far_blur_enabled", prefs.getBoolean("progressive_far_blur_enabled", false))
                     put("force_square_cover", prefs.getBoolean("force_square_cover", false))
@@ -3367,7 +3547,12 @@ class MainActivity : AppCompatActivity() {
                     editor.putInt("landscape_horizontal_percent", json.optInt("landscape_horizontal_percent", 50).coerceIn(0, 100))
                 }
                 if (json.has("blur_strength_percent")) {
-                    editor.putInt("blur_strength_percent", json.optInt("blur_strength_percent", 100).coerceIn(60, 100))
+                    editor.putInt("blur_strength_percent", json.optInt("blur_strength_percent", 100).coerceIn(20, 100))
+                }
+                if (json.has("home_blur_strength_percent")) {
+                    editor.putInt("home_blur_strength_percent", json.optInt("home_blur_strength_percent", 100).coerceIn(20, 100))
+                } else if (json.has("blur_strength_percent")) {
+                    editor.putInt("home_blur_strength_percent", json.optInt("blur_strength_percent", 100).coerceIn(20, 100))
                 }
                 if (json.has("blur_saturation_boost_percent")) {
                     editor.putInt("blur_saturation_boost_percent", json.optInt("blur_saturation_boost_percent", 0).coerceIn(0, 60))
@@ -3973,11 +4158,7 @@ class MainActivity : AppCompatActivity() {
 
                         runOnUiThread {
                             if (isFinishing || isDestroyed) return@runOnUiThread
-                            val notesPreview = if (releaseNotes.length > 600) {
-                                releaseNotes.take(600) + "..."
-                            } else {
-                                releaseNotes.ifEmpty { "Melhorias de desempenho e estabilidade." }
-                            }
+                            val fullNotes = releaseNotes.ifEmpty { "Melhorias de desempenho e estabilidade." }
 
                             val dialogContainer = LinearLayout(this).apply {
                                 orientation = LinearLayout.VERTICAL
@@ -3992,7 +4173,17 @@ class MainActivity : AppCompatActivity() {
                                 setPadding(0, 0, 0, dp(12))
                             }
 
-                            val msgScroll = ScrollView(this).apply {
+                            val maxScrollHeight = (resources.displayMetrics.heightPixels * 0.48f).toInt()
+                                .coerceIn(dp(220), dp(460))
+
+                            val msgScroll = object : ScrollView(this) {
+                                override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                                    val constrainedSpec = MeasureSpec.makeMeasureSpec(maxScrollHeight, MeasureSpec.AT_MOST)
+                                    super.onMeasure(widthMeasureSpec, constrainedSpec)
+                                }
+                            }.apply {
+                                isVerticalScrollBarEnabled = true
+                                isScrollbarFadingEnabled = false
                                 layoutParams = LinearLayout.LayoutParams(
                                     LinearLayout.LayoutParams.MATCH_PARENT,
                                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -4000,10 +4191,11 @@ class MainActivity : AppCompatActivity() {
                             }
 
                             val msgTv = TextView(this).apply {
-                                text = getString(R.string.update_dialog_msg, notesPreview)
+                                text = getString(R.string.update_dialog_msg, fullNotes)
                                 setTextColor(palette.bodyText)
                                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                                setLineSpacing(dp(2).toFloat(), 1.1f)
+                                setLineSpacing(dp(2).toFloat(), 1.15f)
+                                setPadding(0, 0, dp(8), dp(4))
                             }
 
                             msgScroll.addView(msgTv)
