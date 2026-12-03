@@ -610,7 +610,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         // =========================================================================
-        // 1. CABEÇALHO COMPACTO (MusicWallpaper v3.0.1 + ÍCONE MATERIAL EXPRESSIVE)
+        // 1. CABEÇALHO COMPACTO (MusicWallpaper + ÍCONE MATERIAL EXPRESSIVE)
         // =========================================================================
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -2269,8 +2269,10 @@ class MainActivity : AppCompatActivity() {
             var sharpBmp: Bitmap? = null
             var softBlurBmp: Bitmap? = null
             var heavyBlurBmp: Bitmap? = null
-            var topAvgColor: Int? = null
-            var bottomAvgColor: Int? = null
+            var trueTopEdgeColor: Int? = null
+            var trueBottomEdgeColor: Int? = null
+            var farTopEdgeColor: Int? = null
+            var farBottomEdgeColor: Int? = null
             var dominantColor: Int? = null
             var homePhotoBmp: Bitmap? = null
 
@@ -2296,8 +2298,12 @@ class MainActivity : AppCompatActivity() {
                     if (sharpBmp != null) {
                         softBlurBmp = createSoftPreviewBlur(sharpBmp)
                         heavyBlurBmp = createFastPreviewBlur(sharpBmp)
-                        topAvgColor = sampleEdgeAverageColor(sharpBmp, isTop = true)
-                        bottomAvgColor = sampleEdgeAverageColor(sharpBmp, isTop = false)
+                        val trueRefBmp = softBlurBmp ?: sharpBmp
+                        trueTopEdgeColor = sampleTrueHorizontalEdgeAvg(trueRefBmp, edgeV = 0.025f)
+                        trueBottomEdgeColor = sampleTrueHorizontalEdgeAvg(trueRefBmp, edgeV = 0.975f)
+                        val farRefBmp = heavyBlurBmp ?: sharpBmp
+                        farTopEdgeColor = sampleFarHorizontalEdgeAvg(farRefBmp, edgeY = 0.10f)
+                        farBottomEdgeColor = sampleFarHorizontalEdgeAvg(farRefBmp, edgeY = 0.90f)
                         dominantColor = heavyBlurBmp?.let { sampleDominantAlbumColor(it) }
                     }
                 }
@@ -2330,8 +2336,10 @@ class MainActivity : AppCompatActivity() {
                         sharpBmp,
                         softBlurBmp,
                         heavyBlurBmp,
-                        topAvgColor,
-                        bottomAvgColor,
+                        trueTopEdgeColor,
+                        trueBottomEdgeColor,
+                        farTopEdgeColor,
+                        farBottomEdgeColor,
                         dominantColor,
                         homePhotoBmp
                     )
@@ -2340,26 +2348,40 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun sampleEdgeAverageColor(src: Bitmap, isTop: Boolean): Int {
-        val tinyW = 12
-        val tinyH = 12
-        val tiny = Bitmap.createScaledBitmap(src, tinyW, tinyH, true)
-        val yStart = if (isTop) 0 else tinyH - 3
-        val yEnd = if (isTop) 2 else tinyH - 1
+    private fun sampleTrueHorizontalEdgeAvg(src: Bitmap, edgeV: Float): Int {
+        val w = src.width.coerceAtLeast(1)
+        val h = src.height.coerceAtLeast(1)
+        val y = (edgeV * (h - 1)).toInt().coerceIn(0, h - 1)
+        val xs = floatArrayOf(0.08f, 0.28f, 0.50f, 0.72f, 0.92f)
         var r = 0
         var g = 0
         var b = 0
-        var count = 0
-        for (y in yStart..yEnd) {
-            for (x in 0 until tinyW) {
-                val c = tiny.getPixel(x, y)
-                r += Color.red(c)
-                g += Color.green(c)
-                b += Color.blue(c)
-                count++
-            }
+        for (fx in xs) {
+            val x = (fx * (w - 1)).toInt().coerceIn(0, w - 1)
+            val c = src.getPixel(x, y)
+            r += Color.red(c)
+            g += Color.green(c)
+            b += Color.blue(c)
         }
-        return if (count > 0) Color.rgb(r / count, g / count, b / count) else Color.rgb(40, 46, 68)
+        return Color.rgb(r / xs.size, g / xs.size, b / xs.size)
+    }
+
+    private fun sampleFarHorizontalEdgeAvg(src: Bitmap, edgeY: Float): Int {
+        val w = src.width.coerceAtLeast(1)
+        val h = src.height.coerceAtLeast(1)
+        val y = (edgeY * (h - 1)).toInt().coerceIn(0, h - 1)
+        val xs = floatArrayOf(0.20f, 0.50f, 0.80f)
+        var r = 0
+        var g = 0
+        var b = 0
+        for (fx in xs) {
+            val x = (fx * (w - 1)).toInt().coerceIn(0, w - 1)
+            val c = src.getPixel(x, y)
+            r += Color.red(c)
+            g += Color.green(c)
+            b += Color.blue(c)
+        }
+        return Color.rgb(r / xs.size, g / xs.size, b / xs.size)
     }
 
     private fun sampleDominantAlbumColor(src: Bitmap): Int {
@@ -2620,8 +2642,10 @@ class MainActivity : AppCompatActivity() {
         private var sharpCoverBitmap: Bitmap? = null
         private var softBlurredCoverBitmap: Bitmap? = null
         private var blurredCoverBitmap: Bitmap? = null
-        private var topEdgeAvgColor: Int? = null
-        private var bottomEdgeAvgColor: Int? = null
+        private var trueTopEdgeAvgColor: Int? = null
+        private var trueBottomEdgeAvgColor: Int? = null
+        private var farTopEdgeAvgColor: Int? = null
+        private var farBottomEdgeAvgColor: Int? = null
         private var dominantAlbumColor: Int? = null
         private var customHomeBitmap: Bitmap? = null
 
@@ -2664,16 +2688,20 @@ class MainActivity : AppCompatActivity() {
             sharp: Bitmap?,
             softBlurred: Bitmap?,
             heavyBlurred: Bitmap?,
-            topAvg: Int?,
-            bottomAvg: Int?,
+            trueTopAvg: Int?,
+            trueBottomAvg: Int?,
+            farTopAvg: Int?,
+            farBottomAvg: Int?,
             dominantColor: Int?,
             homePhoto: Bitmap?
         ) {
             sharpCoverBitmap = sharp
             softBlurredCoverBitmap = softBlurred
             blurredCoverBitmap = heavyBlurred
-            topEdgeAvgColor = topAvg
-            bottomEdgeAvgColor = bottomAvg
+            trueTopEdgeAvgColor = trueTopAvg
+            trueBottomEdgeAvgColor = trueBottomAvg
+            farTopEdgeAvgColor = farTopAvg
+            farBottomEdgeAvgColor = farBottomAvg
             dominantAlbumColor = dominantColor
             customHomeBitmap = homePhoto
             invalidate()
@@ -2720,17 +2748,41 @@ class MainActivity : AppCompatActivity() {
 
         private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
+        private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
+            val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+            return t * t * (3f - 2f * t)
+        }
+
+        private fun colorLuma(c: Int): Float {
+            return 0.2126f * (Color.red(c) / 255f) +
+                    0.7152f * (Color.green(c) / 255f) +
+                    0.0722f * (Color.blue(c) / 255f)
+        }
+
         private fun getEffectiveBlurCurve(rawBlurFrac: Float): Float {
             val t = ((rawBlurFrac - 0.20f) / 0.80f).coerceIn(0f, 1f)
             return t * t
         }
 
         private fun mixRgb(c1: Int, c2: Int, t: Float): Int {
-            val inv = 1f - t
-            val r = (Color.red(c1) * inv + Color.red(c2) * t).toInt().coerceIn(0, 255)
-            val g = (Color.green(c1) * inv + Color.green(c2) * t).toInt().coerceIn(0, 255)
-            val b = (Color.blue(c1) * inv + Color.blue(c2) * t).toInt().coerceIn(0, 255)
+            val clamped = t.coerceIn(0f, 1f)
+            val inv = 1f - clamped
+            val r = (Color.red(c1) * inv + Color.red(c2) * clamped).toInt().coerceIn(0, 255)
+            val g = (Color.green(c1) * inv + Color.green(c2) * clamped).toInt().coerceIn(0, 255)
+            val b = (Color.blue(c1) * inv + Color.blue(c2) * clamped).toInt().coerceIn(0, 255)
             return Color.rgb(r, g, b)
+        }
+
+        private fun applyLinearSatBoost(color: Int, boost: Float): Int {
+            if (boost <= 0.001f) return color
+            val r0 = Color.red(color) / 255f
+            val g0 = Color.green(color) / 255f
+            val b0 = Color.blue(color) / 255f
+            val luma = 0.2126f * r0 + 0.7152f * g0 + 0.0722f * b0
+            val r = (luma + (r0 - luma) * (1f + boost)).coerceIn(0f, 1f)
+            val g = (luma + (g0 - luma) * (1f + boost)).coerceIn(0f, 1f)
+            val b = (luma + (b0 - luma) * (1f + boost)).coerceIn(0f, 1f)
+            return Color.rgb((r * 255f).toInt(), (g * 255f).toInt(), (b * 255f).toInt())
         }
 
         private fun boostColorSaturation(color: Int, boostFrac: Float): Int {
@@ -2741,19 +2793,22 @@ class MainActivity : AppCompatActivity() {
             return Color.HSVToColor(hsv)
         }
 
-        private fun toMatteTintColor(edgeColor: Int, dominantColor: Int?, alpha: Int): Int {
-            val baseColor = if (dominantColor != null) mixRgb(edgeColor, dominantColor, 0.35f) else edgeColor
-            val r0 = Color.red(baseColor) / 255f
-            val g0 = Color.green(baseColor) / 255f
-            val b0 = Color.blue(baseColor) / 255f
-            val satBoost = blurSatBoostFrac + 0.32f
-            val luma0 = 0.2126f * r0 + 0.7152f * g0 + 0.0722f * b0
-            val r = (luma0 + (r0 - luma0) * (1f + satBoost)).coerceIn(0f, 1f)
-            val g = (luma0 + (g0 - luma0) * (1f + satBoost)).coerceIn(0f, 1f)
-            val b = (luma0 + (b0 - luma0) * (1f + satBoost)).coerceIn(0f, 1f)
+        private fun toMatteTintColor(trueEdgeColor: Int, farEdgeColor: Int, dominantColor: Int?, alpha: Int): Int {
+            val trueEdgeLuma = colorLuma(trueEdgeColor)
+            val brightEdgeWeight = smoothstep(0.04f, 0.20f, trueEdgeLuma)
+            val edgeRef = mixRgb(trueEdgeColor, farEdgeColor, brightEdgeWeight)
+            val domMix = lerp(0.08f, 0.35f, brightEdgeWeight)
+            val baseColor = if (dominantColor != null) mixRgb(edgeRef, dominantColor, domMix) else edgeRef
+
+            val satBoost = blurSatBoostFrac + lerp(0.14f, 0.32f, brightEdgeWeight)
+            val boosted = applyLinearSatBoost(baseColor, satBoost)
+            val r = Color.red(boosted) / 255f
+            val g = Color.green(boosted) / 255f
+            val b = Color.blue(boosted) / 255f
             val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
-            val targetLuma = min(luma, 0.34f)
-            val scale = if (luma > 0.001f) (targetLuma / luma) * 0.84f else 0f
+            val darkCap = max(trueEdgeLuma * 1.15f, 0.045f)
+            val targetLuma = min(luma, lerp(darkCap, 0.34f, brightEdgeWeight))
+            val scale = if (luma > 0.001f) (targetLuma / luma) * lerp(0.75f, 0.84f, brightEdgeWeight) else 0f
             return Color.argb(
                 alpha.coerceIn(0, 255),
                 (r * scale * 255f).toInt().coerceIn(0, 255),
@@ -2929,8 +2984,10 @@ class MainActivity : AppCompatActivity() {
                 ),
                 blurSatBoostFrac
             )
-            val activeTopEdgeColor = topEdgeAvgColor ?: fallbackTopColor
-            val activeBotEdgeColor = bottomEdgeAvgColor ?: fallbackBotColor
+            val activeTrueTopEdge = trueTopEdgeAvgColor ?: fallbackTopColor
+            val activeTrueBotEdge = trueBottomEdgeAvgColor ?: fallbackBotColor
+            val activeFarTopEdge = farTopEdgeAvgColor ?: activeTrueTopEdge
+            val activeFarBotEdge = farBottomEdgeAvgColor ?: activeTrueBotEdge
 
             // Caso 1: Prévia da Tela Inicial com Difusão (Blur) ativa
             if (isHomePreview && homeUseAlbumBlur) {
@@ -2995,11 +3052,16 @@ class MainActivity : AppCompatActivity() {
             if (realSharp != null && !realSharp.isRecycled && realBlur != null && !realBlur.isRecycled) {
                 drawReactiveBlurBackground(canvas, rect, blurSatBoostFrac, activeBlurFrac)
 
+                val topDarkBorderMask = 1f - smoothstep(0.04f, 0.20f, colorLuma(activeTrueTopEdge))
+                val botDarkBorderMask = 1f - smoothstep(0.04f, 0.20f, colorLuma(activeTrueBotEdge))
+
                 if (progressiveFarBlurEnabled) {
                     val mistAlpha = (215f * blurSoftness).toInt().coerceIn(0, 215)
                     if (mistAlpha > 0) {
                         if (topOffset > 0.005f) {
-                            val mistTop = boostColorSaturation(activeTopEdgeColor, blurSatBoostFrac)
+                            val farTopBoosted = applyLinearSatBoost(activeFarTopEdge, blurSatBoostFrac)
+                            val darkTopMist = applyLinearSatBoost(activeTrueTopEdge, blurSatBoostFrac * 0.5f)
+                            val mistTop = mixRgb(farTopBoosted, darkTopMist, topDarkBorderMask * 0.85f)
                             val mistColorFull = Color.argb(mistAlpha, Color.red(mistTop), Color.green(mistTop), Color.blue(mistTop))
                             fillPaint.shader = LinearGradient(
                                 px, py, px, coverTop,
@@ -3009,7 +3071,9 @@ class MainActivity : AppCompatActivity() {
                             fillPaint.shader = null
                         }
                         if ((topOffset + targetHeightRatio) < 0.995f) {
-                            val mistBot = boostColorSaturation(activeBotEdgeColor, blurSatBoostFrac)
+                            val farBotBoosted = applyLinearSatBoost(activeFarBotEdge, blurSatBoostFrac)
+                            val darkBotMist = applyLinearSatBoost(activeTrueBotEdge, blurSatBoostFrac * 0.5f)
+                            val mistBot = mixRgb(farBotBoosted, darkBotMist, botDarkBorderMask * 0.85f)
                             val mistColorFull = Color.argb(mistAlpha, Color.red(mistBot), Color.green(mistBot), Color.blue(mistBot))
                             fillPaint.shader = LinearGradient(
                                 px, coverBottom, px, py + ph,
@@ -3019,6 +3083,30 @@ class MainActivity : AppCompatActivity() {
                             fillPaint.shader = null
                         }
                     }
+                }
+
+                // Amortecimento adaptativo do reflexo distante em capas com bordas escuras/pretas
+                if (topOffset > 0.005f && topDarkBorderMask > 0.001f) {
+                    val darkAnchorTop = applyLinearSatBoost(activeTrueTopEdge, blurSatBoostFrac * 0.5f)
+                    val dampAlpha = (topDarkBorderMask * 0.86f * 255f).toInt().coerceIn(0, 255)
+                    val anchorFull = Color.argb(dampAlpha, Color.red(darkAnchorTop), Color.green(darkAnchorTop), Color.blue(darkAnchorTop))
+                    fillPaint.shader = LinearGradient(
+                        px, coverTop, px, coverTop - ph * 0.18f,
+                        Color.TRANSPARENT, anchorFull, Shader.TileMode.CLAMP
+                    )
+                    canvas.drawRect(px, py, px + pw, coverTop, fillPaint)
+                    fillPaint.shader = null
+                }
+                if ((topOffset + targetHeightRatio) < 0.995f && botDarkBorderMask > 0.001f) {
+                    val darkAnchorBot = applyLinearSatBoost(activeTrueBotEdge, blurSatBoostFrac * 0.5f)
+                    val dampAlpha = (botDarkBorderMask * 0.86f * 255f).toInt().coerceIn(0, 255)
+                    val anchorFull = Color.argb(dampAlpha, Color.red(darkAnchorBot), Color.green(darkAnchorBot), Color.blue(darkAnchorBot))
+                    fillPaint.shader = LinearGradient(
+                        px, coverBottom, px, coverBottom + ph * 0.18f,
+                        Color.TRANSPARENT, anchorFull, Shader.TileMode.CLAMP
+                    )
+                    canvas.drawRect(px, coverBottom, px + pw, py + ph, fillPaint)
+                    fillPaint.shader = null
                 }
 
                 dstRect.set(px, coverTop, px + pw, coverBottom)
@@ -3121,7 +3209,7 @@ class MainActivity : AppCompatActivity() {
             if (clockGradientEnabled) {
                 val topEndY = py + ph * (if (tintedGradientsEnabled) 0.40f else 0.34f)
                 val topGradColor = if (tintedGradientsEnabled) {
-                    toMatteTintColor(activeTopEdgeColor, dominantAlbumColor, 199)
+                    toMatteTintColor(activeTrueTopEdge, activeFarTopEdge, dominantAlbumColor, 199)
                 } else {
                     Color.argb((0.42f * 255f).toInt(), 0, 0, 0)
                 }
@@ -3136,7 +3224,7 @@ class MainActivity : AppCompatActivity() {
             if (bottomGradientEnabled) {
                 val botStartY = py + ph * (if (tintedGradientsEnabled) 0.78f else 0.85f)
                 val botGradColor = if (tintedGradientsEnabled) {
-                    toMatteTintColor(activeBotEdgeColor, dominantAlbumColor, 199)
+                    toMatteTintColor(activeTrueBotEdge, activeFarBotEdge, dominantAlbumColor, 199)
                 } else {
                     Color.argb((0.42f * 255f).toInt(), 0, 0, 0)
                 }

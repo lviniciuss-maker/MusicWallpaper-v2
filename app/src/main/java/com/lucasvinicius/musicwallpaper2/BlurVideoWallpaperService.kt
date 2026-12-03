@@ -356,8 +356,9 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var offlineOnlyMode: Boolean = false
         @Volatile
         private var slowNetworkCircuitUntilMs: Long = 0L
-        private val slowNetworkCooldownMs = 3L * 60L * 1000L
-        private val slowRequestThresholdMs = 2500L
+        @Volatile
+        private var lastAnyHttpResponseRealtimeMs: Long = 0L
+        private val slowNetworkCooldownMs = 30_000L
 
         private var wifiOnlyAnimatedMode: Boolean = false
         private var pauseOnBatterySaver: Boolean = true
@@ -747,15 +748,12 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
         }
 
-        private fun isNetworkCurrentlySlowOrOffline(): Boolean {
+        private fun isDeviceOffline(): Boolean {
             return try {
                 val cm = connectivityManager ?: (getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)
                 val network = cm?.activeNetwork ?: return true
                 val caps = cm.getNetworkCapabilities(network) ?: return true
-                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return true
-                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return true
-                val downKbps = caps.linkDownstreamBandwidthKbps
-                downKbps in 1..1499
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             } catch (_: Throwable) {
                 false
             }
@@ -763,20 +761,19 @@ class BlurVideoWallpaperService : WallpaperService() {
 
         private fun isAutoSlowOfflineActive(): Boolean {
             if (searchMode != 1) return false
-            val now = SystemClock.elapsedRealtime()
-            if (now < slowNetworkCircuitUntilMs) return true
-            return isNetworkCurrentlySlowOrOffline()
+            if (isDeviceOffline()) return true
+            return SystemClock.elapsedRealtime() < slowNetworkCircuitUntilMs
         }
 
         private fun tripSlowNetworkCircuit() {
             if (searchMode == 1) {
                 slowNetworkCircuitUntilMs = SystemClock.elapsedRealtime() + slowNetworkCooldownMs
-                Log.d("BlurWallpaper", "Modo Auto: Conexão lenta/instável detectada. Usando fallback local por 3 min.")
+                Log.d("BlurWallpaper", "Modo Auto: Sem resposta dos servidores. Usando fallback local por 30s.")
             }
         }
 
         private fun getNetworkTimeoutMs(defaultMs: Int): Int {
-            return if (searchMode == 1) 2800 else defaultMs
+            return if (searchMode == 1) defaultMs.coerceAtMost(5000) else defaultMs
         }
 
         private fun shouldBlockAnimatedForNetwork(): Boolean {
@@ -1406,7 +1403,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                         saveAndBroadcastDebugMetadata(
                             status = when {
                                 offlineOnlyMode -> "Offline Mode (Local Art URI)"
-                                searchMode == 1 && isSearchInProgress -> "⚡ Auto Mode (Local Art URI -> Searching online...)"
+                                searchMode == 1 && isSearchInProgress -> "⚡ Auto Mode (Player Art URI -> Searching online...)"
                                 else -> "🖼️ Static (Player Art URI)"
                             }
                         )
@@ -1454,7 +1451,12 @@ class BlurVideoWallpaperService : WallpaperService() {
                     Log.d("BlurWallpaper", "Checagem de 4s: Reiniciando busca online para $title (Wi-Fi lento)")
                     fetchCoverForTrack(trackKey, artist, album, title, artUri, generation, retryStage = 2)
                 } else if ((offlineOnlyMode || isAutoSlowOfflineActive()) && !hasUpdatedCoverForCurrentTrack) {
-                    showDefaultWallpaper()
+                    if (!offlineOnlyMode && !isDeviceOffline() && artUri.isNotEmpty() && artUri != lastAttemptedArtUriForTrack) {
+                        lastAttemptedArtUriForTrack = artUri
+                        loadArtUriFallbackAsync(trackKey, artUri, generation, allowNetwork = true)
+                    } else if (offlineOnlyMode || isDeviceOffline()) {
+                        showDefaultWallpaper()
+                    }
                 }
             }
 
@@ -1577,7 +1579,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                         parsedTitle = title,
                         status = when {
                             offlineOnlyMode -> "Offline Mode (Local Notification Cover)"
-                            autoSlowOffline -> "📶 Auto Mode (Slow/Offline -> Local Cover)"
+                            autoSlowOffline -> "📶 Auto Mode (Offline/Cooldown -> Local Cover)"
                             blockAnimated -> "Wi-Fi Only Mode (Searching Static Cover)"
                             isAutoMode -> "⚡ Auto Mode (Local Cover -> Searching online...)"
                             else -> "Searching online..."
@@ -1625,7 +1627,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                         hasUpdatedCoverForCurrentTrack = true
                         saveAndBroadcastDebugMetadata(
                             status = when {
-                                autoSlowOffline -> "⚡ Static (RAM Cache - Auto Slow)"
+                                autoSlowOffline -> "⚡ Static (RAM Cache - Auto Offline)"
                                 blockAnimated -> "⚡ Static (RAM Cache - Wi-Fi Only)"
                                 else -> "⚡ Static (RAM Cache)"
                             }
@@ -1636,9 +1638,12 @@ class BlurVideoWallpaperService : WallpaperService() {
                     } else if ((displayMode != 2 || autoSlowOffline || isAutoMode) && isFreshNotificationBitmap && safeFallbackBitmap != null) {
                         hasUpdatedCoverForCurrentTrack = true
                         uploadStaticBitmapToOpenGL(safeFallbackBitmap, isDefaultFullWallpaper = false)
-                    } else if (isAutoMode && !hasUpdatedCoverForCurrentTrack && isLocalArtUri(rawArtUri)) {
-                        lastAttemptedArtUriForTrack = rawArtUri
-                        loadArtUriFallbackAsync(newKey, rawArtUri, currentGen, allowNetwork = false)
+                    } else if (isAutoMode && !hasUpdatedCoverForCurrentTrack && rawArtUri.isNotEmpty()) {
+                        val allowNetUri = !isDeviceOffline()
+                        if (isLocalArtUri(rawArtUri) || allowNetUri) {
+                            lastAttemptedArtUriForTrack = rawArtUri
+                            loadArtUriFallbackAsync(newKey, rawArtUri, currentGen, allowNetwork = allowNetUri)
+                        }
                     }
 
                     fetchCoverForTrack(newKey, artist, album, title, rawArtUri, currentGen, retryStage = 0)
@@ -1662,7 +1667,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                         rawArtUri.isNotEmpty() &&
                         rawArtUri != lastAttemptedArtUriForTrack
                     ) {
-                        val allowNet = !offlineOnlyMode && !isAutoSlowOfflineActive() && !isSearchInProgress
+                        val allowNet = !offlineOnlyMode && !isDeviceOffline()
                         if (isLocalArtUri(rawArtUri) || allowNet) {
                             lastAttemptedArtUriForTrack = rawArtUri
                             loadArtUriFallbackAsync(newKey, rawArtUri, searchGeneration, allowNetwork = allowNet)
@@ -2079,6 +2084,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         ) {
             isSearchInProgress = true
             thread {
+                val fetchStartMs = SystemClock.elapsedRealtime()
                 try {
                     val primaryArtist = artist.split(",", "&", "feat.", "ft.", "/").firstOrNull()?.trim() ?: artist
                     val cleanTitle = title.replace(Regex("""\s*[(\[].*?[)\]]"""), "").trim()
@@ -2105,7 +2111,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                                 parsedAlbum = album.ifEmpty { cleanAlbum },
                                 parsedTitle = title.ifEmpty { cleanTitle },
                                 status = when {
-                                    autoSlowOfflineStart -> "💾 Static (Disk Cache - Auto Slow)"
+                                    autoSlowOfflineStart -> "💾 Static (Disk Cache - Auto Offline)"
                                     blockAnimated -> "💾 Static (Disk Cache - Wi-Fi Only)"
                                     else -> "💾 Static (Disk Cache)"
                                 }
@@ -2117,8 +2123,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                     }
 
                     if (autoSlowOfflineStart) {
-                        val localUriBmp = if (isLocalArtUri(artUri)) {
-                            makeGlSafeBitmap(loadBitmapFromArtUri(artUri, allowNetwork = false))
+                        val uriBmp = if (artUri.isNotEmpty() && (isLocalArtUri(artUri) || !isDeviceOffline())) {
+                            makeGlSafeBitmap(loadBitmapFromArtUri(artUri, allowNetwork = !isDeviceOffline()))
                         } else {
                             null
                         }
@@ -2130,16 +2136,16 @@ class BlurVideoWallpaperService : WallpaperService() {
                                 parsedArtist = primaryArtist,
                                 parsedAlbum = album.ifEmpty { cleanAlbum },
                                 parsedTitle = title.ifEmpty { cleanTitle },
-                                status = if (localUriBmp != null) {
-                                    "📶 Auto Mode (Slow/Offline -> Local Art URI)"
+                                status = if (uriBmp != null) {
+                                    "📶 Auto Mode (Offline/Cooldown -> Player Art URI)"
                                 } else {
-                                    "📶 Auto Mode (Slow/Offline -> Local Cover)"
+                                    "📶 Auto Mode (Offline/Cooldown -> Local Cover)"
                                 }
                             )
-                            if (localUriBmp != null) {
+                            if (uriBmp != null) {
                                 hasUpdatedCoverForCurrentTrack = true
-                                updateCoverColorsForPixelLockscreen(localUriBmp)
-                                uploadStaticBitmapToOpenGL(localUriBmp, isDefaultFullWallpaper = false)
+                                updateCoverColorsForPixelLockscreen(uriBmp)
+                                uploadStaticBitmapToOpenGL(uriBmp, isDefaultFullWallpaper = false)
                             } else {
                                 checkCurrentMusic()
                             }
@@ -2157,7 +2163,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                     }
                     var itunesMatch: ItunesCandidate? = null
 
-                    if (!blockAnimated && !isAutoSlowOfflineActive()) {
+                    if (!blockAnimated && !isDeviceOffline()) {
                         if (m3u8Found == null && cleanAlbum.isNotEmpty()) {
                             val encAlbum = URLEncoder.encode(cleanAlbum, "UTF-8")
                             m3u8Found = requestM3u8FromEndpoint(
@@ -2168,7 +2174,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                             )
                         }
 
-                        if (m3u8Found == null && !isAutoSlowOfflineActive() && cleanTitle.isNotEmpty() && !cleanTitle.equals(cleanAlbum, ignoreCase = true)) {
+                        if (m3u8Found == null && !isDeviceOffline() && cleanTitle.isNotEmpty() && !cleanTitle.equals(cleanAlbum, ignoreCase = true)) {
                             val queryTitleForApi = if (editionQualifiers.isNotEmpty()) title else cleanTitle
                             val encTitle = URLEncoder.encode(queryTitleForApi, "UTF-8")
                             m3u8Found = requestM3u8FromEndpoint(
@@ -2179,10 +2185,10 @@ class BlurVideoWallpaperService : WallpaperService() {
                             )
                         }
 
-                        if (m3u8Found == null && !isAutoSlowOfflineActive()) {
+                        if (m3u8Found == null && !isDeviceOffline()) {
                             itunesMatch = queryItunesCatalog(artist, primaryArtist, album, title)
                             val officialAlbumName = itunesMatch?.albumName ?: ""
-                            if (officialAlbumName.isNotEmpty() && !officialAlbumName.equals(cleanAlbum, ignoreCase = true) && !isAutoSlowOfflineActive()) {
+                            if (officialAlbumName.isNotEmpty() && !officialAlbumName.equals(cleanAlbum, ignoreCase = true) && !isDeviceOffline()) {
                                 val encItunesAlbum = URLEncoder.encode(officialAlbumName, "UTF-8")
                                 m3u8Found = requestM3u8FromEndpoint(
                                     "https://artwork.m8tec.top/api/v1/artwork/search?artist=$encArtist&album=$encItunesAlbum",
@@ -2195,12 +2201,12 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                         // Se ainda não achou, OU se o modo 1:1 / paisagem está ativo e falta o vídeo 1:1, complementa pelo Plano B (Apple Direct)
                         val needsSquareUpgrade = shouldPreferSquareArtwork() && (m3u8Found?.squareUrl.isNullOrEmpty())
-                        if ((m3u8Found == null || needsSquareUpgrade) && !isAutoSlowOfflineActive()) {
+                        if ((m3u8Found == null || needsSquareUpgrade) && !isDeviceOffline()) {
                             if (itunesMatch == null) {
                                 itunesMatch = queryItunesCatalog(artist, primaryArtist, album, title)
                             }
                             val collectionViewUrl = itunesMatch?.collectionViewUrl ?: ""
-                            if (collectionViewUrl.isNotEmpty() && !isAutoSlowOfflineActive()) {
+                            if (collectionViewUrl.isNotEmpty() && !isDeviceOffline()) {
                                 val appleVariants = extractM3u8FromAppleMusicPage(collectionViewUrl)
                                 if (appleVariants != null) {
                                     val hadNoneBefore = (m3u8Found == null)
@@ -2240,11 +2246,11 @@ class BlurVideoWallpaperService : WallpaperService() {
                             startVideoPlayback(selectedUrl)
                         }
                     } else {
-                        if (itunesMatch == null && !isAutoSlowOfflineActive()) {
+                        if (itunesMatch == null && !isDeviceOffline()) {
                             itunesMatch = queryItunesCatalog(artist, primaryArtist, album, title)
                         }
                         val highResArtUrl = itunesMatch?.artworkUrl ?: ""
-                        val downloadedStatic = if (highResArtUrl.isNotEmpty() && !isAutoSlowOfflineActive()) {
+                        val downloadedStatic = if (highResArtUrl.isNotEmpty() && !isDeviceOffline()) {
                             downloadBitmapFromUrl(highResArtUrl)
                         } else {
                             null
@@ -2253,7 +2259,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                         var fromPlayerArtUri = false
 
                         if (safeOnlineStatic == null && artUri.isNotEmpty()) {
-                            val allowNetForUri = !offlineOnlyMode && !isAutoSlowOfflineActive()
+                            val allowNetForUri = !offlineOnlyMode && !isDeviceOffline()
                             val uriBmp = loadBitmapFromArtUri(artUri, allowNetwork = allowNetForUri)
                             safeOnlineStatic = makeGlSafeBitmap(uriBmp)
                             if (safeOnlineStatic != null) {
@@ -2261,22 +2267,26 @@ class BlurVideoWallpaperService : WallpaperService() {
                             }
                         }
 
-                        val trippedAutoSlow = isAutoSlowOfflineActive()
-                        if (safeOnlineStatic != null && !trippedAutoSlow) {
-                            saveStaticCoverToDisk(trackKey, safeOnlineStatic, verifiedStatic = !blockAnimated)
+                        val noServerResponded = (lastAnyHttpResponseRealtimeMs < fetchStartMs)
+                        if (safeOnlineStatic == null && searchMode == 1 && noServerResponded) {
+                            tripSlowNetworkCircuit()
+                        }
+
+                        if (safeOnlineStatic != null) {
+                            saveStaticCoverToDisk(trackKey, safeOnlineStatic, verifiedStatic = !blockAnimated && !fromPlayerArtUri)
                         }
 
                         val finalStatic = safeOnlineStatic
                         val finalFromUri = fromPlayerArtUri
+                        val trippedAutoOffline = isAutoSlowOfflineActive()
                         mainHandler.post {
                             isSearchInProgress = false
                             if (generation != searchGeneration || offlineOnlyMode) return@post
                             if (finalStatic != null) {
-                                isUsingOnlineCover = !trippedAutoSlow
+                                isUsingOnlineCover = true
                                 hasUpdatedCoverForCurrentTrack = true
                                 cancelDelayedVerifications()
                                 val staticStatus = when {
-                                    finalFromUri && trippedAutoSlow -> "📶 Auto Mode (Player Local Art URI)"
                                     finalFromUri -> "🖼️ Static (Player Art URI)"
                                     blockAnimated -> "📶 Static (iTunes 1000x1000 - Wi-Fi Only)"
                                     retryStage == 1 -> "🖼️ Static (iTunes 1000x1000 - Retry 2s)"
@@ -2294,7 +2304,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                             } else {
                                 isUsingOnlineCover = false
                                 val fallbackStatus = when {
-                                    trippedAutoSlow -> "📶 Auto Mode (Slow/Offline -> Local Cover)"
+                                    trippedAutoOffline -> "📶 Auto Mode (Offline/Cooldown -> Local Cover)"
                                     retryStage == 1 -> "📱 Static (Notification Fallback - Verified 2s)"
                                     retryStage == 2 -> "📱 Static (Notification Fallback - Verified 4s)"
                                     else -> "📱 Static (Notification Fallback - Waiting 2s/4s check)"
@@ -2326,7 +2336,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             album: String,
             title: String
         ): ItunesCandidate? {
-            if (isAutoSlowOfflineActive()) return null
+            if (isDeviceOffline()) return null
 
             val secondaryArtists = extractSecondaryArtists(rawArtist)
             val editionQualifiers = extractEditionQualifiers(album, title)
@@ -2346,7 +2356,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 return bestCandidate
             }
 
-            if (isAutoSlowOfflineActive()) return bestCandidate
+            if (isDeviceOffline()) return bestCandidate
 
             if (album.isNotEmpty() && title.isNotEmpty() && !album.equals(title, ignoreCase = true)) {
                 val secondQuery = buildCleanItunesQuery(primaryArtist, title)
@@ -2365,7 +2375,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 }
             }
 
-            if (bestCandidate == null && !isAutoSlowOfflineActive()) {
+            if (bestCandidate == null && !isDeviceOffline()) {
                 val cleanAlbum = album.replace(Regex("""\s*[(\[].*?[)\]]"""), "").substringBefore(":").trim()
                 val cleanTitle = title.replace(Regex("""\s*[(\[].*?[)\]]"""), "").trim()
                 val fallbackQuery = buildCleanItunesQuery(primaryArtist, if (cleanAlbum.isNotEmpty()) cleanAlbum else cleanTitle)
@@ -2398,7 +2408,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             var overallBest: ItunesCandidate? = null
 
             for (country in countries) {
-                if (isAutoSlowOfflineActive()) break
+                if (isDeviceOffline()) break
                 val candidate = fetchBestItunesCandidateForCountry(
                     queryText = queryText,
                     countryCode = country,
@@ -2428,7 +2438,6 @@ class BlurVideoWallpaperService : WallpaperService() {
             title: String,
             editionQualifiers: List<String>
         ): ItunesCandidate? {
-            val startMs = SystemClock.elapsedRealtime()
             return try {
                 val term = URLEncoder.encode(queryText, "UTF-8")
                 val url = URL("https://itunes.apple.com/search?term=$term&country=$countryCode&entity=song&limit=15")
@@ -2439,10 +2448,11 @@ class BlurVideoWallpaperService : WallpaperService() {
                     setRequestProperty("User-Agent", "Mozilla/5.0")
                     setRequestProperty("Accept", "application/json")
                 }
+                val code = conn.responseCode
+                lastAnyHttpResponseRealtimeMs = SystemClock.elapsedRealtime()
+                if (code !in 200..299) return null
+
                 val body = conn.inputStream.bufferedReader().readText()
-                if (SystemClock.elapsedRealtime() - startMs >= slowRequestThresholdMs) {
-                    tripSlowNetworkCircuit()
-                }
                 val json = JSONObject(body)
                 val results = json.optJSONArray("results") ?: return null
 
@@ -2554,7 +2564,6 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                 best
             } catch (_: Throwable) {
-                tripSlowNetworkCircuit()
                 null
             }
         }
@@ -2632,9 +2641,8 @@ class BlurVideoWallpaperService : WallpaperService() {
             expectedAlbumOrTitle: String,
             expectedEditionQualifiers: List<String> = emptyList()
         ): M3u8Variants? {
-            val startMs = SystemClock.elapsedRealtime()
             return try {
-                val timeoutMs = getNetworkTimeoutMs(5000)
+                val timeoutMs = getNetworkTimeoutMs(4500)
                 val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
                     connectTimeout = timeoutMs
                     readTimeout = timeoutMs
@@ -2642,9 +2650,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                     setRequestProperty("Accept", "application/json")
                 }
                 val code = conn.responseCode
-                if (SystemClock.elapsedRealtime() - startMs >= slowRequestThresholdMs) {
-                    tripSlowNetworkCircuit()
-                }
+                lastAnyHttpResponseRealtimeMs = SystemClock.elapsedRealtime()
                 if (code !in 200..299) return null
 
                 val body = conn.inputStream.bufferedReader().readText()
@@ -2666,13 +2672,11 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                 extractM3u8VariantsFromBody(body)
             } catch (_: Throwable) {
-                tripSlowNetworkCircuit()
                 null
             }
         }
 
         private fun extractM3u8FromAppleMusicPage(collectionViewUrl: String): M3u8Variants? {
-            val startMs = SystemClock.elapsedRealtime()
             return try {
                 val appleMusicUrl = collectionViewUrl.replace("itunes.apple.com", "music.apple.com").trim()
                 val timeoutMs = getNetworkTimeoutMs(5500)
@@ -2688,22 +2692,18 @@ class BlurVideoWallpaperService : WallpaperService() {
                 }
 
                 val code = conn.responseCode
-                if (SystemClock.elapsedRealtime() - startMs >= slowRequestThresholdMs) {
-                    tripSlowNetworkCircuit()
-                }
+                lastAnyHttpResponseRealtimeMs = SystemClock.elapsedRealtime()
                 if (code !in 200..299) return null
 
                 val html = conn.inputStream.bufferedReader().readText()
                 extractM3u8VariantsFromBody(html)
             } catch (e: Throwable) {
-                tripSlowNetworkCircuit()
                 Log.e("BlurWallpaper", "Erro no fallback da página da Apple", e)
                 null
             }
         }
 
         private fun downloadBitmapFromUrl(imageUrl: String): Bitmap? {
-            val startMs = SystemClock.elapsedRealtime()
             return try {
                 val timeoutMs = getNetworkTimeoutMs(5500)
                 val imgConn = (URL(imageUrl).openConnection() as HttpURLConnection).apply {
@@ -2711,16 +2711,15 @@ class BlurVideoWallpaperService : WallpaperService() {
                     readTimeout = timeoutMs
                     setRequestProperty("User-Agent", "Mozilla/5.0")
                 }
+                val code = imgConn.responseCode
+                lastAnyHttpResponseRealtimeMs = SystemClock.elapsedRealtime()
+                if (code !in 200..299) return null
+
                 val opts = BitmapFactory.Options().apply {
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                 }
-                val bmp = BitmapFactory.decodeStream(imgConn.inputStream, null, opts)
-                if (SystemClock.elapsedRealtime() - startMs >= slowRequestThresholdMs) {
-                    tripSlowNetworkCircuit()
-                }
-                bmp
+                BitmapFactory.decodeStream(imgConn.inputStream, null, opts)
             } catch (_: Throwable) {
-                tripSlowNetworkCircuit()
                 null
             }
         }
@@ -3508,6 +3507,26 @@ class BlurVideoWallpaperService : WallpaperService() {
                 return mx - mn;
             }
 
+            vec3 sampleTrueHorizontalEdgeAvg(float edgeV) {
+                return (
+                    texture2D(sSoftBlurTexture, vec2(0.08, edgeV)).rgb +
+                    texture2D(sSoftBlurTexture, vec2(0.28, edgeV)).rgb +
+                    texture2D(sSoftBlurTexture, vec2(0.50, edgeV)).rgb +
+                    texture2D(sSoftBlurTexture, vec2(0.72, edgeV)).rgb +
+                    texture2D(sSoftBlurTexture, vec2(0.92, edgeV)).rgb
+                ) / 5.0;
+            }
+
+            vec3 sampleTrueVerticalEdgeAvg(float edgeU) {
+                return (
+                    texture2D(sSoftBlurTexture, vec2(edgeU, 0.08)).rgb +
+                    texture2D(sSoftBlurTexture, vec2(edgeU, 0.28)).rgb +
+                    texture2D(sSoftBlurTexture, vec2(edgeU, 0.50)).rgb +
+                    texture2D(sSoftBlurTexture, vec2(edgeU, 0.72)).rgb +
+                    texture2D(sSoftBlurTexture, vec2(edgeU, 0.92)).rgb
+                ) / 5.0;
+            }
+
             vec3 sampleDominantAlbumColor() {
                 vec3 c0 = texture2D(sFarBlurTexture, vec2(0.50, 0.50)).rgb;
                 vec3 c1 = texture2D(sFarBlurTexture, vec2(0.25, 0.35)).rgb;
@@ -3534,17 +3553,27 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
 
             vec3 sampleEdgeMatteTint(float edgeY) {
-                vec3 edgeAvg = (
+                float trueEdgeV = (edgeY < 0.5) ? 0.025 : 0.975;
+                vec3 trueEdgeAvg = sampleTrueHorizontalEdgeAvg(trueEdgeV);
+                float trueEdgeLuma = dot(trueEdgeAvg, vec3(0.2126, 0.7152, 0.0722));
+                float brightEdgeWeight = smoothstep(0.04, 0.20, trueEdgeLuma);
+
+                vec3 farEdgeAvg = (
                     texture2D(sFarBlurTexture, vec2(0.20, edgeY)).rgb +
                     texture2D(sFarBlurTexture, vec2(0.50, edgeY)).rgb +
                     texture2D(sFarBlurTexture, vec2(0.80, edgeY)).rgb
                 ) / 3.0;
+
+                vec3 edgeRef = mix(trueEdgeAvg, farEdgeAvg, brightEdgeWeight);
                 vec3 dominant = sampleDominantAlbumColor();
-                vec3 baseTint = mix(edgeAvg, dominant, 0.35);
-                vec3 boosted = applySaturationBoost(baseTint, uBlurSatBoost + 0.32);
+                float domMix = mix(0.08, 0.35, brightEdgeWeight);
+                vec3 baseTint = mix(edgeRef, dominant, domMix);
+
+                vec3 boosted = applySaturationBoost(baseTint, uBlurSatBoost + mix(0.14, 0.32, brightEdgeWeight));
                 float luma = dot(boosted, vec3(0.2126, 0.7152, 0.0722));
-                float targetLuma = min(luma, 0.34);
-                float scale = (luma > 0.001) ? (targetLuma / luma) * 0.84 : 0.0;
+                float darkCap = max(trueEdgeLuma * 1.15, 0.045);
+                float targetLuma = min(luma, mix(darkCap, 0.34, brightEdgeWeight));
+                float scale = (luma > 0.001) ? (targetLuma / luma) * mix(0.75, 0.84, brightEdgeWeight) : 0.0;
                 return clamp(boosted * scale, 0.0, 1.0);
             }
 
@@ -3724,26 +3753,47 @@ class BlurVideoWallpaperService : WallpaperService() {
                         vec4 silkyBlur = sampleSilkyBlur(mirrorUv);
                         silkyBlur.rgb = applySaturationBoost(silkyBlur.rgb, uBlurSatBoost);
 
-                        if (uProgressiveFarBlur == 1) {
-                            float distLeft = (leftOffset > 0.005) ? max(leftOffset - vTexCoord.x, 0.0) : 0.0;
-                            float distRight = (rightLimit < 0.995) ? max(vTexCoord.x - rightLimit, 0.0) : 0.0;
-                            float distOutside = max(distLeft, distRight);
-                            float farStrength = smoothstep(0.10, 1.0, uBlurScale);
-                            if (distOutside > 0.0001 && farStrength > 0.001) {
-                                float farMix = smoothstep(0.0, 0.13, distOutside) * farStrength;
-                                float edgeU = (distLeft > 0.0)
-                                    ? clamp(0.05 + distLeft * 0.35, 0.05, 0.22)
-                                    : clamp(0.95 - distRight * 0.35, 0.78, 0.95);
+                        float distLeft = (leftOffset > 0.005) ? max(leftOffset - vTexCoord.x, 0.0) : 0.0;
+                        float distRight = (rightLimit < 0.995) ? max(vTexCoord.x - rightLimit, 0.0) : 0.0;
+                        float distOutside = max(distLeft, distRight);
+
+                        if (distOutside > 0.0001) {
+                            float edgeAnchorU = (distLeft > 0.0) ? 0.025 : 0.975;
+                            vec3 trueEdgeAvg = sampleTrueVerticalEdgeAvg(edgeAnchorU);
+                            float trueEdgeLuma = dot(trueEdgeAvg, vec3(0.2126, 0.7152, 0.0722));
+                            float darkBorderMask = 1.0 - smoothstep(0.04, 0.20, trueEdgeLuma);
+
+                            if (uProgressiveFarBlur == 1) {
+                                float farStrength = smoothstep(0.10, 1.0, uBlurScale);
+                                if (farStrength > 0.001) {
+                                    float farMix = smoothstep(0.0, 0.13, distOutside) * farStrength;
+                                    float edgeU = (distLeft > 0.0)
+                                        ? clamp(0.05 + distLeft * 0.35, 0.05, 0.22)
+                                        : clamp(0.95 - distRight * 0.35, 0.78, 0.95);
+                                    float localY = clamp(fitV, 0.05, 0.95);
+                                    vec4 farLocal = texture2D(sFarBlurTexture, vec2(edgeU, localY));
+                                    vec4 farAvg = (
+                                        texture2D(sFarBlurTexture, vec2(edgeU, 0.20)) +
+                                        texture2D(sFarBlurTexture, vec2(edgeU, 0.50)) +
+                                        texture2D(sFarBlurTexture, vec2(edgeU, 0.80))
+                                    ) / 3.0;
+                                    vec4 farBlur = mix(farLocal, farAvg, farMix * 0.55);
+                                    farBlur.rgb = applySaturationBoost(farBlur.rgb, uBlurSatBoost);
+                                    if (darkBorderMask > 0.001) {
+                                        vec3 darkMist = applySaturationBoost(trueEdgeAvg, uBlurSatBoost * 0.5);
+                                        farBlur.rgb = mix(farBlur.rgb, darkMist, darkBorderMask * 0.85);
+                                    }
+                                    silkyBlur = mix(silkyBlur, farBlur, farMix);
+                                }
+                            }
+
+                            if (darkBorderMask > 0.001) {
                                 float localY = clamp(fitV, 0.05, 0.95);
-                                vec4 farLocal = texture2D(sFarBlurTexture, vec2(edgeU, localY));
-                                vec4 farAvg = (
-                                    texture2D(sFarBlurTexture, vec2(edgeU, 0.20)) +
-                                    texture2D(sFarBlurTexture, vec2(edgeU, 0.50)) +
-                                    texture2D(sFarBlurTexture, vec2(edgeU, 0.80))
-                                ) / 3.0;
-                                vec4 farBlur = mix(farLocal, farAvg, farMix * 0.55);
-                                farBlur.rgb = applySaturationBoost(farBlur.rgb, uBlurSatBoost);
-                                silkyBlur = mix(silkyBlur, farBlur, farMix);
+                                vec3 localEdge = texture2D(sSoftBlurTexture, vec2(edgeAnchorU, localY)).rgb;
+                                vec3 darkAnchor = mix(localEdge, trueEdgeAvg, 0.72);
+                                darkAnchor = applySaturationBoost(darkAnchor, uBlurSatBoost * 0.5);
+                                float dampMix = smoothstep(0.0, 0.16, distOutside) * darkBorderMask * 0.86;
+                                silkyBlur.rgb = mix(silkyBlur.rgb, darkAnchor, dampMix);
                             }
                         }
 
@@ -3802,26 +3852,47 @@ class BlurVideoWallpaperService : WallpaperService() {
                         vec4 silkyBlur = sampleSilkyBlur(mirrorUv);
                         silkyBlur.rgb = applySaturationBoost(silkyBlur.rgb, uBlurSatBoost);
 
-                        if (uProgressiveFarBlur == 1) {
-                            float distTop = (topOffset > 0.005) ? max(topOffset - screenY, 0.0) : 0.0;
-                            float distBot = (bottomLimit < 0.995) ? max(screenY - bottomLimit, 0.0) : 0.0;
-                            float distOutside = max(distTop, distBot);
-                            float farStrength = smoothstep(0.10, 1.0, uBlurScale);
-                            if (distOutside > 0.0001 && farStrength > 0.001) {
-                                float farMix = smoothstep(0.0, 0.14, distOutside) * farStrength;
-                                float edgeV = (distTop > 0.0)
-                                    ? clamp(0.05 + distTop * 0.35, 0.05, 0.22)
-                                    : clamp(0.95 - distBot * 0.35, 0.78, 0.95);
+                        float distTop = (topOffset > 0.005) ? max(topOffset - screenY, 0.0) : 0.0;
+                        float distBot = (bottomLimit < 0.995) ? max(screenY - bottomLimit, 0.0) : 0.0;
+                        float distOutside = max(distTop, distBot);
+
+                        if (distOutside > 0.0001) {
+                            float edgeAnchorV = (distTop > 0.0) ? 0.025 : 0.975;
+                            vec3 trueEdgeAvg = sampleTrueHorizontalEdgeAvg(edgeAnchorV);
+                            float trueEdgeLuma = dot(trueEdgeAvg, vec3(0.2126, 0.7152, 0.0722));
+                            float darkBorderMask = 1.0 - smoothstep(0.04, 0.20, trueEdgeLuma);
+
+                            if (uProgressiveFarBlur == 1) {
+                                float farStrength = smoothstep(0.10, 1.0, uBlurScale);
+                                if (farStrength > 0.001) {
+                                    float farMix = smoothstep(0.0, 0.14, distOutside) * farStrength;
+                                    float edgeV = (distTop > 0.0)
+                                        ? clamp(0.05 + distTop * 0.35, 0.05, 0.22)
+                                        : clamp(0.95 - distBot * 0.35, 0.78, 0.95);
+                                    float localX = clamp(centeredX, 0.05, 0.95);
+                                    vec4 farLocal = texture2D(sFarBlurTexture, vec2(localX, edgeV));
+                                    vec4 farAvg = (
+                                        texture2D(sFarBlurTexture, vec2(0.20, edgeV)) +
+                                        texture2D(sFarBlurTexture, vec2(0.50, edgeV)) +
+                                        texture2D(sFarBlurTexture, vec2(0.80, edgeV))
+                                    ) / 3.0;
+                                    vec4 farBlur = mix(farLocal, farAvg, farMix * 0.55);
+                                    farBlur.rgb = applySaturationBoost(farBlur.rgb, uBlurSatBoost);
+                                    if (darkBorderMask > 0.001) {
+                                        vec3 darkMist = applySaturationBoost(trueEdgeAvg, uBlurSatBoost * 0.5);
+                                        farBlur.rgb = mix(farBlur.rgb, darkMist, darkBorderMask * 0.85);
+                                    }
+                                    silkyBlur = mix(silkyBlur, farBlur, farMix);
+                                }
+                            }
+
+                            if (darkBorderMask > 0.001) {
                                 float localX = clamp(centeredX, 0.05, 0.95);
-                                vec4 farLocal = texture2D(sFarBlurTexture, vec2(localX, edgeV));
-                                vec4 farAvg = (
-                                    texture2D(sFarBlurTexture, vec2(0.20, edgeV)) +
-                                    texture2D(sFarBlurTexture, vec2(0.50, edgeV)) +
-                                    texture2D(sFarBlurTexture, vec2(0.80, edgeV))
-                                ) / 3.0;
-                                vec4 farBlur = mix(farLocal, farAvg, farMix * 0.55);
-                                farBlur.rgb = applySaturationBoost(farBlur.rgb, uBlurSatBoost);
-                                silkyBlur = mix(silkyBlur, farBlur, farMix);
+                                vec3 localEdge = texture2D(sSoftBlurTexture, vec2(localX, edgeAnchorV)).rgb;
+                                vec3 darkAnchor = mix(localEdge, trueEdgeAvg, 0.72);
+                                darkAnchor = applySaturationBoost(darkAnchor, uBlurSatBoost * 0.5);
+                                float dampMix = smoothstep(0.0, 0.18, distOutside) * darkBorderMask * 0.86;
+                                silkyBlur.rgb = mix(silkyBlur.rgb, darkAnchor, dampMix);
                             }
                         }
 
