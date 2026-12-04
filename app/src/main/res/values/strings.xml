@@ -34,8 +34,8 @@
     <string name="slider_blur_sub">Lockscreen only.</string>
     <string name="slider_home_blur_title">Blur Intensity (Home Screen)</string>
     <string name="slider_home_blur_sub">Home Screen only (cover and Diffusion).</string>
-    <string name="slider_blur_sat_title">Blur Saturation Boost</string>
-    <string name="slider_blur_sat_sub">Lockscreen and Home Screen Diffusion.</string>
+    <string name="slider_blur_sat_title">Cover Color Tint (Blur)</string>
+    <string name="slider_blur_sat_sub">Applies the album\'s dominant tone over the blur (Lockscreen and Home Screen).</string>
     <string name="slider_expand_title">Cover Expansion (Lockscreen)</string>
     <string name="slider_expand_sub">Lockscreen only (up to 95% of screen).</string>
     <string name="slider_home_expand_title">Cover Expansion (Home Screen)</string>
@@ -133,7 +133,7 @@
     <string name="home_pos_label_format">Vertical Position (Home Screen): %1$d%%</string>
     <string name="landscape_pos_label_format">Horizontal Position (Landscape / Tablet): %1$d%%</string>
     <string name="blur_label_format">Blur Intensity: %1$d%%</string>
-    <string name="blur_sat_label_format">Blur Saturation Boost: %1$d%%</string>
+    <string name="blur_sat_label_format">Cover Color Tint (Blur): %1$d%%</string>
     <string name="chk_progressive_blur_title">Progressive far diffusion (iOS-style)</string>
     <string name="chk_progressive_blur_desc">Lockscreen only. Gradually dissolves distant blur behind the clock and footer into a smooth mist.</string>
     <string name="expand_label_format">Cover Expansion (up to 95%% screen): %1$d%%</string>

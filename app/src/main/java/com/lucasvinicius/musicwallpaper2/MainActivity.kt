@@ -20,8 +20,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -459,7 +457,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             currentBlurPercent
         }
-        var currentBlurSatBoostPercent = prefs.getInt("blur_saturation_boost_percent", 0).coerceIn(0, 60)
+        var currentBlurColorTintPercent = prefs.getInt("blur_color_tint_percent", 0).coerceIn(0, 100)
         var currentProgressiveFarBlur = prefs.getBoolean("progressive_far_blur_enabled", false)
         var currentForceSquareCover = prefs.getBoolean("force_square_cover", false)
         var currentExpansionPercent = prefs.getInt("cover_expansion_percent", 0).coerceIn(0, 100)
@@ -494,7 +492,7 @@ class MainActivity : AppCompatActivity() {
         val savedPauseOnBatterySaver = prefs.getBoolean("pause_on_battery_saver", true)
         val savedKeepLastCover = prefs.getBoolean("keep_last_cover_on_pause", false)
         var currentPauseDelaySec = prefs.getInt("pause_delay_seconds", 5).let {
-            if (it in listOf(5, 15, 30, 60)) it else 5
+            if (it in listOf(1, 5, 30, 60)) it else 5
         }
         var currentHomeUseAlbumBlur = prefs.getBoolean("home_use_album_blur", false)
         var currentLockscreenOnly = prefs.getBoolean("lockscreen_only_mode", false)
@@ -535,7 +533,7 @@ class MainActivity : AppCompatActivity() {
                 homeTopOffsetPercent = currentHomeOffsetPercent,
                 lockBlurPercent = currentBlurPercent,
                 homeBlurPercent = currentHomeBlurPercent,
-                blurSatBoostPercent = currentBlurSatBoostPercent,
+                blurColorTintPercent = currentBlurColorTintPercent,
                 progressiveFarBlur = currentProgressiveFarBlur,
                 forceSquareCover = currentForceSquareCover,
                 lockExpansionPercent = currentExpansionPercent,
@@ -890,7 +888,7 @@ class MainActivity : AppCompatActivity() {
         fixedTopContainer.addView(tabsRow)
 
         // =========================================================================
-        // ABA 1: APARÊNCIA (SLIDERS INDEPENDENTES + SOMBRAS + DIFUSÃO/ZOOM + MODO 1:1 + EXPANSÃO + RESET)
+        // ABA 1: APARÊNCIA (SLIDERS INDEPENDENTES + SOMBRAS + COR DA CAPA NO BLUR + DIFUSÃO/ZOOM + MODO 1:1 + EXPANSÃO + RESET)
         // =========================================================================
         val lockOffsetCard = createSliderCard(
             title = getString(R.string.slider_lock_offset_title),
@@ -990,17 +988,17 @@ class MainActivity : AppCompatActivity() {
             addView(createSpacer(10))
         }
 
-        val blurSatCard = createSliderCard(
+        val blurColorTintCard = createSliderCard(
             title = getString(R.string.slider_blur_sat_title),
             subtitle = getString(R.string.slider_blur_sat_sub),
             min = 0,
-            max = 60,
-            initialValue = currentBlurSatBoostPercent
+            max = 100,
+            initialValue = currentBlurColorTintPercent
         ) { value, fromUser ->
-            currentBlurSatBoostPercent = value
+            currentBlurColorTintPercent = value
             refreshLivePreview()
             if (fromUser) {
-                prefs.edit().putInt("blur_saturation_boost_percent", value).apply()
+                prefs.edit().putInt("blur_color_tint_percent", value).apply()
                 notifySettingsChanged()
             }
         }
@@ -1314,7 +1312,7 @@ class MainActivity : AppCompatActivity() {
                 currentLandscapeHorizontalPercent = 50
                 currentBlurPercent = 100
                 currentHomeBlurPercent = 100
-                currentBlurSatBoostPercent = 0
+                currentBlurColorTintPercent = 0
                 currentProgressiveFarBlur = false
                 currentForceSquareCover = false
                 currentExpansionPercent = 0
@@ -1337,8 +1335,8 @@ class MainActivity : AppCompatActivity() {
                 blurStrengthCard.valueTv.text = "100%"
                 homeBlurStrengthCard.seekBar.progress = 80
                 homeBlurStrengthCard.valueTv.text = "100%"
-                blurSatCard.seekBar.progress = 0
-                blurSatCard.valueTv.text = "0%"
+                blurColorTintCard.seekBar.progress = 0
+                blurColorTintCard.valueTv.text = "0%"
                 expandCard.seekBar.progress = 0
                 expandCard.valueTv.text = "0%"
                 homeExpandCard.seekBar.progress = 0
@@ -1367,7 +1365,7 @@ class MainActivity : AppCompatActivity() {
                     .putInt("landscape_horizontal_percent", 50)
                     .putInt("blur_strength_percent", 100)
                     .putInt("home_blur_strength_percent", 100)
-                    .putInt("blur_saturation_boost_percent", 0)
+                    .putInt("blur_color_tint_percent", 0)
                     .putBoolean("progressive_far_blur_enabled", false)
                     .putBoolean("force_square_cover", false)
                     .putInt("cover_expansion_percent", 0)
@@ -1393,7 +1391,7 @@ class MainActivity : AppCompatActivity() {
         tabAppearanceContainer.addView(homeBlurSliderContainer)
         tabAppearanceContainer.addView(shadowsCard)
         tabAppearanceContainer.addView(createSpacer(10))
-        tabAppearanceContainer.addView(blurSatCard.container)
+        tabAppearanceContainer.addView(blurColorTintCard.container)
         tabAppearanceContainer.addView(createSpacer(10))
         tabAppearanceContainer.addView(diffusionAnimCard)
         tabAppearanceContainer.addView(createSpacer(10))
@@ -1477,7 +1475,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val delayOptions = listOf(Pair(5, "5s"), Pair(15, "15s"), Pair(30, "30s"), Pair(60, "1 min"))
+        val delayOptions = listOf(Pair(1, "1s"), Pair(5, "5s"), Pair(30, "30s"), Pair(60, "1 min"))
         val delayButtons = mutableListOf<Pair<Int, TextView>>()
 
         fun styleDelayButtons(selectedSec: Int) {
@@ -2274,6 +2272,8 @@ class MainActivity : AppCompatActivity() {
             var farTopEdgeColor: Int? = null
             var farBottomEdgeColor: Int? = null
             var dominantColor: Int? = null
+            var topMatteTintColor: Int? = null
+            var bottomMatteTintColor: Int? = null
             var homePhotoBmp: Bitmap? = null
 
             try {
@@ -2304,7 +2304,9 @@ class MainActivity : AppCompatActivity() {
                         val farRefBmp = heavyBlurBmp ?: sharpBmp
                         farTopEdgeColor = sampleFarHorizontalEdgeAvg(farRefBmp, edgeY = 0.10f)
                         farBottomEdgeColor = sampleFarHorizontalEdgeAvg(farRefBmp, edgeY = 0.90f)
-                        dominantColor = heavyBlurBmp?.let { sampleDominantAlbumColor(it) }
+                        dominantColor = sampleDominantAlbumColor(farRefBmp)
+                        topMatteTintColor = toAppleMusicMatteTone(sampleHorizontalEdgeTone(trueRefBmp, 0.09f, 0.17f))
+                        bottomMatteTintColor = toAppleMusicMatteTone(sampleHorizontalEdgeTone(trueRefBmp, 0.91f, 0.83f))
                     }
                 }
             } catch (_: Throwable) {}
@@ -2341,6 +2343,8 @@ class MainActivity : AppCompatActivity() {
                         farTopEdgeColor,
                         farBottomEdgeColor,
                         dominantColor,
+                        topMatteTintColor,
+                        bottomMatteTintColor,
                         homePhotoBmp
                     )
                 }
@@ -2408,6 +2412,78 @@ class MainActivity : AppCompatActivity() {
             }
         }
         return bestColor
+    }
+
+    private fun sampleHorizontalEdgeTone(src: Bitmap, yNear: Float, yInner: Float): Int {
+        val w = src.width.coerceAtLeast(1)
+        val h = src.height.coerceAtLeast(1)
+        val nearY = (yNear * (h - 1)).toInt().coerceIn(0, h - 1)
+        val innerY = (yInner * (h - 1)).toInt().coerceIn(0, h - 1)
+        val nearXs = floatArrayOf(0.12f, 0.31f, 0.50f, 0.69f, 0.88f)
+        val innerXs = floatArrayOf(0.22f, 0.50f, 0.78f)
+
+        var nr = 0f
+        var ng = 0f
+        var nb = 0f
+        for (fx in nearXs) {
+            val x = (fx * (w - 1)).toInt().coerceIn(0, w - 1)
+            val c = src.getPixel(x, nearY)
+            nr += Color.red(c)
+            ng += Color.green(c)
+            nb += Color.blue(c)
+        }
+        nr /= nearXs.size
+        ng /= nearXs.size
+        nb /= nearXs.size
+
+        var ir = 0f
+        var ig = 0f
+        var ib = 0f
+        for (fx in innerXs) {
+            val x = (fx * (w - 1)).toInt().coerceIn(0, w - 1)
+            val c = src.getPixel(x, innerY)
+            ir += Color.red(c)
+            ig += Color.green(c)
+            ib += Color.blue(c)
+        }
+        ir /= innerXs.size
+        ig /= innerXs.size
+        ib /= innerXs.size
+
+        return Color.rgb(
+            (nr * 0.65f + ir * 0.35f).toInt().coerceIn(0, 255),
+            (ng * 0.65f + ig * 0.35f).toInt().coerceIn(0, 255),
+            (nb * 0.65f + ib * 0.35f).toInt().coerceIn(0, 255)
+        )
+    }
+
+    private fun toAppleMusicMatteTone(color: Int): Int {
+        val r0 = Color.red(color) / 255f
+        val g0 = Color.green(color) / 255f
+        val b0 = Color.blue(color) / 255f
+        val luma = 0.2126f * r0 + 0.7152f * g0 + 0.0722f * b0
+        val ch = max(r0, max(g0, b0)) - min(r0, min(g0, b0))
+        val tCh = ((ch - 0.16f) / (0.55f - 0.16f)).coerceIn(0f, 1f)
+        val highChromaMask = tCh * tCh * (3f - 2f * tCh)
+        val satScale = 0.92f + (0.74f - 0.92f) * highChromaMask
+
+        val mr = (luma + (r0 - luma) * satScale).coerceIn(0f, 1f)
+        val mg = (luma + (g0 - luma) * satScale).coerceIn(0f, 1f)
+        val mb = (luma + (b0 - luma) * satScale).coerceIn(0f, 1f)
+
+        val mLuma = 0.2126f * mr + 0.7152f * mg + 0.0722f * mb
+        val targetLuma = if (mLuma > 0.22f) {
+            val excess = mLuma - 0.22f
+            0.22f + 0.24f * (excess / (excess + 0.26f))
+        } else {
+            mLuma
+        }
+        val lumaScale = if (mLuma > 0.002f) targetLuma / mLuma else 1f
+        return Color.rgb(
+            (mr * lumaScale * 255f).toInt().coerceIn(0, 255),
+            (mg * lumaScale * 255f).toInt().coerceIn(0, 255),
+            (mb * lumaScale * 255f).toInt().coerceIn(0, 255)
+        )
     }
 
     private fun createSoftPreviewBlur(src: Bitmap): Bitmap {
@@ -2625,7 +2701,7 @@ class MainActivity : AppCompatActivity() {
         private var homeTopOffsetFrac = 0.20f
         private var lockBlurFrac = 1.00f
         private var homeBlurFrac = 1.00f
-        private var blurSatBoostFrac = 0.00f
+        private var blurColorTintFrac = 0.00f
         private var progressiveFarBlurEnabled = false
         private var forceSquareCoverEnabled = false
         private var lockExpansionFrac = 0.00f
@@ -2647,6 +2723,8 @@ class MainActivity : AppCompatActivity() {
         private var farTopEdgeAvgColor: Int? = null
         private var farBottomEdgeAvgColor: Int? = null
         private var dominantAlbumColor: Int? = null
+        private var topMatteTintColor: Int? = null
+        private var bottomMatteTintColor: Int? = null
         private var customHomeBitmap: Bitmap? = null
 
         private val stageClipPath = Path()
@@ -2693,6 +2771,8 @@ class MainActivity : AppCompatActivity() {
             farTopAvg: Int?,
             farBottomAvg: Int?,
             dominantColor: Int?,
+            topMatteTint: Int?,
+            bottomMatteTint: Int?,
             homePhoto: Bitmap?
         ) {
             sharpCoverBitmap = sharp
@@ -2703,6 +2783,8 @@ class MainActivity : AppCompatActivity() {
             farTopEdgeAvgColor = farTopAvg
             farBottomEdgeAvgColor = farBottomAvg
             dominantAlbumColor = dominantColor
+            topMatteTintColor = topMatteTint
+            bottomMatteTintColor = bottomMatteTint
             customHomeBitmap = homePhoto
             invalidate()
         }
@@ -2712,7 +2794,7 @@ class MainActivity : AppCompatActivity() {
             homeTopOffsetPercent: Int,
             lockBlurPercent: Int,
             homeBlurPercent: Int,
-            blurSatBoostPercent: Int,
+            blurColorTintPercent: Int,
             progressiveFarBlur: Boolean,
             forceSquareCover: Boolean,
             lockExpansionPercent: Int,
@@ -2730,7 +2812,7 @@ class MainActivity : AppCompatActivity() {
             homeTopOffsetFrac = homeTopOffsetPercent.coerceIn(0, 60) / 100f
             lockBlurFrac = lockBlurPercent.coerceIn(20, 100) / 100f
             homeBlurFrac = homeBlurPercent.coerceIn(20, 100) / 100f
-            blurSatBoostFrac = blurSatBoostPercent.coerceIn(0, 60) / 100f
+            blurColorTintFrac = blurColorTintPercent.coerceIn(0, 100) / 100f
             progressiveFarBlurEnabled = progressiveFarBlur
             forceSquareCoverEnabled = forceSquareCover
             lockExpansionFrac = lockExpansionPercent.coerceIn(0, 100) / 100f
@@ -2785,14 +2867,6 @@ class MainActivity : AppCompatActivity() {
             return Color.rgb((r * 255f).toInt(), (g * 255f).toInt(), (b * 255f).toInt())
         }
 
-        private fun boostColorSaturation(color: Int, boostFrac: Float): Int {
-            if (boostFrac <= 0.001f) return color
-            val hsv = FloatArray(3)
-            Color.colorToHSV(color, hsv)
-            hsv[1] = (hsv[1] * (1f + boostFrac * 1.15f)).coerceIn(0f, 1f)
-            return Color.HSVToColor(hsv)
-        }
-
         private fun toMatteTintColor(trueEdgeColor: Int, farEdgeColor: Int, dominantColor: Int?, alpha: Int): Int {
             val trueEdgeLuma = colorLuma(trueEdgeColor)
             val brightEdgeWeight = smoothstep(0.04f, 0.20f, trueEdgeLuma)
@@ -2800,7 +2874,7 @@ class MainActivity : AppCompatActivity() {
             val domMix = lerp(0.08f, 0.35f, brightEdgeWeight)
             val baseColor = if (dominantColor != null) mixRgb(edgeRef, dominantColor, domMix) else edgeRef
 
-            val satBoost = blurSatBoostFrac + lerp(0.14f, 0.32f, brightEdgeWeight)
+            val satBoost = lerp(0.14f, 0.32f, brightEdgeWeight)
             val boosted = applyLinearSatBoost(baseColor, satBoost)
             val r = Color.red(boosted) / 255f
             val g = Color.green(boosted) / 255f
@@ -2838,17 +2912,12 @@ class MainActivity : AppCompatActivity() {
             canvas.drawBitmap(bmp, srcRect, target, paint)
         }
 
-        private fun drawReactiveBlurBackground(canvas: Canvas, target: RectF, satBoost: Float, rawBlurFrac: Float) {
+        private fun drawReactiveBlurBackground(canvas: Canvas, target: RectF, rawBlurFrac: Float) {
             val heavy = blurredCoverBitmap ?: return
             val soft = softBlurredCoverBitmap
             val heavyWeight = getEffectiveBlurCurve(rawBlurFrac)
 
-            if (satBoost > 0.001f) {
-                val cm = ColorMatrix().apply { setSaturation(1f + satBoost) }
-                bitmapPaint.colorFilter = ColorMatrixColorFilter(cm)
-            } else {
-                bitmapPaint.colorFilter = null
-            }
+            bitmapPaint.colorFilter = null
 
             if (soft != null && !soft.isRecycled && heavyWeight < 0.999f) {
                 bitmapPaint.alpha = 255
@@ -2864,7 +2933,33 @@ class MainActivity : AppCompatActivity() {
             }
 
             bitmapPaint.alpha = 255
-            bitmapPaint.colorFilter = null
+        }
+
+        private fun drawBlurColorTintOverlay(canvas: Canvas, target: RectF, tintColor: Int) {
+            if (blurColorTintFrac <= 0.001f) return
+            val tintAlpha = (blurColorTintFrac * 0.80f * 255f).toInt().coerceIn(0, 255)
+            fillPaint.shader = null
+            fillPaint.color = Color.argb(
+                tintAlpha,
+                Color.red(tintColor),
+                Color.green(tintColor),
+                Color.blue(tintColor)
+            )
+            canvas.drawRect(target, fillPaint)
+        }
+
+        private fun drawBlurGradientTintOverlay(canvas: Canvas, target: RectF, topColor: Int, bottomColor: Int) {
+            if (blurColorTintFrac <= 0.001f) return
+            val tintAlpha = (blurColorTintFrac * 0.80f * 255f).toInt().coerceIn(0, 255)
+            val topArgb = Color.argb(tintAlpha, Color.red(topColor), Color.green(topColor), Color.blue(topColor))
+            val botArgb = Color.argb(tintAlpha, Color.red(bottomColor), Color.green(bottomColor), Color.blue(bottomColor))
+            fillPaint.shader = LinearGradient(
+                target.left, target.top + target.height() * 0.15f,
+                target.left, target.top + target.height() * 0.85f,
+                topArgb, botArgb, Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(target, fillPaint)
+            fillPaint.shader = null
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -2885,15 +2980,9 @@ class MainActivity : AppCompatActivity() {
 
             val realBlur = blurredCoverBitmap
             if (realBlur != null && !realBlur.isRecycled) {
-                if (blurSatBoostFrac > 0.001f) {
-                    val cm = ColorMatrix().apply { setSaturation(1f + blurSatBoostFrac * 0.8f) }
-                    bitmapPaint.colorFilter = ColorMatrixColorFilter(cm)
-                } else {
-                    bitmapPaint.colorFilter = null
-                }
+                bitmapPaint.colorFilter = null
                 bitmapPaint.alpha = 255
                 drawBitmapCenterCrop(canvas, realBlur, stageRect, bitmapPaint)
-                bitmapPaint.colorFilter = null
 
                 fillPaint.shader = LinearGradient(
                     0f, 0f, w, h,
@@ -2968,31 +3057,27 @@ class MainActivity : AppCompatActivity() {
 
             val activeBlurFrac = if (isHomePreview) homeBlurFrac else lockBlurFrac
             val blurSoftness = getEffectiveBlurCurve(activeBlurFrac)
-            val fallbackTopColor = boostColorSaturation(
-                Color.rgb(
-                    (52 + blurSoftness * 18).toInt(),
-                    (76 + blurSoftness * 16).toInt(),
-                    (118 + blurSoftness * 14).toInt()
-                ),
-                blurSatBoostFrac
+            val fallbackTopColor = Color.rgb(
+                (52 + blurSoftness * 18).toInt(),
+                (76 + blurSoftness * 16).toInt(),
+                (118 + blurSoftness * 14).toInt()
             )
-            val fallbackBotColor = boostColorSaturation(
-                Color.rgb(
-                    (38 + blurSoftness * 12).toInt(),
-                    (44 + blurSoftness * 14).toInt(),
-                    (72 + blurSoftness * 14).toInt()
-                ),
-                blurSatBoostFrac
+            val fallbackBotColor = Color.rgb(
+                (38 + blurSoftness * 12).toInt(),
+                (44 + blurSoftness * 14).toInt(),
+                (72 + blurSoftness * 14).toInt()
             )
             val activeTrueTopEdge = trueTopEdgeAvgColor ?: fallbackTopColor
             val activeTrueBotEdge = trueBottomEdgeAvgColor ?: fallbackBotColor
             val activeFarTopEdge = farTopEdgeAvgColor ?: activeTrueTopEdge
             val activeFarBotEdge = farBottomEdgeAvgColor ?: activeTrueBotEdge
+            val activeTopMatteTint = topMatteTintColor ?: Color.rgb(66, 86, 118)
+            val activeBotMatteTint = bottomMatteTintColor ?: Color.rgb(54, 62, 86)
 
             // Caso 1: Prévia da Tela Inicial com Difusão (Blur) ativa
             if (isHomePreview && homeUseAlbumBlur) {
                 if (realBlur != null && !realBlur.isRecycled) {
-                    drawReactiveBlurBackground(canvas, rect, blurSatBoostFrac, homeBlurFrac)
+                    drawReactiveBlurBackground(canvas, rect, homeBlurFrac)
                 } else {
                     fillPaint.shader = LinearGradient(
                         px, py, px + pw, py + ph,
@@ -3002,6 +3087,7 @@ class MainActivity : AppCompatActivity() {
                     canvas.drawRect(rect, fillPaint)
                     fillPaint.shader = null
                 }
+                drawBlurGradientTintOverlay(canvas, rect, activeTopMatteTint, activeBotMatteTint)
                 val darkOverlay = ((1f - homeBlurBrightnessFrac) * 255f).toInt().coerceIn(0, 210)
                 if (darkOverlay > 0) {
                     fillPaint.color = Color.argb(darkOverlay, 0, 0, 0)
@@ -3050,7 +3136,7 @@ class MainActivity : AppCompatActivity() {
             val bottomFadeBand = lerp(0.18f, 0.06f, activeExpansionFrac) * coverHeight
 
             if (realSharp != null && !realSharp.isRecycled && realBlur != null && !realBlur.isRecycled) {
-                drawReactiveBlurBackground(canvas, rect, blurSatBoostFrac, activeBlurFrac)
+                drawReactiveBlurBackground(canvas, rect, activeBlurFrac)
 
                 val topDarkBorderMask = 1f - smoothstep(0.04f, 0.20f, colorLuma(activeTrueTopEdge))
                 val botDarkBorderMask = 1f - smoothstep(0.04f, 0.20f, colorLuma(activeTrueBotEdge))
@@ -3059,9 +3145,7 @@ class MainActivity : AppCompatActivity() {
                     val mistAlpha = (215f * blurSoftness).toInt().coerceIn(0, 215)
                     if (mistAlpha > 0) {
                         if (topOffset > 0.005f) {
-                            val farTopBoosted = applyLinearSatBoost(activeFarTopEdge, blurSatBoostFrac)
-                            val darkTopMist = applyLinearSatBoost(activeTrueTopEdge, blurSatBoostFrac * 0.5f)
-                            val mistTop = mixRgb(farTopBoosted, darkTopMist, topDarkBorderMask * 0.85f)
+                            val mistTop = mixRgb(activeFarTopEdge, activeTrueTopEdge, topDarkBorderMask * 0.85f)
                             val mistColorFull = Color.argb(mistAlpha, Color.red(mistTop), Color.green(mistTop), Color.blue(mistTop))
                             fillPaint.shader = LinearGradient(
                                 px, py, px, coverTop,
@@ -3071,9 +3155,7 @@ class MainActivity : AppCompatActivity() {
                             fillPaint.shader = null
                         }
                         if ((topOffset + targetHeightRatio) < 0.995f) {
-                            val farBotBoosted = applyLinearSatBoost(activeFarBotEdge, blurSatBoostFrac)
-                            val darkBotMist = applyLinearSatBoost(activeTrueBotEdge, blurSatBoostFrac * 0.5f)
-                            val mistBot = mixRgb(farBotBoosted, darkBotMist, botDarkBorderMask * 0.85f)
+                            val mistBot = mixRgb(activeFarBotEdge, activeTrueBotEdge, botDarkBorderMask * 0.85f)
                             val mistColorFull = Color.argb(mistAlpha, Color.red(mistBot), Color.green(mistBot), Color.blue(mistBot))
                             fillPaint.shader = LinearGradient(
                                 px, coverBottom, px, py + ph,
@@ -3087,9 +3169,8 @@ class MainActivity : AppCompatActivity() {
 
                 // Amortecimento adaptativo do reflexo distante em capas com bordas escuras/pretas
                 if (topOffset > 0.005f && topDarkBorderMask > 0.001f) {
-                    val darkAnchorTop = applyLinearSatBoost(activeTrueTopEdge, blurSatBoostFrac * 0.5f)
                     val dampAlpha = (topDarkBorderMask * 0.86f * 255f).toInt().coerceIn(0, 255)
-                    val anchorFull = Color.argb(dampAlpha, Color.red(darkAnchorTop), Color.green(darkAnchorTop), Color.blue(darkAnchorTop))
+                    val anchorFull = Color.argb(dampAlpha, Color.red(activeTrueTopEdge), Color.green(activeTrueTopEdge), Color.blue(activeTrueTopEdge))
                     fillPaint.shader = LinearGradient(
                         px, coverTop, px, coverTop - ph * 0.18f,
                         Color.TRANSPARENT, anchorFull, Shader.TileMode.CLAMP
@@ -3098,9 +3179,8 @@ class MainActivity : AppCompatActivity() {
                     fillPaint.shader = null
                 }
                 if ((topOffset + targetHeightRatio) < 0.995f && botDarkBorderMask > 0.001f) {
-                    val darkAnchorBot = applyLinearSatBoost(activeTrueBotEdge, blurSatBoostFrac * 0.5f)
                     val dampAlpha = (botDarkBorderMask * 0.86f * 255f).toInt().coerceIn(0, 255)
-                    val anchorFull = Color.argb(dampAlpha, Color.red(darkAnchorBot), Color.green(darkAnchorBot), Color.blue(darkAnchorBot))
+                    val anchorFull = Color.argb(dampAlpha, Color.red(activeTrueBotEdge), Color.green(activeTrueBotEdge), Color.blue(activeTrueBotEdge))
                     fillPaint.shader = LinearGradient(
                         px, coverBottom, px, coverBottom + ph * 0.18f,
                         Color.TRANSPARENT, anchorFull, Shader.TileMode.CLAMP
@@ -3108,6 +3188,11 @@ class MainActivity : AppCompatActivity() {
                     canvas.drawRect(px, coverBottom, px + pw, py + ph, fillPaint)
                     fillPaint.shader = null
                 }
+
+                // Camada de tingimento fosco por borda estilo Apple Music (topo e base independentes)
+                val splitY = coverTop + coverHeight * 0.5f
+                drawBlurColorTintOverlay(canvas, RectF(px, py, px + pw, splitY), activeTopMatteTint)
+                drawBlurColorTintOverlay(canvas, RectF(px, splitY, px + pw, py + ph), activeBotMatteTint)
 
                 dstRect.set(px, coverTop, px + pw, coverBottom)
                 val layerId = canvas.saveLayer(dstRect, null)
@@ -3151,17 +3236,19 @@ class MainActivity : AppCompatActivity() {
                 maskPaint.shader = null
                 canvas.restoreToCount(layerId)
             } else {
-                val bgMidColor = boostColorSaturation(
-                    Color.rgb(
-                        (96 + blurSoftness * 10).toInt(),
-                        (64 + blurSoftness * 12).toInt(),
-                        (108 + blurSoftness * 10).toInt()
-                    ),
-                    blurSatBoostFrac
+                val bgMidColor = Color.rgb(
+                    (96 + blurSoftness * 10).toInt(),
+                    (64 + blurSoftness * 12).toInt(),
+                    (108 + blurSoftness * 10).toInt()
                 )
+                val midTint = mixRgb(activeTopMatteTint, activeBotMatteTint, 0.5f)
+                val topBg = mixRgb(fallbackTopColor, activeTopMatteTint, blurColorTintFrac * 0.80f)
+                val midBg = mixRgb(bgMidColor, midTint, blurColorTintFrac * 0.80f)
+                val botBg = mixRgb(fallbackBotColor, activeBotMatteTint, blurColorTintFrac * 0.80f)
+
                 fillPaint.shader = LinearGradient(
                     px, py, px + pw, py + ph,
-                    intArrayOf(fallbackTopColor, bgMidColor, fallbackBotColor),
+                    intArrayOf(topBg, midBg, botBg),
                     floatArrayOf(0f, 0.52f, 1f),
                     Shader.TileMode.CLAMP
                 )
@@ -3187,14 +3274,14 @@ class MainActivity : AppCompatActivity() {
                 if (topOffset > 0.005f) {
                     fillPaint.shader = LinearGradient(
                         px, coverTop - 1f, px, coverTop + fadeBand,
-                        fallbackTopColor, Color.TRANSPARENT, Shader.TileMode.CLAMP
+                        topBg, Color.TRANSPARENT, Shader.TileMode.CLAMP
                     )
                     canvas.drawRect(px, coverTop - 1f, px + pw, coverTop + fadeBand, fillPaint)
                 }
                 if ((topOffset + targetHeightRatio) < 0.995f) {
                     fillPaint.shader = LinearGradient(
                         px, coverBottom - bottomFadeBand, px, coverBottom + 1f,
-                        Color.TRANSPARENT, fallbackBotColor, Shader.TileMode.CLAMP
+                        Color.TRANSPARENT, botBg, Shader.TileMode.CLAMP
                     )
                     canvas.drawRect(px, coverBottom - bottomFadeBand, px + pw, coverBottom + 1f, fillPaint)
                 }
@@ -3574,14 +3661,14 @@ class MainActivity : AppCompatActivity() {
 
                 val root = JSONObject().apply {
                     put("app", "MusicWallpaper")
-                    put("schema_version", 7)
+                    put("schema_version", 8)
                     put("app_theme_mode", prefs.getInt("app_theme_mode", 0))
                     put("top_offset_percent", savedTopOffset)
                     put("home_top_offset_percent", savedHomeTopOffset)
                     put("landscape_horizontal_percent", prefs.getInt("landscape_horizontal_percent", 50))
                     put("blur_strength_percent", savedBlurStrength)
                     put("home_blur_strength_percent", savedHomeBlurStrength)
-                    put("blur_saturation_boost_percent", prefs.getInt("blur_saturation_boost_percent", 0))
+                    put("blur_color_tint_percent", prefs.getInt("blur_color_tint_percent", 0))
                     put("progressive_far_blur_enabled", prefs.getBoolean("progressive_far_blur_enabled", false))
                     put("force_square_cover", prefs.getBoolean("force_square_cover", false))
                     put("cover_expansion_percent", savedCoverExpansion)
@@ -3661,8 +3748,8 @@ class MainActivity : AppCompatActivity() {
                 } else if (json.has("blur_strength_percent")) {
                     editor.putInt("home_blur_strength_percent", json.optInt("blur_strength_percent", 100).coerceIn(20, 100))
                 }
-                if (json.has("blur_saturation_boost_percent")) {
-                    editor.putInt("blur_saturation_boost_percent", json.optInt("blur_saturation_boost_percent", 0).coerceIn(0, 60))
+                if (json.has("blur_color_tint_percent")) {
+                    editor.putInt("blur_color_tint_percent", json.optInt("blur_color_tint_percent", 0).coerceIn(0, 100))
                 }
                 if (json.has("progressive_far_blur_enabled")) {
                     editor.putBoolean("progressive_far_blur_enabled", json.optBoolean("progressive_far_blur_enabled", false))
@@ -3705,7 +3792,7 @@ class MainActivity : AppCompatActivity() {
                     editor.putInt("home_blur_brightness_percent", json.optInt("home_blur_brightness_percent", 82).coerceIn(40, 100))
                 }
                 if (json.has("pause_delay_seconds")) {
-                    val delay = json.optInt("pause_delay_seconds", 5).let { if (it in listOf(5, 15, 30, 60)) it else 5 }
+                    val delay = json.optInt("pause_delay_seconds", 5).let { if (it in listOf(1, 5, 30, 60)) it else 5 }
                     editor.putInt("pause_delay_seconds", delay)
                 }
                 if (json.has("keep_last_cover_on_pause")) {
