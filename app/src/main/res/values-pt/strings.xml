@@ -18,6 +18,13 @@
     <string name="tab_system">Sistema</string>
 
     <string name="section_shadows_title">Sombras &amp; Gradientes</string>
+    <string name="section_presets_title">Presets Visuais Rápidos</string>
+    <string name="preset_default">Padrão</string>
+    <string name="preset_apple_matte">Apple Music Fosco</string>
+    <string name="preset_immersive">Imersivo (95%)</string>
+    <string name="preset_dark_minimal">Minimalista Escuro</string>
+    <string name="preset_applied_toast">Preset aplicado: %1$s</string>
+    <string name="section_texture_motion_title">Textura &amp; Profundidade</string>
     <string name="section_diffusion_anim_title">Difusão &amp; Animação</string>
     <string name="section_wallpapers_title">Papéis de Parede</string>
     <string name="section_playback_title">Reprodução &amp; Rede</string>
@@ -99,6 +106,8 @@
     <string name="diag_copy_hint">Toque no texto abaixo para copiar os metadados</string>
     <string name="diag_box_empty">Nenhuma música detectada ainda. Coloque uma música para tocar para inspecionar os metadados enviados pelo player.</string>
     <string name="toast_diag_copied">Metadados de diagnóstico copiados!</string>
+    <string name="btn_reload_current_track">🔄 Recarregar capa desta música</string>
+    <string name="toast_reload_current_track_started">Cache da faixa atual limpo. Buscando nova capa…</string>
 
     <string name="card_photo_title">Papéis de Parede (Bloqueio e Inicial)</string>
     <string name="card_photo_desc">A foto de espera da tela de bloqueio é exibida automaticamente após pausar a música.</string>
@@ -144,6 +153,15 @@
     <string name="chk_bottom_gradient_desc">Apenas na Tela de Bloqueio. Aplica um degradê suave nos 15% inferiores para atalhos e digital.</string>
     <string name="chk_tinted_gradients_title">Tingir Sombras (Estilo iOS)</string>
     <string name="chk_tinted_gradients_desc">Apenas na Tela de Bloqueio. Usa tons da capa nas bordas em vez de preto puro.</string>
+    <string name="chk_film_grain_title">Textura Granulada (Film Grain)</string>
+    <string name="chk_film_grain_desc">Adiciona uma textura sutil estilo vidro fosco sobre o blur.</string>
+    <string name="chk_gyro_parallax_title">Paralaxe por Giroscópio</string>
+    <string name="chk_gyro_parallax_desc">Deslocamento suave de profundidade ao inclinar o celular (pausa com a tela apagada).</string>
+    <string name="chk_gyro_parallax_unavailable">Sensor giroscópio indisponível neste aparelho.</string>
+    <string name="gyro_parallax_intensity_title">Intensidade do paralaxe</string>
+    <string name="gyro_parallax_intensity_subtle">Suave</string>
+    <string name="gyro_parallax_intensity_medium">Médio</string>
+    <string name="gyro_parallax_intensity_strong">Intenso</string>
     <string name="chk_static_zoom_title">Animação suave em capas estáticas (Zoom)</string>
     <string name="chk_static_zoom_desc">Apenas na Tela de Bloqueio. Aplica efeito lento de aproximação e afastamento quando o álbum não tem capa animada.</string>
     <string name="static_zoom_speed_title">Velocidade da animação de zoom</string>

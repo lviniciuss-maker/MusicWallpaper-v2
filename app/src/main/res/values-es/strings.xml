@@ -18,6 +18,13 @@
     <string name="tab_system">Sistema</string>
 
     <string name="section_shadows_title">Sombras y Degradados</string>
+    <string name="section_presets_title">Preajustes Visuales Rápidos</string>
+    <string name="preset_default">Predeterminado</string>
+    <string name="preset_apple_matte">Apple Music Mate</string>
+    <string name="preset_immersive">Inmersivo (95%)</string>
+    <string name="preset_dark_minimal">Minimalista Oscuro</string>
+    <string name="preset_applied_toast">Preajuste aplicado: %1$s</string>
+    <string name="section_texture_motion_title">Textura y Profundidad</string>
     <string name="section_diffusion_anim_title">Difusión y Animación</string>
     <string name="section_wallpapers_title">Fondos de Pantalla</string>
     <string name="section_playback_title">Reproducción y Red</string>
@@ -99,6 +106,8 @@
     <string name="diag_copy_hint">Toca el texto de abajo para copiar los metadatos</string>
     <string name="diag_box_empty">Aún no se detecta música activa. Reproduce una canción en tu reproductor para inspeccionar sus metadatos.</string>
     <string name="toast_diag_copied">¡Metadatos de diagnóstico copiados!</string>
+    <string name="btn_reload_current_track">🔄 Recargar portada de esta canción</string>
+    <string name="toast_reload_current_track_started">Caché de esta canción borrada. Buscando portada…</string>
 
     <string name="card_photo_title">Fondos de Espera y Pantalla de Inicio</string>
     <string name="card_photo_desc">La foto de espera de la pantalla de bloqueo se muestra automáticamente al pausar la música.</string>
@@ -144,6 +153,15 @@
     <string name="chk_bottom_gradient_desc">Solo en Pantalla de Bloqueo. Añade un degradado suave en el 15% inferior para accesos directos y huella.</string>
     <string name="chk_tinted_gradients_title">Teñir Sombras (Estilo iOS)</string>
     <string name="chk_tinted_gradients_desc">Solo en Pantalla de Bloqueo. Usa tonos de la portada en los bordes en lugar de negro puro.</string>
+    <string name="chk_film_grain_title">Textura Granulada (Film Grain)</string>
+    <string name="chk_film_grain_desc">Añade una textura sutil de vidrio esmerilado sobre el desenfoque.</string>
+    <string name="chk_gyro_parallax_title">Paralaje por Giroscopio</string>
+    <string name="chk_gyro_parallax_desc">Ligero efecto de profundidad al inclinar el dispositivo (se pausa con la pantalla apagada).</string>
+    <string name="chk_gyro_parallax_unavailable">Sensor de giroscopio no disponible en este dispositivo.</string>
+    <string name="gyro_parallax_intensity_title">Intensidad del paralaje</string>
+    <string name="gyro_parallax_intensity_subtle">Suave</string>
+    <string name="gyro_parallax_intensity_medium">Medio</string>
+    <string name="gyro_parallax_intensity_strong">Intenso</string>
     <string name="chk_static_zoom_title">Animación suave en portadas estáticas (Zoom)</string>
     <string name="chk_static_zoom_desc">Solo en Pantalla de Bloqueo. Aplica un efecto lento de acercamiento y alejamiento cuando no hay portada animada.</string>
     <string name="static_zoom_speed_title">Velocidad de animación de zoom</string>

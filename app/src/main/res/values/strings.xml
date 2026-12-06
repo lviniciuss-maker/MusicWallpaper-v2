@@ -18,6 +18,13 @@
     <string name="tab_system">System</string>
 
     <string name="section_shadows_title">Shadows &amp; Gradients</string>
+    <string name="section_presets_title">Quick Visual Presets</string>
+    <string name="preset_default">Default</string>
+    <string name="preset_apple_matte">Apple Music Matte</string>
+    <string name="preset_immersive">Immersive (95%)</string>
+    <string name="preset_dark_minimal">Dark Minimal</string>
+    <string name="preset_applied_toast">Preset applied: %1$s</string>
+    <string name="section_texture_motion_title">Texture &amp; Depth</string>
     <string name="section_diffusion_anim_title">Diffusion &amp; Motion</string>
     <string name="section_wallpapers_title">Standby &amp; Home Wallpapers</string>
     <string name="section_playback_title">Playback &amp; Network</string>
@@ -99,6 +106,8 @@
     <string name="diag_copy_hint">Tap the text below to copy metadata</string>
     <string name="diag_box_empty">No active music detected yet. Play a song on your media player to inspect its metadata.</string>
     <string name="toast_diag_copied">Diagnostic metadata copied to clipboard!</string>
+    <string name="btn_reload_current_track">🔄 Reload artwork for this track</string>
+    <string name="toast_reload_current_track_started">Current track cache cleared. Fetching artwork…</string>
 
     <string name="card_photo_title">Standby &amp; Home Wallpapers</string>
     <string name="card_photo_desc">Lockscreen standby photo is displayed automatically after music is paused.</string>
@@ -144,6 +153,15 @@
     <string name="chk_bottom_gradient_desc">Lockscreen only. Adds a subtle fade along the bottom 15% for shortcuts and fingerprint icon.</string>
     <string name="chk_tinted_gradients_title">Tint shadows (iOS-style)</string>
     <string name="chk_tinted_gradients_desc">Lockscreen only. Uses cover edge tones for a smooth matte finish instead of pure black.</string>
+    <string name="chk_film_grain_title">Subtle Film Grain</string>
+    <string name="chk_film_grain_desc">Adds a soft frosted-glass texture over the blur background.</string>
+    <string name="chk_gyro_parallax_title">Gyroscope Parallax</string>
+    <string name="chk_gyro_parallax_desc">Subtle depth shift when tilting the device (pauses when screen is off).</string>
+    <string name="chk_gyro_parallax_unavailable">Gyroscope sensor unavailable on this device.</string>
+    <string name="gyro_parallax_intensity_title">Parallax intensity</string>
+    <string name="gyro_parallax_intensity_subtle">Subtle</string>
+    <string name="gyro_parallax_intensity_medium">Medium</string>
+    <string name="gyro_parallax_intensity_strong">Strong</string>
     <string name="chk_static_zoom_title">Subtle zoom animation on static covers</string>
     <string name="chk_static_zoom_desc">Lockscreen only. Applies a gentle breathing zoom when an album has no animated artwork.</string>
     <string name="static_zoom_speed_title">Zoom animation speed</string>

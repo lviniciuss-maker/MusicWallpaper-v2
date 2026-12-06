@@ -18,6 +18,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.SurfaceTexture
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
@@ -61,6 +65,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -76,8 +81,10 @@ import kotlin.concurrent.thread
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.max
 
+@OptIn(UnstableApi::class)
 class BlurVideoWallpaperService : WallpaperService() {
 
     private data class ItunesCandidate(
@@ -230,23 +237,103 @@ class BlurVideoWallpaperService : WallpaperService() {
         staticCoverCache[trackKey] = bitmap
     }
 
+    private fun isCompleteImageBytes(bytes: ByteArray): Boolean {
+        val len = bytes.size
+        if (len < 16) return false
+
+        // JPEG: SOI (FF D8) ... EOI (FF D9) perto do final (tolerando padding 0x00)
+        if ((bytes[0].toInt() and 0xFF) == 0xFF && (bytes[1].toInt() and 0xFF) == 0xD8) {
+            var end = len - 1
+            while (end > 2 && bytes[end].toInt() == 0) end--
+            val scanStart = max(2, end - 16)
+            for (i in end downTo scanStart) {
+                if ((bytes[i - 1].toInt() and 0xFF) == 0xFF && (bytes[i].toInt() and 0xFF) == 0xD9) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        // PNG: assinatura 89 50 4E 47 ... chunk final IEND + CRC (49 45 4E 44 AE 42 60 82)
+        if ((bytes[0].toInt() and 0xFF) == 0x89 &&
+            bytes[1].toInt() == 0x50 &&
+            bytes[2].toInt() == 0x4E &&
+            bytes[3].toInt() == 0x47
+        ) {
+            val scanStart = max(8, len - 24)
+            for (i in (len - 8) downTo scanStart) {
+                if (bytes[i].toInt() == 0x49 &&
+                    bytes[i + 1].toInt() == 0x45 &&
+                    bytes[i + 2].toInt() == 0x4E &&
+                    bytes[i + 3].toInt() == 0x44 &&
+                    (bytes[i + 4].toInt() and 0xFF) == 0xAE &&
+                    (bytes[i + 5].toInt() and 0xFF) == 0x42 &&
+                    (bytes[i + 6].toInt() and 0xFF) == 0x60 &&
+                    (bytes[i + 7].toInt() and 0xFF) == 0x82
+                ) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        // WebP: RIFF + tamanho little-endian + WEBP
+        if (bytes[0].toInt() == 'R'.code &&
+            bytes[1].toInt() == 'I'.code &&
+            bytes[2].toInt() == 'F'.code &&
+            bytes[3].toInt() == 'F'.code &&
+            bytes[8].toInt() == 'W'.code &&
+            bytes[9].toInt() == 'E'.code &&
+            bytes[10].toInt() == 'B'.code &&
+            bytes[11].toInt() == 'P'.code
+        ) {
+            val riffPayload = (bytes[4].toLong() and 0xFFL) or
+                    ((bytes[5].toLong() and 0xFFL) shl 8) or
+                    ((bytes[6].toLong() and 0xFFL) shl 16) or
+                    ((bytes[7].toLong() and 0xFFL) shl 24)
+            return len.toLong() >= (8L + riffPayload)
+        }
+
+        return true
+    }
+
     private fun saveStaticCoverToDisk(trackKey: String, bitmap: Bitmap, verifiedStatic: Boolean) {
         putStaticCoverInRam(trackKey, bitmap)
         thread {
             synchronized(diskCacheLock) {
+                var tmpFile: File? = null
                 try {
                     val dir = getCoversCacheDir()
                     val hash = hashTrackKey(trackKey)
                     val prefix = if (verifiedStatic) "s_" else "c_"
                     val target = File(dir, "$prefix$hash.jpg")
-                    if (verifiedStatic) {
-                        File(dir, "c_$hash.jpg").delete()
+                    tmpFile = File(dir, "$prefix$hash.jpg.tmp")
+
+                    val compressedOk = FileOutputStream(tmpFile).use { out ->
+                        val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                        out.flush()
+                        ok
                     }
-                    FileOutputStream(target).use { out ->
-                        bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+
+                    if (compressedOk && tmpFile.length() > 0L) {
+                        if (target.exists() && !tmpFile.renameTo(target)) {
+                            target.delete()
+                            tmpFile.renameTo(target)
+                        } else if (!target.exists()) {
+                            tmpFile.renameTo(target)
+                        }
+                        if (verifiedStatic) {
+                            File(dir, "c_$hash.jpg").delete()
+                        }
+                    } else {
+                        tmpFile.delete()
                     }
                     trimDiskCoversCache(dir)
-                } catch (_: Throwable) {}
+                } catch (_: Throwable) {
+                    try {
+                        tmpFile?.delete()
+                    } catch (_: Throwable) {}
+                }
             }
         }
     }
@@ -264,11 +351,22 @@ class BlurVideoWallpaperService : WallpaperService() {
                     else -> null
                 } ?: return null
 
+                val bytes = file.readBytes()
+                if (!isCompleteImageBytes(bytes)) {
+                    file.delete()
+                    return null
+                }
+
                 file.setLastModified(System.currentTimeMillis())
                 val opts = BitmapFactory.Options().apply {
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                 }
-                BitmapFactory.decodeFile(file.absolutePath, opts)
+                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                if (bmp == null || bmp.width <= 0 || bmp.height <= 0) {
+                    file.delete()
+                    return null
+                }
+                bmp
             } catch (_: Throwable) {
                 null
             }
@@ -303,6 +401,76 @@ class BlurVideoWallpaperService : WallpaperService() {
                     getArtworkCacheDir().deleteRecursively()
                 } catch (_: Throwable) {}
             }
+            onComplete?.invoke()
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun clearSingleTrackArtworkCache(
+        trackKey: String,
+        cachedVariants: M3u8Variants?,
+        activeM3u8Url: String?,
+        onComplete: (() -> Unit)? = null
+    ) {
+        val removedVariants = m3u8Cache.remove(trackKey) ?: cachedVariants
+        m3u8Timestamps.remove(trackKey)
+        staticCoverCache.remove(trackKey)
+
+        thread {
+            synchronized(diskCacheLock) {
+                try {
+                    val indexFile = File(getArtworkCacheDir(), "m3u8_index.json")
+                    if (indexFile.exists()) {
+                        val json = JSONObject(indexFile.readText())
+                        if (json.has(trackKey)) {
+                            json.remove(trackKey)
+                            indexFile.writeText(json.toString())
+                        }
+                    }
+                } catch (_: Throwable) {}
+
+                try {
+                    val coversDir = getCoversCacheDir()
+                    val hash = hashTrackKey(trackKey)
+                    File(coversDir, "s_$hash.jpg").delete()
+                    File(coversDir, "c_$hash.jpg").delete()
+                } catch (_: Throwable) {}
+            }
+
+            // Remove apenas os segmentos de vídeo vinculados a esta faixa (preserva o resto dos 175 MB)
+            val urlsToPurge = linkedSetOf<String>()
+            removedVariants?.tallUrl?.takeIf { it.isNotBlank() }?.let { urlsToPurge.add(it) }
+            removedVariants?.squareUrl?.takeIf { it.isNotBlank() }?.let { urlsToPurge.add(it) }
+            activeM3u8Url?.takeIf { it.isNotBlank() }?.let { urlsToPurge.add(it) }
+
+            if (urlsToPurge.isNotEmpty()) {
+                synchronized(videoCacheLock) {
+                    val videoCache = sharedVideoCache
+                    if (videoCache != null) {
+                        try {
+                            val basePrefixes = urlsToPurge.mapNotNull { u ->
+                                val clean = u.substringBefore("?")
+                                val dirPrefix = clean.substringBeforeLast("/", "")
+                                if (dirPrefix.length > 24) "$dirPrefix/" else null
+                            }.distinct()
+
+                            val keysSnapshot = videoCache.keys.toList()
+                            for (cacheKey in keysSnapshot) {
+                                val matchesExact = urlsToPurge.any {
+                                    cacheKey == it || cacheKey.startsWith(it.substringBefore("?"))
+                                }
+                                val matchesSegmentDir = basePrefixes.any { cacheKey.startsWith(it) }
+                                if (matchesExact || matchesSegmentDir) {
+                                    try {
+                                        videoCache.removeResource(cacheKey)
+                                    } catch (_: Throwable) {}
+                                }
+                            }
+                        } catch (_: Throwable) {}
+                    }
+                }
+            }
+
             onComplete?.invoke()
         }
     }
@@ -394,12 +562,105 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var userClockGradient = false
         private var userBottomGradient = false
         private var userTintedGradients = false
+        private var userFilmGrainEnabled = false
+        private var userGyroParallaxEnabled = false
+        // 0 = Suave (padrão) | 1 = Médio | 2 = Intenso
+        private var userGyroParallaxIntensity = 0
         private var userHomeBlurBrightness = 0.82f
         private var pauseDelayMs = 5000L
         private var staticCoverZoomEnabled = false
         private var staticCoverZoomCycleMs = 12_000L
         private var staticZoomMaxDelta = 0.06f
         private var excludedPackages: Set<String> = emptySet()
+
+        // Paralaxe por giroscópio (baixa frequência + retorno elástico suave sem drift, pausado com !isEngineVisible)
+        private var sensorManager: SensorManager? = null
+        private var gyroSensor: Sensor? = null
+        private var isGyroRegistered = false
+        private var lastGyroTimestampNs = 0L
+        private var lastParallaxStepMs = 0L
+        @Volatile private var parallaxTargetX = 0f
+        @Volatile private var parallaxTargetY = 0f
+        private var parallaxCurrentX = 0f
+        private var parallaxCurrentY = 0f
+        private var isParallaxLoopRunning = false
+        private var lastVideoFrameDrawMs = 0L
+
+        private val parallaxLoopRunnable = object : Runnable {
+            override fun run() {
+                if (!shouldRunGyroParallax()) {
+                    isParallaxLoopRunning = false
+                    return
+                }
+                val now = SystemClock.elapsedRealtime()
+                val isVideoActivelyDrawing = displayMode == 2 &&
+                        exoPlayer?.isPlaying == true &&
+                        homeTransitionAlpha < 0.999f &&
+                        (now - lastVideoFrameDrawMs) < 45L
+                val otherAnimationDriving = isVideoActivelyDrawing ||
+                        isStaticZoomRunning ||
+                        trackFadeAnimator?.isRunning == true ||
+                        homeFadeAnimator?.isRunning == true ||
+                        offsetSlideAnimator?.isRunning == true
+
+                if (!otherAnimationDriving) {
+                    drawFrame(updateTex = false)
+                }
+
+                val stillMoving = abs(parallaxTargetX) > 0.0015f ||
+                        abs(parallaxTargetY) > 0.0015f ||
+                        abs(parallaxCurrentX) > 0.0015f ||
+                        abs(parallaxCurrentY) > 0.0015f
+
+                if (stillMoving) {
+                    mainHandler.postDelayed(this, 16L)
+                } else {
+                    parallaxTargetX = 0f
+                    parallaxTargetY = 0f
+                    parallaxCurrentX = 0f
+                    parallaxCurrentY = 0f
+                    lastParallaxStepMs = 0L
+                    isParallaxLoopRunning = false
+                    if (!otherAnimationDriving) {
+                        drawFrame(updateTex = false)
+                    }
+                }
+            }
+        }
+
+        private val gyroSensorListener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                if (!isEngineVisible || !userGyroParallaxEnabled) return
+                val ts = event.timestamp
+                if (lastGyroTimestampNs == 0L) {
+                    lastGyroTimestampNs = ts
+                    return
+                }
+                val dt = ((ts - lastGyroTimestampNs) * 1e-9f).coerceIn(0f, 0.08f)
+                lastGyroTimestampNs = ts
+
+                val rawX = event.values[0]
+                val rawY = event.values[1]
+                // Deadzone calibrada por nível para filtrar micro-tremores da mão
+                val deadzone = getParallaxDeadzoneRad()
+                if (abs(rawX) < deadzone && abs(rawY) < deadzone) return
+
+                val deltaX = if (isLandscapeOrientation()) rawX else rawY
+                val deltaY = if (isLandscapeOrientation()) -rawY else rawX
+                val gain = getParallaxGain()
+
+                val nextX = (parallaxTargetX + deltaX * dt * gain).coerceIn(-1f, 1f)
+                val nextY = (parallaxTargetY + deltaY * dt * gain).coerceIn(-1f, 1f)
+
+                if (abs(nextX - parallaxTargetX) > 0.001f || abs(nextY - parallaxTargetY) > 0.001f) {
+                    parallaxTargetX = nextX
+                    parallaxTargetY = nextY
+                    ensureParallaxLoopRunning()
+                }
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+        }
 
         // Modo de Busca: 0 = Online | 1 = Auto (Offline-first + Online) | 2 = Offline (100%)
         private var searchMode: Int = 0
@@ -481,6 +742,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var pendingOnlineFetchAlbum: String = ""
         private var pendingOnlineFetchTitle: String = ""
         private var pendingOnlineFetchArtUri: String = ""
+        private var forceOnlineReloadWhileAppOpen: Boolean = false
 
         private var currentTrackKey: String = ""
         private var searchGeneration = 0
@@ -559,6 +821,9 @@ class BlurVideoWallpaperService : WallpaperService() {
                                 }
                             }
                         }
+                        ACTION_RELOAD_CURRENT_TRACK -> {
+                            reloadCurrentTrackArtworkOnly()
+                        }
                         "com.lucasvinicius.musicwallpaper2.ACTION_SETTINGS_UPDATED" -> {
                             val prevSearchMode = searchMode
                             val prevWifiOnly = wifiOnlyAnimatedMode
@@ -592,6 +857,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                             checkCurrentMusic()
                             syncLockAndHomeState(immediate = true)
                             updateStaticZoomLoopState()
+                            updateGyroRegistration()
                             drawFrame(updateTex = false, forceBlurPass = true)
                         }
                         PowerManager.ACTION_POWER_SAVE_MODE_CHANGED,
@@ -600,6 +866,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                         Intent.ACTION_SCREEN_ON -> {
                             syncLockAndHomeState()
                             updateStaticZoomLoopState()
+                            updateGyroRegistration()
                         }
                     }
                 }
@@ -613,6 +880,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                     keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
                     powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
                     connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+                    gyroSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
                     loadUserPreferences()
                     initOpenGL(holder.surface)
                     initPlayer()
@@ -685,10 +954,14 @@ class BlurVideoWallpaperService : WallpaperService() {
                     resumeDeferredPlaybackIfNeeded()
                     syncLockAndHomeState()
                     updateStaticZoomLoopState()
+                    updateGyroRegistration()
                     mainHandler.postDelayed(activePollRunnable, 1000L)
                     drawFrame(updateTex = false, forceBlurPass = !hasValidBlurTexture || (homeUseAlbumBlur && !hasReadyHomeBlur()))
                 } else {
                     stopStaticZoomLoop()
+                    stopParallaxLoop()
+                    unregisterGyro()
+                    resetParallaxState()
                     cancelDelayedVerifications()
                     homeFadeAnimator?.cancel()
                     offsetSlideAnimator?.cancel()
@@ -716,6 +989,9 @@ class BlurVideoWallpaperService : WallpaperService() {
             isEngineVisible = false
             mainHandler.post {
                 stopStaticZoomLoop()
+                stopParallaxLoop()
+                unregisterGyro()
+                resetParallaxState()
                 clearPendingDeferredPlayback()
                 homeFadeAnimator?.cancel()
                 offsetSlideAnimator?.cancel()
@@ -737,6 +1013,208 @@ class BlurVideoWallpaperService : WallpaperService() {
                 return super.onComputeColors()
             }
             return latestCalculatedWallpaperColors ?: super.onComputeColors()
+        }
+
+        private fun shouldRunGyroParallax(): Boolean {
+            if (!isEngineVisible || !userGyroParallaxEnabled || gyroSensor == null) return false
+            if (isBatterySaverActive()) return false
+            if (displayMode != 1 && displayMode != 2) return false
+            val onStaticHomePhoto = homeTransitionAlpha >= 0.999f && !homeUseAlbumBlur
+            return !onStaticHomePhoto
+        }
+
+        private fun updateGyroRegistration() {
+            val shouldRun = shouldRunGyroParallax()
+            if (shouldRun && !isGyroRegistered) {
+                lastGyroTimestampNs = 0L
+                try {
+                    sensorManager?.registerListener(
+                        gyroSensorListener,
+                        gyroSensor,
+                        SensorManager.SENSOR_DELAY_GAME
+                    )
+                    isGyroRegistered = true
+                } catch (_: Throwable) {
+                    isGyroRegistered = false
+                }
+            } else if (!shouldRun) {
+                unregisterGyro()
+                stopParallaxLoop()
+                resetParallaxState()
+            }
+        }
+
+        private fun unregisterGyro() {
+            if (isGyroRegistered) {
+                try {
+                    sensorManager?.unregisterListener(gyroSensorListener)
+                } catch (_: Throwable) {}
+                isGyroRegistered = false
+            }
+            lastGyroTimestampNs = 0L
+        }
+
+        private fun ensureParallaxLoopRunning() {
+            if (isParallaxLoopRunning || !shouldRunGyroParallax()) return
+            isParallaxLoopRunning = true
+            mainHandler.removeCallbacks(parallaxLoopRunnable)
+            mainHandler.post(parallaxLoopRunnable)
+        }
+
+        private fun stopParallaxLoop() {
+            isParallaxLoopRunning = false
+            mainHandler.removeCallbacks(parallaxLoopRunnable)
+        }
+
+        private fun resetParallaxState() {
+            parallaxTargetX = 0f
+            parallaxTargetY = 0f
+            parallaxCurrentX = 0f
+            parallaxCurrentY = 0f
+            lastGyroTimestampNs = 0L
+            lastParallaxStepMs = 0L
+        }
+
+        private fun getParallaxDeadzoneRad(): Float = when (userGyroParallaxIntensity) {
+            1 -> 0.032f
+            2 -> 0.022f
+            else -> 0.045f
+        }
+
+        private fun getParallaxGain(): Float = when (userGyroParallaxIntensity) {
+            1 -> 1.35f
+            2 -> 1.80f
+            else -> 0.95f
+        }
+
+        private fun getParallaxSpringDecayRate(): Float = when (userGyroParallaxIntensity) {
+            1 -> 0.75f
+            2 -> 0.68f
+            else -> 0.85f
+        }
+
+        private fun getParallaxLerpRate(): Float = when (userGyroParallaxIntensity) {
+            1 -> 8.5f
+            2 -> 11.0f
+            else -> 6.5f
+        }
+
+        private fun getParallaxShaderStrength(): Float = when (userGyroParallaxIntensity) {
+            1 -> 1.55f
+            2 -> 2.20f
+            else -> 1.00f
+        }
+
+        private fun stepParallaxForFrame() {
+            if (!userGyroParallaxEnabled || !isEngineVisible) {
+                parallaxCurrentX = 0f
+                parallaxCurrentY = 0f
+                lastParallaxStepMs = 0L
+                return
+            }
+            val now = SystemClock.elapsedRealtime()
+            val dtSec = if (lastParallaxStepMs == 0L) {
+                0.016f
+            } else {
+                ((now - lastParallaxStepMs) / 1000f).coerceIn(0.001f, 0.08f)
+            }
+            lastParallaxStepMs = now
+
+            // Retorno elástico suave ao centro + amortecimento calibrado por nível (sem tremor)
+            val springDecay = exp((-getParallaxSpringDecayRate() * dtSec).toDouble()).toFloat()
+            parallaxTargetX *= springDecay
+            parallaxTargetY *= springDecay
+
+            val smoothFactor = 1f - exp((-getParallaxLerpRate() * dtSec).toDouble()).toFloat()
+            parallaxCurrentX += (parallaxTargetX - parallaxCurrentX) * smoothFactor
+            parallaxCurrentY += (parallaxTargetY - parallaxCurrentY) * smoothFactor
+
+            if (abs(parallaxTargetX) < 0.001f) parallaxTargetX = 0f
+            if (abs(parallaxTargetY) < 0.001f) parallaxTargetY = 0f
+            if (abs(parallaxCurrentX) < 0.001f) parallaxCurrentX = 0f
+            if (abs(parallaxCurrentY) < 0.001f) parallaxCurrentY = 0f
+        }
+
+        private fun resolveActiveTrackKeyFromControllers(): String {
+            return try {
+                val componentName = ComponentName(this@BlurVideoWallpaperService, MusicNotificationListener::class.java)
+                val controllers = mediaSessionManager?.getActiveSessions(componentName) ?: controllerCallbacks.keys.toList()
+                val playingController = controllers.firstOrNull {
+                    it.packageName !in excludedPackages && isActivePlaybackState(it.playbackState?.state)
+                } ?: return ""
+                val metadata = playingController.metadata ?: return ""
+                val title = (
+                        metadata.getString(MediaMetadata.METADATA_KEY_TITLE)
+                            ?: metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+                            ?: ""
+                        ).trim()
+                var artist = (
+                        metadata.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                            ?: metadata.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+                            ?: metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+                            ?: metadata.getString(MediaMetadata.METADATA_KEY_AUTHOR)
+                            ?: metadata.getString(MediaMetadata.METADATA_KEY_WRITER)
+                            ?: ""
+                        ).trim()
+                var album = (
+                        metadata.getString(MediaMetadata.METADATA_KEY_ALBUM)
+                            ?: metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION)
+                            ?: ""
+                        ).trim()
+                if (album.isEmpty() && artist.contains(" - ")) {
+                    val parts = artist.split(" - ", limit = 2)
+                    artist = parts[0].trim()
+                    album = parts[1].trim()
+                } else if (album.isEmpty() && artist.contains(" • ")) {
+                    val parts = artist.split(" • ", limit = 2)
+                    artist = parts[0].trim()
+                    album = parts[1].trim()
+                }
+                if (artist.isEmpty() && title.isEmpty()) "" else "$artist|$album|$title"
+            } catch (_: Throwable) {
+                ""
+            }
+        }
+
+        private fun reloadCurrentTrackArtworkOnly() {
+            val targetKey = currentTrackKey.ifEmpty { resolveActiveTrackKeyFromControllers() }
+            val activeUrl = currentPlayingM3u8Url ?: pendingM3u8Url
+            val cachedVariants = if (targetKey.isNotEmpty()) m3u8Cache[targetKey] else null
+
+            clearPendingDeferredPlayback()
+            cancelDelayedVerifications()
+            exoPlayer?.stop()
+            exoPlayer?.clearMediaItems()
+            currentPlayingM3u8Url = null
+            hasVideoFrame = false
+            isUsingOnlineCover = false
+            isSearchInProgress = false
+            hasUpdatedCoverForCurrentTrack = false
+            lastAttemptedArtUriForTrack = ""
+            slowNetworkCircuitUntilMs = 0L
+
+            val isScreenInteractive = try {
+                powerManager?.isInteractive != false
+            } catch (_: Throwable) {
+                true
+            }
+
+            if (targetKey.isNotEmpty()) {
+                saveAndBroadcastDebugMetadata(status = "🔄 Reloading current track artwork...")
+                clearSingleTrackArtworkCache(targetKey, cachedVariants, activeUrl) {
+                    mainHandler.post {
+                        currentTrackKey = ""
+                        forceOnlineReloadWhileAppOpen = isScreenInteractive && !offlineOnlyMode
+                        checkCurrentMusic()
+                        forceOnlineReloadWhileAppOpen = false
+                    }
+                }
+            } else {
+                currentTrackKey = ""
+                forceOnlineReloadWhileAppOpen = isScreenInteractive && !offlineOnlyMode
+                checkCurrentMusic()
+                forceOnlineReloadWhileAppOpen = false
+            }
         }
 
         private fun clearPendingDeferredPlayback() {
@@ -1073,6 +1551,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                     exoPlayer?.play()
                 }
                 updateStaticZoomLoopState()
+                updateGyroRegistration()
                 drawFrame(updateTex = false, forceBlurPass = onHomeNow && homeUseAlbumBlur && !hasReadyHomeBlur())
                 return
             }
@@ -1096,9 +1575,11 @@ class BlurVideoWallpaperService : WallpaperService() {
                                 exoPlayer?.pause()
                             }
                             updateStaticZoomLoopState()
+                            updateGyroRegistration()
                         } else if (homeTransitionAlpha <= 0.001f) {
                             homeTransitionAlpha = 0f
                             updateStaticZoomLoopState()
+                            updateGyroRegistration()
                         }
                         drawFrame(updateTex = false)
                     }
@@ -1114,6 +1595,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                     exoPlayer?.play()
                 }
                 updateStaticZoomLoopState()
+                updateGyroRegistration()
             }
         }
 
@@ -1178,6 +1660,14 @@ class BlurVideoWallpaperService : WallpaperService() {
             userClockGradient = prefs.getBoolean("clock_top_gradient", false)
             userBottomGradient = prefs.getBoolean("bottom_footer_gradient", false)
             userTintedGradients = prefs.getBoolean("tinted_edge_gradients", false)
+            userFilmGrainEnabled = prefs.getBoolean(KEY_FILM_GRAIN_ENABLED, false)
+            userGyroParallaxEnabled = prefs.getBoolean(KEY_GYRO_PARALLAX_ENABLED, false)
+            userGyroParallaxIntensity = prefs.getInt(KEY_GYRO_PARALLAX_INTENSITY, 0).coerceIn(0, 2)
+            if (!userGyroParallaxEnabled) {
+                unregisterGyro()
+                stopParallaxLoop()
+                resetParallaxState()
+            }
 
             staticCoverZoomEnabled = prefs.getBoolean("static_cover_zoom_enabled", false)
             val zoomCycleSec = prefs.getInt("static_cover_zoom_cycle_sec", 12).coerceIn(6, 30)
@@ -1372,6 +1862,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                     addAction("com.lucasvinicius.musicwallpaper2.ACTION_DEFAULT_WALLPAPER_UPDATED")
                     addAction("com.lucasvinicius.musicwallpaper2.ACTION_SETTINGS_UPDATED")
                     addAction("com.lucasvinicius.musicwallpaper2.ACTION_CLEAR_CACHE")
+                    addAction(ACTION_RELOAD_CURRENT_TRACK)
                     addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
                     addAction(Intent.ACTION_USER_PRESENT)
                     addAction(Intent.ACTION_SCREEN_OFF)
@@ -1702,6 +2193,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                     val blockAnimated = shouldBlockAnimatedForNetwork()
                     val autoSlowOffline = isAutoSlowOfflineActive()
                     val isAutoMode = (searchMode == 1)
+                    val explicitForegroundReload = forceOnlineReloadWhileAppOpen
 
                     saveAndBroadcastDebugMetadata(
                         pkg = playingController.packageName,
@@ -1713,7 +2205,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                         parsedTitle = title,
                         status = when {
                             offlineOnlyMode -> "Offline Mode (Local Notification Cover)"
-                            !isEngineVisible -> "💤 Deferred (Screen Off - Zero Data)"
+                            !isEngineVisible && !explicitForegroundReload -> "💤 Deferred (Screen Off - Zero Data)"
                             autoSlowOffline -> "📶 Auto Mode (Offline/Cooldown -> Local Cover)"
                             blockAnimated -> "Wi-Fi Only Mode (Searching Static Cover)"
                             isAutoMode -> "⚡ Auto Mode (Local Cover -> Searching online...)"
@@ -1741,7 +2233,7 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                     // Economia de dados com a tela apagada: aplica capa local/cache imediatamente (0 KB)
                     // e adia vídeo/busca online até o usuário acender a tela
-                    if (!isEngineVisible) {
+                    if (!isEngineVisible && !explicitForegroundReload) {
                         exoPlayer?.pause()
 
                         val cachedOnlineBitmap = staticCoverCache[newKey]
@@ -1793,8 +2285,23 @@ class BlurVideoWallpaperService : WallpaperService() {
                                 cachedVariants.squareUrl.isNullOrEmpty()
                         val preferredCachedUrl = cachedVariants?.let { resolvePreferredM3u8Url(it) }
                         if (!preferredCachedUrl.isNullOrEmpty() && !needsMissingSquareLookup) {
+                            // No Modo Auto (offline-first), aplica imediatamente a capa local antes de tentar o vídeo
+                            // para evitar tela congelada na música anterior caso os dados móveis estejam bloqueados no sistema
+                            if (isAutoMode) {
+                                val cachedStatic = staticCoverCache[newKey]
+                                if (cachedStatic != null) {
+                                    hasUpdatedCoverForCurrentTrack = true
+                                    updateCoverColorsForPixelLockscreen(cachedStatic)
+                                    uploadStaticBitmapToOpenGL(cachedStatic, isDefaultFullWallpaper = false)
+                                } else if (isFreshNotificationBitmap && safeFallbackBitmap != null) {
+                                    hasUpdatedCoverForCurrentTrack = true
+                                    uploadStaticBitmapToOpenGL(safeFallbackBitmap, isDefaultFullWallpaper = false)
+                                } else if (isLocalArtUri(rawArtUri)) {
+                                    lastAttemptedArtUriForTrack = rawArtUri
+                                    loadArtUriFallbackAsync(newKey, rawArtUri, currentGen, allowNetwork = false)
+                                }
+                            }
                             isUsingOnlineCover = true
-                            hasUpdatedCoverForCurrentTrack = true
                             m3u8Timestamps[newKey] = System.currentTimeMillis()
                             val aspectLabel = if (preferredCachedUrl == cachedVariants.squareUrl) "1:1" else "3:4"
                             saveAndBroadcastDebugMetadata(status = "⚡ Animated $aspectLabel .m3u8 (Disk/RAM Cache)")
@@ -2020,6 +2527,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             currentPlayingM3u8Url = null
             displayMode = 0
             hasStaticTexture = false
+            updateGyroRegistration()
             drawInitialBackground()
         }
 
@@ -2056,6 +2564,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
 
                 updateStaticZoomLoopState(resetPhase = true)
+                updateGyroRegistration()
 
                 if (shouldFade && hasPrevFrameSnapshot) {
                     trackTransitionAlpha = 0f
@@ -2160,6 +2669,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                             hasUpdatedCoverForCurrentTrack = true
                             stopStaticZoomLoop()
                             currentStaticZoom = 1.0f
+                            updateGyroRegistration()
                             val triggerFade = isEngineVisible && pendingVideoCrossfade && hasPrevFrameSnapshot
                             pendingVideoCrossfade = false
                             if (triggerFade) {
@@ -2176,6 +2686,43 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                         override fun onPlayerError(error: PlaybackException) {
                             Log.e("BlurWallpaper", "Erro no ExoPlayer: ${error.message}", error)
+                            val failedTrackKey = currentTrackKey
+                            val failedGen = searchGeneration
+                            exoPlayer?.stop()
+                            exoPlayer?.clearMediaItems()
+                            currentPlayingM3u8Url = null
+                            hasVideoFrame = false
+                            pendingVideoCrossfade = false
+                            isUsingOnlineCover = false
+
+                            if (searchMode == 1) {
+                                tripSlowNetworkCircuit()
+                            }
+
+                            if (failedTrackKey.isNotEmpty()) {
+                                saveAndBroadcastDebugMetadata(
+                                    status = if (searchMode == 1) {
+                                        "📶 Auto Mode (Stream Blocked/Failed -> Local Cover)"
+                                    } else {
+                                        "⚠️ Stream Error -> Local Cover"
+                                    }
+                                )
+                                if (!hasUpdatedCoverForCurrentTrack || displayMode == 2) {
+                                    hasUpdatedCoverForCurrentTrack = false
+                                    stalePreviousTrackSignature = 0
+                                    val cachedStatic = staticCoverCache[failedTrackKey]
+                                    if (cachedStatic != null) {
+                                        hasUpdatedCoverForCurrentTrack = true
+                                        updateCoverColorsForPixelLockscreen(cachedStatic)
+                                        uploadStaticBitmapToOpenGL(cachedStatic, isDefaultFullWallpaper = false)
+                                    } else {
+                                        checkCurrentMusic()
+                                        if (!hasUpdatedCoverForCurrentTrack) {
+                                            loadDiskStaticWhileHidden(failedTrackKey, failedGen)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     })
                     setVideoSurface(decoderSurface)
@@ -2481,12 +3028,11 @@ class BlurVideoWallpaperService : WallpaperService() {
                                     parsedArtist = primaryArtist,
                                     parsedAlbum = album.ifEmpty { cleanAlbum },
                                     parsedTitle = title.ifEmpty { cleanTitle },
-                                    status = "💤 Animated $aspectLabel (Deferred - Screen Off)"
+                                    status = "✅ Animated $aspectLabel ($finalSourceLabel • Ready)"
                                 )
                                 return@post
                             }
                             isUsingOnlineCover = true
-                            hasUpdatedCoverForCurrentTrack = true
                             saveAndBroadcastDebugMetadata(
                                 parsedArtist = primaryArtist,
                                 parsedAlbum = album.ifEmpty { cleanAlbum },
@@ -2954,9 +3500,10 @@ class BlurVideoWallpaperService : WallpaperService() {
         }
 
         private fun downloadBitmapFromUrl(imageUrl: String): Bitmap? {
+            var imgConn: HttpURLConnection? = null
             return try {
                 val timeoutMs = getNetworkTimeoutMs(5500)
-                val imgConn = (URL(imageUrl).openConnection() as HttpURLConnection).apply {
+                imgConn = (URL(imageUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = timeoutMs
                     readTimeout = timeoutMs
                     setRequestProperty("User-Agent", "Mozilla/5.0")
@@ -2965,12 +3512,47 @@ class BlurVideoWallpaperService : WallpaperService() {
                 lastAnyHttpResponseRealtimeMs = SystemClock.elapsedRealtime()
                 if (code !in 200..299) return null
 
+                val expectedLength = imgConn.contentLengthLong
+                val maxAllowedBytes = 12 * 1024 * 1024
+                if (expectedLength > maxAllowedBytes) return null
+
+                val bytes = imgConn.inputStream.use { input ->
+                    val out = ByteArrayOutputStream(
+                        if (expectedLength in 1024L..maxAllowedBytes) expectedLength.toInt() else 65_536
+                    )
+                    val buffer = ByteArray(16_384)
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        total += read
+                        if (total > maxAllowedBytes) return null
+                        out.write(buffer, 0, read)
+                    }
+                    out.toByteArray()
+                }
+
+                // Descarta imagens truncadas por oscilação de rede antes de decodificar ou gravar em cache
+                if (expectedLength > 0L && bytes.size.toLong() < expectedLength) {
+                    Log.w("BlurWallpaper", "Download de capa incompleto (${bytes.size}/$expectedLength bytes), descartado.")
+                    return null
+                }
+                if (!isCompleteImageBytes(bytes)) {
+                    Log.w("BlurWallpaper", "Capa sem marcador final válido (EOF JPEG/PNG/WebP), descartada.")
+                    return null
+                }
+
                 val opts = BitmapFactory.Options().apply {
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                 }
-                BitmapFactory.decodeStream(imgConn.inputStream, null, opts)
+                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                if (bmp != null && bmp.width > 0 && bmp.height > 0) bmp else null
             } catch (_: Throwable) {
                 null
+            } finally {
+                try {
+                    imgConn?.disconnect()
+                } catch (_: Throwable) {}
             }
         }
 
@@ -3274,6 +3856,10 @@ class BlurVideoWallpaperService : WallpaperService() {
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uHomeAlpha"), effectiveHomeAlpha)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uHomeUseBlur"), if (canUseAlbumBlurOnHome) 1 else 0)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uTrackFadeAlpha"), fadeAlpha)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uFilmGrainEnabled"), if (userFilmGrainEnabled) 1 else 0)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uGyroParallax"), if (userGyroParallaxEnabled && isEngineVisible) 1 else 0)
+            GLES20.glUniform2f(GLES20.glGetUniformLocation(compositeProgram, "uParallaxOffset"), parallaxCurrentX, parallaxCurrentY)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uParallaxStrength"), getParallaxShaderStrength())
 
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
@@ -3328,6 +3914,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 if (updateTex) {
                     videoSurfaceTexture?.updateTexImage()
                     videoSurfaceTexture?.getTransformMatrix(stMatrix)
+                    lastVideoFrameDrawMs = SystemClock.elapsedRealtime()
                 }
             } catch (_: Throwable) {
                 return
@@ -3542,6 +4129,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             GLES20.glClearColor(0.05f, 0.05f, 0.08f, 1.0f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
+            stepParallaxForFrame()
             val effectiveFadeAlpha = if (hasPrevFrameSnapshot) trackTransitionAlpha else 1f
             renderCompositePass(
                 effectiveHomeAlpha = effectiveHomeAlpha,
@@ -3595,6 +4183,11 @@ class BlurVideoWallpaperService : WallpaperService() {
     }
 
     companion object {
+        const val ACTION_RELOAD_CURRENT_TRACK = "com.lucasvinicius.musicwallpaper2.ACTION_RELOAD_CURRENT_TRACK"
+        const val KEY_FILM_GRAIN_ENABLED = "film_grain_enabled"
+        const val KEY_GYRO_PARALLAX_ENABLED = "gyro_parallax_enabled"
+        const val KEY_GYRO_PARALLAX_INTENSITY = "gyro_parallax_intensity"
+
         private val videoCacheLock = Any()
 
         @Volatile
@@ -3728,8 +4321,17 @@ class BlurVideoWallpaperService : WallpaperService() {
             uniform float uHomeAlpha;
             uniform int uHomeUseBlur;
             uniform float uTrackFadeAlpha;
+            uniform int uFilmGrainEnabled;
+            uniform int uGyroParallax;
+            uniform vec2 uParallaxOffset;
+            uniform float uParallaxStrength;
 
             const bool STRETCH_1X1_VERTICALLY = false;
+
+            float interleavedGradientNoise(vec2 fragCoord) {
+                vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
+                return fract(magic.z * fract(dot(fragCoord, magic.xy)));
+            }
 
             float smootherCurve(float t) {
                 float c = clamp(t, 0.0, 1.0);
@@ -4036,6 +4638,9 @@ class BlurVideoWallpaperService : WallpaperService() {
                         float scaleY = mediaAspect / screenAspect;
                         homeBlurUv.y = (homeBlurUv.y - 0.5) * scaleY + 0.5;
                     }
+                    if (uGyroParallax == 1) {
+                        homeBlurUv += uParallaxOffset * vec2(0.036, 0.036) * uParallaxStrength;
+                    }
 
                     return sampleHomeDiffusion(homeBlurUv, screenY);
                 } else {
@@ -4046,11 +4651,17 @@ class BlurVideoWallpaperService : WallpaperService() {
             void main() {
                 float screenY = 1.0 - vTexCoord.y;
                 vec4 finalColor;
+                float ditherMask = 0.0;
+                float grainMask = 0.0;
 
                 if (uHomeAlpha >= 0.999) {
                     finalColor = computeHomeLayerColor(screenY);
+                    ditherMask = (uHomeUseBlur == 1) ? 1.0 : 0.0;
+                    grainMask = ditherMask;
                 } else {
                     vec4 lockColor;
+                    float lockDither = 0.0;
+                    float lockGrain = 0.0;
                     if (uMode == 0) {
                         lockColor = sampleSharpenedStatic(sStaticTexture, uVideoSize, screenY);
                     } else if (uResolution.x > uResolution.y) {
@@ -4059,7 +4670,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                         float targetBoxAspect = 1.0;
                         float coverWidthRatio = clamp(targetBoxAspect / max(screenAspect, 0.001), 0.1, 1.0);
 
-                        float leftOffset = (1.0 - coverWidthRatio) * uLandscapeHorizontal;
+                        float parallaxBoxX = (uGyroParallax == 1) ? (uParallaxOffset.x * 0.005 * uParallaxStrength) : 0.0;
+                        float leftOffset = clamp((1.0 - coverWidthRatio) * uLandscapeHorizontal + parallaxBoxX, 0.0, max(1.0 - coverWidthRatio, 0.0));
                         float rightLimit = leftOffset + coverWidthRatio;
 
                         float mainU = (vTexCoord.x - leftOffset) / max(coverWidthRatio, 0.001);
@@ -4081,6 +4693,11 @@ class BlurVideoWallpaperService : WallpaperService() {
                             sharpUv = (sharpUv - vec2(0.5)) / uStaticZoom + vec2(0.5);
                         }
                         vec2 mirrorUv = vec2(fitU, fitV);
+                        if (uGyroParallax == 1) {
+                            float sharpOverscan = 1.0 + 0.028 * uParallaxStrength;
+                            sharpUv = clamp((sharpUv - vec2(0.5)) / sharpOverscan + vec2(0.5) - uParallaxOffset * vec2(0.011, 0.011) * uParallaxStrength, vec2(0.0), vec2(1.0));
+                            mirrorUv += uParallaxOffset * vec2(0.036, 0.036) * uParallaxStrength;
+                        }
 
                         vec4 sharpColor = sampleSharpMedia(sharpUv);
                         vec4 softBlur = texture2D(sSoftBlurTexture, mirrorCoords(sharpUv));
@@ -4152,6 +4769,8 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                         float totalBlurFactor = clamp(max(leftBlurMask, rightBlurMask), 0.0, 1.0);
                         lockColor = blendCoverToBlur(sharpColor, softBlur, silkyBlur, totalBlurFactor);
+                        lockDither = 1.0;
+                        lockGrain = totalBlurFactor;
 
                         lockColor.rgb *= (1.0 - uCoverDim);
                         lockColor.rgb = applyEdgeGradients(lockColor.rgb, screenY);
@@ -4163,7 +4782,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                         baseHeightRatio = clamp(baseHeightRatio, minHeightRatio, 0.68);
 
                         float targetHeightRatio = mix(baseHeightRatio, 0.95, uCoverExpansion);
-                        float topOffset = mix(uTopOffset, 0.025, uCoverExpansion);
+                        float parallaxBoxY = (uGyroParallax == 1) ? (uParallaxOffset.y * 0.005 * uParallaxStrength) : 0.0;
+                        float topOffset = clamp(mix(uTopOffset, 0.025, uCoverExpansion) + parallaxBoxY, 0.0, max(1.0 - targetHeightRatio, 0.0));
 
                         float currentBoxAspect = uResolution.x / max(uResolution.y * targetHeightRatio, 1.0);
 
@@ -4189,6 +4809,11 @@ class BlurVideoWallpaperService : WallpaperService() {
                             sharpUv = (sharpUv - vec2(0.5)) / uStaticZoom + vec2(0.5);
                         }
                         vec2 mirrorUv = vec2(centeredX, mirrorV);
+                        if (uGyroParallax == 1) {
+                            float sharpOverscan = 1.0 + 0.028 * uParallaxStrength;
+                            sharpUv = clamp((sharpUv - vec2(0.5)) / sharpOverscan + vec2(0.5) - uParallaxOffset * vec2(0.011, 0.011) * uParallaxStrength, vec2(0.0), vec2(1.0));
+                            mirrorUv += uParallaxOffset * vec2(0.036, 0.036) * uParallaxStrength;
+                        }
 
                         vec4 sharpColor = sampleSharpMedia(sharpUv);
                         vec4 softBlur = texture2D(sSoftBlurTexture, mirrorCoords(sharpUv));
@@ -4262,6 +4887,8 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                         float totalBlurFactor = clamp(max(topBlurMask, bottomBlurMask), 0.0, 1.0);
                         lockColor = blendCoverToBlur(sharpColor, softBlur, silkyBlur, totalBlurFactor);
+                        lockDither = 1.0;
+                        lockGrain = totalBlurFactor;
 
                         lockColor.rgb *= (1.0 - uCoverDim);
                         lockColor.rgb = applyEdgeGradients(lockColor.rgb, screenY);
@@ -4269,10 +4896,24 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                     if (uHomeAlpha > 0.001) {
                         vec4 homeColor = computeHomeLayerColor(screenY);
+                        float homeMask = (uHomeUseBlur == 1) ? 1.0 : 0.0;
                         finalColor = mix(lockColor, homeColor, uHomeAlpha);
+                        ditherMask = mix(lockDither, homeMask, uHomeAlpha);
+                        grainMask = mix(lockGrain, homeMask, uHomeAlpha);
                     } else {
                         finalColor = lockColor;
+                        ditherMask = lockDither;
+                        grainMask = lockGrain;
                     }
+                }
+
+                if (ditherMask > 0.001) {
+                    float ign = interleavedGradientNoise(gl_FragCoord.xy) - 0.5;
+                    finalColor.rgb += vec3(ign * (1.25 / 255.0) * ditherMask);
+                    if (uFilmGrainEnabled == 1 && grainMask > 0.001) {
+                        finalColor.rgb += vec3(ign * 0.028 * grainMask);
+                    }
+                    finalColor.rgb = clamp(finalColor.rgb, 0.0, 1.0);
                 }
 
                 if (uTrackFadeAlpha < 0.999) {

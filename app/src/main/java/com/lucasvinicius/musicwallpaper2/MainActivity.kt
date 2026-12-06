@@ -18,6 +18,7 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -35,6 +36,8 @@ import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
+import android.hardware.Sensor
+import android.hardware.SensorManager
 import android.media.ExifInterface
 import android.media.MediaMetadata
 import android.media.session.MediaSessionManager
@@ -57,6 +60,7 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -127,6 +131,98 @@ class MainActivity : AppCompatActivity() {
         val dividerColor: Int
     )
 
+    private enum class VisualPreset(
+        val labelRes: Int,
+        val topOffset: Int,
+        val homeTopOffset: Int,
+        val blurStrength: Int,
+        val homeBlurStrength: Int,
+        val blurColorTint: Int,
+        val progressiveFarBlur: Boolean,
+        val forceSquareCover: Boolean,
+        val coverExpansion: Int,
+        val homeCoverExpansion: Int,
+        val coverDim: Int,
+        val clockGradient: Boolean,
+        val bottomGradient: Boolean,
+        val tintedGradients: Boolean,
+        val filmGrain: Boolean,
+        val gyroParallax: Boolean
+    ) {
+        DEFAULT(
+            labelRes = R.string.preset_default,
+            topOffset = 20,
+            homeTopOffset = 20,
+            blurStrength = 100,
+            homeBlurStrength = 100,
+            blurColorTint = 0,
+            progressiveFarBlur = false,
+            forceSquareCover = false,
+            coverExpansion = 0,
+            homeCoverExpansion = 0,
+            coverDim = 0,
+            clockGradient = false,
+            bottomGradient = false,
+            tintedGradients = false,
+            filmGrain = false,
+            gyroParallax = false
+        ),
+        APPLE_MATTE(
+            labelRes = R.string.preset_apple_matte,
+            topOffset = 20,
+            homeTopOffset = 20,
+            blurStrength = 100,
+            homeBlurStrength = 100,
+            blurColorTint = 75,
+            progressiveFarBlur = true,
+            forceSquareCover = false,
+            coverExpansion = 0,
+            homeCoverExpansion = 0,
+            coverDim = 0,
+            clockGradient = true,
+            bottomGradient = true,
+            tintedGradients = true,
+            filmGrain = true,
+            gyroParallax = false
+        ),
+        IMMERSIVE(
+            labelRes = R.string.preset_immersive,
+            topOffset = 20,
+            homeTopOffset = 20,
+            blurStrength = 100,
+            homeBlurStrength = 100,
+            blurColorTint = 35,
+            progressiveFarBlur = true,
+            forceSquareCover = false,
+            coverExpansion = 100,
+            homeCoverExpansion = 100,
+            coverDim = 0,
+            clockGradient = true,
+            bottomGradient = false,
+            tintedGradients = false,
+            filmGrain = false,
+            gyroParallax = true
+        ),
+        DARK_MINIMAL(
+            labelRes = R.string.preset_dark_minimal,
+            topOffset = 22,
+            homeTopOffset = 22,
+            blurStrength = 85,
+            homeBlurStrength = 90,
+            blurColorTint = 25,
+            progressiveFarBlur = false,
+            forceSquareCover = false,
+            coverExpansion = 0,
+            homeCoverExpansion = 0,
+            coverDim = 22,
+            clockGradient = true,
+            bottomGradient = true,
+            tintedGradients = false,
+            filmGrain = true,
+            gyroParallax = false
+        )
+    }
+
     private data class SwitchRow(
         val container: LinearLayout,
         val switchView: M3SwitchView
@@ -167,6 +263,7 @@ class MainActivity : AppCompatActivity() {
 
     private var pauseDelayContainer: LinearLayout? = null
     private var staticZoomSpeedContainer: LinearLayout? = null
+    private var gyroParallaxIntensityContainer: LinearLayout? = null
     private var homePosSliderContainer: LinearLayout? = null
     private var homeBlurSliderContainer: LinearLayout? = null
     private var homeExpandSliderContainer: LinearLayout? = null
@@ -444,6 +541,9 @@ class MainActivity : AppCompatActivity() {
         insetsController.isAppearanceLightStatusBars = !isDark
         insetsController.isAppearanceLightNavigationBars = !isDark
 
+        val sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val hasGyroscope = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null
+
         var currentOffsetPercent = prefs.getInt("top_offset_percent", 20).coerceIn(0, 60)
         var currentHomeOffsetPercent = if (prefs.contains("home_top_offset_percent")) {
             prefs.getInt("home_top_offset_percent", currentOffsetPercent).coerceIn(0, 60)
@@ -470,6 +570,13 @@ class MainActivity : AppCompatActivity() {
         var currentClockGradient = prefs.getBoolean("clock_top_gradient", false)
         var currentBottomGradient = prefs.getBoolean("bottom_footer_gradient", false)
         var currentTintedGradients = prefs.getBoolean("tinted_edge_gradients", false)
+        var currentFilmGrainEnabled = prefs.getBoolean(BlurVideoWallpaperService.KEY_FILM_GRAIN_ENABLED, false)
+        var currentGyroParallaxEnabled = hasGyroscope &&
+                prefs.getBoolean(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_ENABLED, false)
+        var currentGyroParallaxIntensity = prefs.getInt(
+            BlurVideoWallpaperService.KEY_GYRO_PARALLAX_INTENSITY,
+            0
+        ).coerceIn(0, 2)
         val savedStaticZoomEnabled = prefs.getBoolean("static_cover_zoom_enabled", false)
         var currentStaticZoomCycleSec = prefs.getInt("static_cover_zoom_cycle_sec", 12).let {
             if (it in listOf(8, 12, 18)) it else 12
@@ -505,6 +612,36 @@ class MainActivity : AppCompatActivity() {
 
         var previewPillLockTv: TextView? = null
         var previewPillHomeTv: TextView? = null
+        val presetButtons = mutableListOf<Pair<VisualPreset, TextView>>()
+
+        fun updatePresetButtonsHighlight() {
+            for ((preset, tv) in presetButtons) {
+                val expectedGyro = preset.gyroParallax && hasGyroscope
+                val isMatch = currentOffsetPercent == preset.topOffset &&
+                        currentHomeOffsetPercent == preset.homeTopOffset &&
+                        currentBlurPercent == preset.blurStrength &&
+                        currentHomeBlurPercent == preset.homeBlurStrength &&
+                        currentBlurColorTintPercent == preset.blurColorTint &&
+                        currentProgressiveFarBlur == preset.progressiveFarBlur &&
+                        currentForceSquareCover == preset.forceSquareCover &&
+                        currentExpansionPercent == preset.coverExpansion &&
+                        currentHomeExpansionPercent == preset.homeCoverExpansion &&
+                        currentDimPercent == preset.coverDim &&
+                        currentClockGradient == preset.clockGradient &&
+                        currentBottomGradient == preset.bottomGradient &&
+                        currentTintedGradients == preset.tintedGradients &&
+                        currentFilmGrainEnabled == preset.filmGrain &&
+                        currentGyroParallaxEnabled == expectedGyro
+
+                tv.setTextColor(if (isMatch) palette.accentOnPrimary else palette.bodyText)
+                tv.typeface = if (isMatch) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.DEFAULT
+                tv.background = GradientDrawable().apply {
+                    setColor(if (isMatch) palette.accent else palette.pillUnselectedBg)
+                    cornerRadius = dp(99).toFloat()
+                    if (!isMatch) setStroke(dp(1), palette.pillUnselectedStroke)
+                }
+            }
+        }
 
         fun updatePreviewModePills() {
             val lockSelected = !isPreviewHomeMode
@@ -542,6 +679,7 @@ class MainActivity : AppCompatActivity() {
                 clockGradient = currentClockGradient,
                 bottomGradient = currentBottomGradient,
                 tintedGradients = currentTintedGradients,
+                filmGrainEnabled = currentFilmGrainEnabled,
                 isHomeMode = isPreviewHomeMode,
                 homeUseAlbumBlur = currentHomeUseAlbumBlur,
                 homeBlurBrightnessPercent = currentHomeBlurBrightness,
@@ -888,8 +1026,25 @@ class MainActivity : AppCompatActivity() {
         fixedTopContainer.addView(tabsRow)
 
         // =========================================================================
-        // ABA 1: APARÊNCIA (SLIDERS INDEPENDENTES + SOMBRAS + COR DA CAPA NO BLUR + DIFUSÃO/ZOOM + MODO 1:1 + EXPANSÃO + RESET)
+        // ABA 1: APARÊNCIA (PRESETS + SLIDERS + SOMBRAS + COR NO BLUR + TEXTURA/PARALAXE + DIFUSÃO/ZOOM + MODO 1:1 + EXPANSÃO + RESET)
         // =========================================================================
+        val presetsCard = createCardLayout().apply {
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        presetsCard.addView(createSectionLabel(getString(R.string.section_presets_title)))
+
+        val presetsScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            setPadding(0, dp(2), 0, dp(2))
+        }
+        val presetsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        presetsScroll.addView(presetsRow)
+        presetsCard.addView(presetsScroll)
+
         val lockOffsetCard = createSliderCard(
             title = getString(R.string.slider_lock_offset_title),
             subtitle = getString(R.string.slider_lock_offset_sub),
@@ -907,6 +1062,7 @@ class MainActivity : AppCompatActivity() {
             if (fromUser) {
                 prefs.edit().putInt("top_offset_percent", value).apply()
                 notifySettingsChanged()
+                updatePresetButtonsHighlight()
             }
             refreshLivePreview()
         }
@@ -928,6 +1084,7 @@ class MainActivity : AppCompatActivity() {
             if (fromUser) {
                 prefs.edit().putInt("home_top_offset_percent", value).apply()
                 notifySettingsChanged()
+                updatePresetButtonsHighlight()
             }
             refreshLivePreview()
         }
@@ -957,6 +1114,7 @@ class MainActivity : AppCompatActivity() {
             if (fromUser) {
                 prefs.edit().putInt("blur_strength_percent", value).apply()
                 notifySettingsChanged()
+                updatePresetButtonsHighlight()
             }
         }
 
@@ -978,6 +1136,7 @@ class MainActivity : AppCompatActivity() {
             if (fromUser) {
                 prefs.edit().putInt("home_blur_strength_percent", value).apply()
                 notifySettingsChanged()
+                updatePresetButtonsHighlight()
             }
         }
 
@@ -1000,6 +1159,7 @@ class MainActivity : AppCompatActivity() {
             if (fromUser) {
                 prefs.edit().putInt("blur_color_tint_percent", value).apply()
                 notifySettingsChanged()
+                updatePresetButtonsHighlight()
             }
         }
 
@@ -1017,6 +1177,7 @@ class MainActivity : AppCompatActivity() {
             refreshLivePreview()
             prefs.edit().putBoolean("clock_top_gradient", newState).apply()
             notifySettingsChanged()
+            updatePresetButtonsHighlight()
         }
 
         val bottomGradientRow = createSwitchRow(
@@ -1029,6 +1190,7 @@ class MainActivity : AppCompatActivity() {
             refreshLivePreview()
             prefs.edit().putBoolean("bottom_footer_gradient", newState).apply()
             notifySettingsChanged()
+            updatePresetButtonsHighlight()
         }
 
         val tintedGradientsRow = createSwitchRow(
@@ -1040,6 +1202,7 @@ class MainActivity : AppCompatActivity() {
             refreshLivePreview()
             prefs.edit().putBoolean("tinted_edge_gradients", newState).apply()
             notifySettingsChanged()
+            updatePresetButtonsHighlight()
         }
 
         tintedGradientsContainer = LinearLayout(this).apply {
@@ -1054,6 +1217,123 @@ class MainActivity : AppCompatActivity() {
         shadowsCard.addView(bottomGradientRow.container)
         shadowsCard.addView(tintedGradientsContainer)
 
+        // Card: Textura & Profundidade (v3.2: Film Grain + Paralaxe por Giroscópio)
+        val textureMotionCard = createCardLayout()
+        textureMotionCard.addView(createSectionLabel(getString(R.string.section_texture_motion_title)))
+
+        val filmGrainRow = createSwitchRow(
+            title = getString(R.string.chk_film_grain_title),
+            desc = getString(R.string.chk_film_grain_desc),
+            initialChecked = currentFilmGrainEnabled
+        ) { newState ->
+            currentFilmGrainEnabled = newState
+            refreshLivePreview()
+            prefs.edit().putBoolean(BlurVideoWallpaperService.KEY_FILM_GRAIN_ENABLED, newState).apply()
+            notifySettingsChanged()
+            updatePresetButtonsHighlight()
+        }
+
+        gyroParallaxIntensityContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = GradientDrawable().apply {
+                setColor(palette.subCardBg)
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), palette.subCardStroke)
+            }
+            visibility = if (currentGyroParallaxEnabled && hasGyroscope) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+        }
+
+        val gyroParallaxIntensityTitleTv = TextView(this).apply {
+            text = getString(R.string.gyro_parallax_intensity_title)
+            setTextColor(palette.accent)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(0, 0, 0, dp(8))
+        }
+
+        val gyroParallaxIntensityRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val gyroIntensityOptions = listOf(
+            Pair(0, getString(R.string.gyro_parallax_intensity_subtle)),
+            Pair(1, getString(R.string.gyro_parallax_intensity_medium)),
+            Pair(2, getString(R.string.gyro_parallax_intensity_strong))
+        )
+        val gyroIntensityButtons = mutableListOf<Pair<Int, TextView>>()
+
+        fun styleGyroParallaxIntensityButtons(selectedLevel: Int) {
+            for ((level, tv) in gyroIntensityButtons) {
+                val isSelected = (level == selectedLevel)
+                tv.setTextColor(if (isSelected) palette.accentOnPrimary else palette.bodyText)
+                tv.typeface = if (isSelected) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.DEFAULT
+                tv.background = GradientDrawable().apply {
+                    setColor(if (isSelected) palette.accent else palette.pillUnselectedBg)
+                    cornerRadius = dp(99).toFloat()
+                    if (!isSelected) setStroke(dp(1), palette.pillUnselectedStroke)
+                }
+            }
+        }
+
+        gyroIntensityOptions.forEachIndexed { idx, (level, label) ->
+            val pill = TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(dp(6), dp(8), dp(6), dp(8))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < gyroIntensityOptions.lastIndex) marginEnd = dp(6)
+                }
+                setOnClickListener {
+                    currentGyroParallaxIntensity = level
+                    prefs.edit().putInt(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_INTENSITY, level).apply()
+                    styleGyroParallaxIntensityButtons(level)
+                    notifySettingsChanged()
+                }
+            }
+            gyroIntensityButtons.add(Pair(level, pill))
+            gyroParallaxIntensityRow.addView(pill)
+        }
+        styleGyroParallaxIntensityButtons(currentGyroParallaxIntensity)
+
+        gyroParallaxIntensityContainer?.addView(gyroParallaxIntensityTitleTv)
+        gyroParallaxIntensityContainer?.addView(gyroParallaxIntensityRow)
+
+        val gyroParallaxRow = createSwitchRow(
+            title = getString(R.string.chk_gyro_parallax_title),
+            desc = if (hasGyroscope) {
+                getString(R.string.chk_gyro_parallax_desc)
+            } else {
+                getString(R.string.chk_gyro_parallax_unavailable)
+            },
+            initialChecked = currentGyroParallaxEnabled
+        ) { newState ->
+            if (!hasGyroscope) return@createSwitchRow
+            currentGyroParallaxEnabled = newState
+            gyroParallaxIntensityContainer?.visibility = if (newState) View.VISIBLE else View.GONE
+            prefs.edit().putBoolean(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_ENABLED, newState).apply()
+            notifySettingsChanged()
+            updatePresetButtonsHighlight()
+        }
+        if (!hasGyroscope) {
+            gyroParallaxRow.container.isEnabled = false
+            gyroParallaxRow.container.isClickable = false
+            gyroParallaxRow.container.alpha = 0.55f
+        }
+
+        textureMotionCard.addView(filmGrainRow.container)
+        textureMotionCard.addView(createThinDivider())
+        textureMotionCard.addView(gyroParallaxRow.container)
+        textureMotionCard.addView(gyroParallaxIntensityContainer)
+
         // Card: Difusão & Animação
         val diffusionAnimCard = createCardLayout()
         diffusionAnimCard.addView(createSectionLabel(getString(R.string.section_diffusion_anim_title)))
@@ -1067,6 +1347,7 @@ class MainActivity : AppCompatActivity() {
             refreshLivePreview()
             prefs.edit().putBoolean("progressive_far_blur_enabled", newState).apply()
             notifySettingsChanged()
+            updatePresetButtonsHighlight()
         }
 
         staticZoomSpeedContainer = LinearLayout(this).apply {
@@ -1221,6 +1502,7 @@ class MainActivity : AppCompatActivity() {
             refreshLivePreview()
             prefs.edit().putBoolean("force_square_cover", newState).apply()
             notifySettingsChanged()
+            updatePresetButtonsHighlight()
         }
         forceSquareCard.addView(forceSquareRow.container)
 
@@ -1242,6 +1524,7 @@ class MainActivity : AppCompatActivity() {
             if (fromUser) {
                 prefs.edit().putInt("cover_expansion_percent", value).apply()
                 notifySettingsChanged()
+                updatePresetButtonsHighlight()
             }
         }
 
@@ -1263,6 +1546,7 @@ class MainActivity : AppCompatActivity() {
             if (fromUser) {
                 prefs.edit().putInt("home_cover_expansion_percent", value).apply()
                 notifySettingsChanged()
+                updatePresetButtonsHighlight()
             }
         }
 
@@ -1285,6 +1569,7 @@ class MainActivity : AppCompatActivity() {
             if (fromUser) {
                 prefs.edit().putInt("cover_dim_percent", value).apply()
                 notifySettingsChanged()
+                updatePresetButtonsHighlight()
             }
         }
 
@@ -1301,6 +1586,99 @@ class MainActivity : AppCompatActivity() {
                 notifySettingsChanged()
             }
         }
+
+        fun applyVisualPreset(preset: VisualPreset) {
+            val resolvedGyro = preset.gyroParallax && hasGyroscope
+            currentOffsetPercent = preset.topOffset
+            currentHomeOffsetPercent = preset.homeTopOffset
+            currentBlurPercent = preset.blurStrength
+            currentHomeBlurPercent = preset.homeBlurStrength
+            currentBlurColorTintPercent = preset.blurColorTint
+            currentProgressiveFarBlur = preset.progressiveFarBlur
+            currentForceSquareCover = preset.forceSquareCover
+            currentExpansionPercent = preset.coverExpansion
+            currentHomeExpansionPercent = preset.homeCoverExpansion
+            currentDimPercent = preset.coverDim
+            currentClockGradient = preset.clockGradient
+            currentBottomGradient = preset.bottomGradient
+            currentTintedGradients = preset.tintedGradients
+            currentFilmGrainEnabled = preset.filmGrain
+            currentGyroParallaxEnabled = resolvedGyro
+
+            lockOffsetCard.seekBar.progress = preset.topOffset
+            lockOffsetCard.valueTv.text = "${preset.topOffset}%"
+            homeOffsetCard.seekBar.progress = preset.homeTopOffset
+            homeOffsetCard.valueTv.text = "${preset.homeTopOffset}%"
+            blurStrengthCard.seekBar.progress = preset.blurStrength - 20
+            blurStrengthCard.valueTv.text = "${preset.blurStrength}%"
+            homeBlurStrengthCard.seekBar.progress = preset.homeBlurStrength - 20
+            homeBlurStrengthCard.valueTv.text = "${preset.homeBlurStrength}%"
+            blurColorTintCard.seekBar.progress = preset.blurColorTint
+            blurColorTintCard.valueTv.text = "${preset.blurColorTint}%"
+            expandCard.seekBar.progress = preset.coverExpansion
+            expandCard.valueTv.text = "${preset.coverExpansion}%"
+            homeExpandCard.seekBar.progress = preset.homeCoverExpansion
+            homeExpandCard.valueTv.text = "${preset.homeCoverExpansion}%"
+            dimCard.seekBar.progress = preset.coverDim
+            dimCard.valueTv.text = "${preset.coverDim}%"
+
+            progressiveBlurRow.switchView.setChecked(preset.progressiveFarBlur, animate = true)
+            forceSquareRow.switchView.setChecked(preset.forceSquareCover, animate = true)
+            clockGradientRow.switchView.setChecked(preset.clockGradient, animate = true)
+            bottomGradientRow.switchView.setChecked(preset.bottomGradient, animate = true)
+            tintedGradientsRow.switchView.setChecked(preset.tintedGradients, animate = true)
+            filmGrainRow.switchView.setChecked(preset.filmGrain, animate = true)
+            gyroParallaxRow.switchView.setChecked(resolvedGyro, animate = true)
+            gyroParallaxIntensityContainer?.visibility = if (resolvedGyro) View.VISIBLE else View.GONE
+
+            updateTintedGradientsVisibility()
+            updatePresetButtonsHighlight()
+            refreshLivePreview()
+
+            prefs.edit()
+                .putInt("top_offset_percent", preset.topOffset)
+                .putInt("home_top_offset_percent", preset.homeTopOffset)
+                .putInt("blur_strength_percent", preset.blurStrength)
+                .putInt("home_blur_strength_percent", preset.homeBlurStrength)
+                .putInt("blur_color_tint_percent", preset.blurColorTint)
+                .putBoolean("progressive_far_blur_enabled", preset.progressiveFarBlur)
+                .putBoolean("force_square_cover", preset.forceSquareCover)
+                .putInt("cover_expansion_percent", preset.coverExpansion)
+                .putInt("home_cover_expansion_percent", preset.homeCoverExpansion)
+                .putInt("cover_dim_percent", preset.coverDim)
+                .putBoolean("clock_top_gradient", preset.clockGradient)
+                .putBoolean("bottom_footer_gradient", preset.bottomGradient)
+                .putBoolean("tinted_edge_gradients", preset.tintedGradients)
+                .putBoolean(BlurVideoWallpaperService.KEY_FILM_GRAIN_ENABLED, preset.filmGrain)
+                .putBoolean(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_ENABLED, resolvedGyro)
+                .apply()
+            notifySettingsChanged()
+
+            Toast.makeText(
+                this,
+                getString(R.string.preset_applied_toast, getString(preset.labelRes)),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        VisualPreset.values().forEachIndexed { idx, preset ->
+            val pill = TextView(this).apply {
+                text = getString(preset.labelRes)
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (idx < VisualPreset.values().lastIndex) marginEnd = dp(8)
+                }
+                setOnClickListener { applyVisualPreset(preset) }
+            }
+            presetButtons.add(Pair(preset, pill))
+            presetsRow.addView(pill)
+        }
+        updatePresetButtonsHighlight()
 
         // Referência ao slider de brilho da difusão (criado na Aba 2, resetado aqui)
         var homeBlurBrightnessSliderRef: SliderCard? = null
@@ -1321,6 +1699,9 @@ class MainActivity : AppCompatActivity() {
                 currentClockGradient = false
                 currentBottomGradient = false
                 currentTintedGradients = false
+                currentFilmGrainEnabled = false
+                currentGyroParallaxEnabled = false
+                currentGyroParallaxIntensity = 0
                 currentHomeBlurBrightness = 82
                 currentStaticZoomCycleSec = 12
                 currentStaticZoomIntensityPercent = 6
@@ -1351,12 +1732,17 @@ class MainActivity : AppCompatActivity() {
                 clockGradientRow.switchView.setChecked(false, animate = true)
                 bottomGradientRow.switchView.setChecked(false, animate = true)
                 tintedGradientsRow.switchView.setChecked(false, animate = true)
+                filmGrainRow.switchView.setChecked(false, animate = true)
+                gyroParallaxRow.switchView.setChecked(false, animate = true)
                 staticZoomRow.switchView.setChecked(false, animate = true)
 
                 updateTintedGradientsVisibility()
+                gyroParallaxIntensityContainer?.visibility = View.GONE
+                styleGyroParallaxIntensityButtons(0)
                 staticZoomSpeedContainer?.visibility = View.GONE
                 styleZoomSpeedButtons(12)
                 styleZoomIntensityButtons(6)
+                updatePresetButtonsHighlight()
                 refreshLivePreview()
 
                 prefs.edit()
@@ -1375,6 +1761,9 @@ class MainActivity : AppCompatActivity() {
                     .putBoolean("clock_top_gradient", false)
                     .putBoolean("bottom_footer_gradient", false)
                     .putBoolean("tinted_edge_gradients", false)
+                    .putBoolean(BlurVideoWallpaperService.KEY_FILM_GRAIN_ENABLED, false)
+                    .putBoolean(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_ENABLED, false)
+                    .putInt(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_INTENSITY, 0)
                     .putBoolean("static_cover_zoom_enabled", false)
                     .putInt("static_cover_zoom_cycle_sec", 12)
                     .putInt("static_cover_zoom_intensity_percent", 6)
@@ -1383,6 +1772,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        tabAppearanceContainer.addView(presetsCard)
+        tabAppearanceContainer.addView(createSpacer(10))
         tabAppearanceContainer.addView(lockOffsetCard.container)
         tabAppearanceContainer.addView(createSpacer(10))
         tabAppearanceContainer.addView(homePosSliderContainer)
@@ -1392,6 +1783,8 @@ class MainActivity : AppCompatActivity() {
         tabAppearanceContainer.addView(shadowsCard)
         tabAppearanceContainer.addView(createSpacer(10))
         tabAppearanceContainer.addView(blurColorTintCard.container)
+        tabAppearanceContainer.addView(createSpacer(10))
+        tabAppearanceContainer.addView(textureMotionCard)
         tabAppearanceContainer.addView(createSpacer(10))
         tabAppearanceContainer.addView(diffusionAnimCard)
         tabAppearanceContainer.addView(createSpacer(10))
@@ -2052,8 +2445,28 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val btnReloadCurrentTrack = createSecondaryButton(getString(R.string.btn_reload_current_track)).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+            }
+            setOnClickListener {
+                sendBroadcast(Intent(BlurVideoWallpaperService.ACTION_RELOAD_CURRENT_TRACK).apply {
+                    setPackage(packageName)
+                })
+                Toast.makeText(
+                    this@MainActivity,
+                    getString(R.string.toast_reload_current_track_started),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+
         diagContentContainer.addView(diagHintTv)
         diagContentContainer.addView(diagBodyTv)
+        diagContentContainer.addView(btnReloadCurrentTrack)
 
         diagHeaderTv.setOnClickListener {
             isDiagExpanded = !isDiagExpanded
@@ -2710,6 +3123,7 @@ class MainActivity : AppCompatActivity() {
         private var clockGradientEnabled = false
         private var bottomGradientEnabled = false
         private var tintedGradientsEnabled = false
+        private var filmGrainEnabled = false
         private var isHomePreview = false
         private var homeUseAlbumBlur = false
         private var homeBlurBrightnessFrac = 0.82f
@@ -2761,6 +3175,20 @@ class MainActivity : AppCompatActivity() {
             style = Paint.Style.STROKE
             color = Color.parseColor("#40FFFFFF")
         }
+        private val grainPaint: Paint by lazy {
+            val size = 64
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val rng = java.util.Random(42L)
+            val pixels = IntArray(size * size)
+            for (i in pixels.indices) {
+                val v = rng.nextInt(256)
+                pixels[i] = Color.argb(15, v, v, v)
+            }
+            bmp.setPixels(pixels, 0, size, 0, 0, size, size)
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+            }
+        }
 
         fun setArtwork(
             sharp: Bitmap?,
@@ -2803,6 +3231,7 @@ class MainActivity : AppCompatActivity() {
             clockGradient: Boolean,
             bottomGradient: Boolean,
             tintedGradients: Boolean,
+            filmGrainEnabled: Boolean,
             isHomeMode: Boolean,
             homeUseAlbumBlur: Boolean,
             homeBlurBrightnessPercent: Int,
@@ -2821,6 +3250,7 @@ class MainActivity : AppCompatActivity() {
             clockGradientEnabled = clockGradient
             bottomGradientEnabled = bottomGradient
             tintedGradientsEnabled = tintedGradients
+            this.filmGrainEnabled = filmGrainEnabled
             isHomePreview = isHomeMode
             this.homeUseAlbumBlur = homeUseAlbumBlur
             homeBlurBrightnessFrac = homeBlurBrightnessPercent.coerceIn(40, 100) / 100f
@@ -3093,6 +3523,9 @@ class MainActivity : AppCompatActivity() {
                     fillPaint.color = Color.argb(darkOverlay, 0, 0, 0)
                     canvas.drawRect(rect, fillPaint)
                 }
+                if (filmGrainEnabled) {
+                    canvas.drawRect(rect, grainPaint)
+                }
                 drawSimulatedHomeIcons(canvas, rect, density)
                 drawPhoneChrome(canvas, rect, density, showClock = false)
                 return
@@ -3194,6 +3627,10 @@ class MainActivity : AppCompatActivity() {
                 drawBlurColorTintOverlay(canvas, RectF(px, py, px + pw, splitY), activeTopMatteTint)
                 drawBlurColorTintOverlay(canvas, RectF(px, splitY, px + pw, py + ph), activeBotMatteTint)
 
+                if (filmGrainEnabled) {
+                    canvas.drawRect(rect, grainPaint)
+                }
+
                 dstRect.set(px, coverTop, px + pw, coverBottom)
                 val layerId = canvas.saveLayer(dstRect, null)
                 bitmapPaint.alpha = 255
@@ -3254,6 +3691,10 @@ class MainActivity : AppCompatActivity() {
                 )
                 canvas.drawRect(rect, fillPaint)
                 fillPaint.shader = null
+
+                if (filmGrainEnabled) {
+                    canvas.drawRect(rect, grainPaint)
+                }
 
                 canvas.save()
                 canvas.clipRect(px, coverTop, px + pw, coverBottom)
@@ -3661,7 +4102,7 @@ class MainActivity : AppCompatActivity() {
 
                 val root = JSONObject().apply {
                     put("app", "MusicWallpaper")
-                    put("schema_version", 8)
+                    put("schema_version", 10)
                     put("app_theme_mode", prefs.getInt("app_theme_mode", 0))
                     put("top_offset_percent", savedTopOffset)
                     put("home_top_offset_percent", savedHomeTopOffset)
@@ -3677,6 +4118,9 @@ class MainActivity : AppCompatActivity() {
                     put("clock_top_gradient", prefs.getBoolean("clock_top_gradient", false))
                     put("bottom_footer_gradient", prefs.getBoolean("bottom_footer_gradient", false))
                     put("tinted_edge_gradients", prefs.getBoolean("tinted_edge_gradients", false))
+                    put(BlurVideoWallpaperService.KEY_FILM_GRAIN_ENABLED, prefs.getBoolean(BlurVideoWallpaperService.KEY_FILM_GRAIN_ENABLED, false))
+                    put(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_ENABLED, prefs.getBoolean(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_ENABLED, false))
+                    put(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_INTENSITY, prefs.getInt(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_INTENSITY, 0).coerceIn(0, 2))
                     put("static_cover_zoom_enabled", prefs.getBoolean("static_cover_zoom_enabled", false))
                     put("static_cover_zoom_cycle_sec", prefs.getInt("static_cover_zoom_cycle_sec", 12))
                     put("static_cover_zoom_intensity_percent", prefs.getInt("static_cover_zoom_intensity_percent", 6))
@@ -3776,6 +4220,24 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (json.has("tinted_edge_gradients")) {
                     editor.putBoolean("tinted_edge_gradients", json.optBoolean("tinted_edge_gradients", false))
+                }
+                if (json.has(BlurVideoWallpaperService.KEY_FILM_GRAIN_ENABLED)) {
+                    editor.putBoolean(
+                        BlurVideoWallpaperService.KEY_FILM_GRAIN_ENABLED,
+                        json.optBoolean(BlurVideoWallpaperService.KEY_FILM_GRAIN_ENABLED, false)
+                    )
+                }
+                if (json.has(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_ENABLED)) {
+                    editor.putBoolean(
+                        BlurVideoWallpaperService.KEY_GYRO_PARALLAX_ENABLED,
+                        json.optBoolean(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_ENABLED, false)
+                    )
+                }
+                if (json.has(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_INTENSITY)) {
+                    editor.putInt(
+                        BlurVideoWallpaperService.KEY_GYRO_PARALLAX_INTENSITY,
+                        json.optInt(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_INTENSITY, 0).coerceIn(0, 2)
+                    )
                 }
                 if (json.has("static_cover_zoom_enabled")) {
                     editor.putBoolean("static_cover_zoom_enabled", json.optBoolean("static_cover_zoom_enabled", false))
