@@ -1,6 +1,6 @@
 # 🎵 MusicWallpaper
 
-<img width="1536" height="1608" alt="Gemini_Generated_Image_gd970mgd970mgd97" src="https://github.com/user-attachments/assets/1dfaa0a7-2d80-4227-92f5-fdca69b0e3e4" />
+<img width="2752" height="1536" alt="cover3" src="https://github.com/user-attachments/assets/adfe2741-d6d6-411d-851a-a644a50ccb2c" />
 
 
 <p align="center">
