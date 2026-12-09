@@ -13,6 +13,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -56,6 +57,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
@@ -63,6 +65,7 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -100,6 +103,13 @@ class BlurVideoWallpaperService : WallpaperService() {
     ) {
         fun isValid(): Boolean = !tallUrl.isNullOrEmpty() || !squareUrl.isNullOrEmpty()
     }
+
+    private data class CachedLocalVideo(
+        val file: File,
+        val path: String,
+        val modifiedMs: Long,
+        val signature: String
+    )
 
     private val m3u8Cache = ConcurrentHashMap<String, M3u8Variants>()
     private val m3u8Timestamps = ConcurrentHashMap<String, Long>()
@@ -717,7 +727,21 @@ class BlurVideoWallpaperService : WallpaperService() {
         // 0 = Foto padrão da galeria (PNG 100% Lossless com Nitidez Nativa na GPU)
         // 1 = Capa estática da música (proporcional) com Blur espelhado
         // 2 = Capa animada .m3u8 (proporcional) com Blur espelhado
+        // 3 = Vídeo de espera local (center-crop em tempo real na GPU, sem blur e sem cache de rede)
         private var displayMode = 0
+        private var activeVideoRole = VIDEO_ROLE_NONE
+        private var awaitingFirstVideoFrame = false
+        private var hasHomeVideoFrame = false
+        private var pendingStandbyVideo = false
+        private var currentLocalVideoPath: String = ""
+        private var currentLocalVideoModifiedMs = 0L
+        private var failedLocalVideoSignature: String = ""
+        private var isSyncingLockAndHomeState = false
+        // Cache em memória dos arquivos locais de espera e Tela Inicial (elimina File.exists()/SharedPreferences no poll de 1s)
+        private var cachedStandbyVideo: CachedLocalVideo? = null
+        private var cachedHomeVideo: CachedLocalVideo? = null
+        private var cachedHomeBlurVideo: CachedLocalVideo? = null
+        private var hasCachedHomeBlurPhoto = false
         private var hasStaticTexture = false
         private var hasHomeTexture = false
         private var hasValidBlurTexture = false
@@ -801,22 +825,32 @@ class BlurVideoWallpaperService : WallpaperService() {
                 mainHandler.post {
                     when (intent?.action) {
                         "com.lucasvinicius.musicwallpaper2.ACTION_DEFAULT_WALLPAPER_UPDATED" -> {
+                            failedLocalVideoSignature = ""
+                            refreshLocalWallpaperCache()
                             loadHomeWallpaperToOpenGL()
-                            if (displayMode == 0) showDefaultWallpaper()
+                            if (activeVideoRole == VIDEO_ROLE_HOME) {
+                                stopActiveVideoPlayback(clearHomeFrame = true)
+                            }
+                            if (displayMode == 0 || displayMode == 3) {
+                                showDefaultWallpaper(forceRestartStandbyVideo = true)
+                            }
+                            syncLockAndHomeState(immediate = true)
                             drawFrame(updateTex = false)
                         }
                         "com.lucasvinicius.musicwallpaper2.ACTION_CLEAR_CACHE" -> {
+                            val wasInStandby = (displayMode == 0 || displayMode == 3) && currentTrackKey.isEmpty()
                             clearPendingDeferredPlayback()
-                            exoPlayer?.stop()
-                            exoPlayer?.clearMediaItems()
+                            stopActiveVideoPlayback(clearHomeFrame = true)
                             currentPlayingM3u8Url = null
-                            hasVideoFrame = false
                             clearAllArtworkCaches {
                                 mainHandler.post {
                                     if (decoderSurface != null) {
                                         initPlayer()
                                     }
                                     currentTrackKey = ""
+                                    if (wasInStandby) {
+                                        showDefaultWallpaper(forceRestartStandbyVideo = true)
+                                    }
                                     checkCurrentMusic()
                                 }
                             }
@@ -977,6 +1011,11 @@ class BlurVideoWallpaperService : WallpaperService() {
                             activeBlurScale = userBlurScale
                             hasValidBlurTexture = false
                             hasValidFarBlurTexture = false
+                        }
+                        if (activeVideoRole == VIDEO_ROLE_HOME) {
+                            stopActiveVideoPlayback(clearHomeFrame = true)
+                            homeTransitionAlpha = 0f
+                            wasOnHomeScreen = false
                         }
                     }
                     exoPlayer?.pause()
@@ -1183,10 +1222,8 @@ class BlurVideoWallpaperService : WallpaperService() {
 
             clearPendingDeferredPlayback()
             cancelDelayedVerifications()
-            exoPlayer?.stop()
-            exoPlayer?.clearMediaItems()
+            stopActiveVideoPlayback(clearHomeFrame = true)
             currentPlayingM3u8Url = null
-            hasVideoFrame = false
             isUsingOnlineCover = false
             isSearchInProgress = false
             hasUpdatedCoverForCurrentTrack = false
@@ -1227,14 +1264,28 @@ class BlurVideoWallpaperService : WallpaperService() {
         }
 
         private fun resumeDeferredPlaybackIfNeeded() {
-            if (!isEngineVisible || currentTrackKey.isEmpty() || offlineOnlyMode) return
+            if (!isEngineVisible) return
+
+            val onHomeStatic = shouldShowHomeStaticOverride()
+
+            if (currentTrackKey.isEmpty()) {
+                if (!onHomeStatic && pendingStandbyVideo && isStandbyVideoConfigured() && !isBatterySaverActive()) {
+                    pendingStandbyVideo = false
+                    showDefaultWallpaper(forceRestartStandbyVideo = true)
+                }
+                return
+            }
+
+            if (offlineOnlyMode) return
+
+            // Se estamos na Tela Inicial em "Apenas Tela de Bloqueio", mantém o stream .m3u8 adiado até voltar ao Bloqueio
+            if (lockscreenOnlyMode && onHomeStatic) return
 
             val deferredUrl = pendingM3u8Url
             if (!deferredUrl.isNullOrEmpty()) {
                 if (!shouldBlockAnimatedForNetwork() && !isAutoSlowOfflineActive()) {
                     pendingM3u8Url = null
                     isUsingOnlineCover = true
-                    hasUpdatedCoverForCurrentTrack = true
                     val cachedV = m3u8Cache[currentTrackKey]
                     val aspectLabel = if (deferredUrl == cachedV?.squareUrl) "1:1" else "3:4"
                     saveAndBroadcastDebugMetadata(status = "⚡ Animated $aspectLabel .m3u8 (Resumed)")
@@ -1448,10 +1499,170 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
         }
 
+        private fun stopActiveVideoPlayback(clearHomeFrame: Boolean = true) {
+            activeVideoRole = VIDEO_ROLE_NONE
+            awaitingFirstVideoFrame = false
+            hasVideoFrame = false
+            if (clearHomeFrame) {
+                hasHomeVideoFrame = false
+            }
+            pendingVideoCrossfade = false
+            currentLocalVideoPath = ""
+            currentLocalVideoModifiedMs = 0L
+            try {
+                exoPlayer?.stop()
+                exoPlayer?.clearMediaItems()
+            } catch (_: Throwable) {}
+        }
+
+        private fun inspectLocalVideo(
+            prefs: SharedPreferences,
+            prefKey: String,
+            fileName: String
+        ): CachedLocalVideo? {
+            if (!prefs.getBoolean(prefKey, false)) return null
+            val f = File(filesDir, fileName)
+            if (!f.exists() || f.length() <= 0L) return null
+            val path = f.absolutePath
+            val modMs = f.lastModified()
+            return CachedLocalVideo(
+                file = f,
+                path = path,
+                modifiedMs = modMs,
+                signature = "$path|$modMs"
+            )
+        }
+
+        private fun refreshLocalWallpaperCache(
+            prefs: SharedPreferences = getSharedPreferences("wallpaper_prefs", MODE_PRIVATE)
+        ) {
+            cachedStandbyVideo = inspectLocalVideo(prefs, KEY_DEFAULT_WALLPAPER_IS_VIDEO, DEFAULT_WALLPAPER_VIDEO_NAME)
+            cachedHomeVideo = inspectLocalVideo(prefs, KEY_HOME_WALLPAPER_IS_VIDEO, HOME_WALLPAPER_VIDEO_NAME)
+            cachedHomeBlurVideo = inspectLocalVideo(prefs, KEY_HOME_BLUR_WALLPAPER_IS_VIDEO, HOME_BLUR_WALLPAPER_VIDEO_NAME)
+            hasCachedHomeBlurPhoto = File(filesDir, "home_blur_wallpaper.png").exists()
+        }
+
+        private fun getValidStandbyVideo(): CachedLocalVideo? {
+            val v = cachedStandbyVideo ?: return null
+            return if (v.signature != failedLocalVideoSignature) v else null
+        }
+
+        private fun getValidHomeLockscreenVideo(): CachedLocalVideo? {
+            val v = cachedHomeVideo ?: return null
+            return if (v.signature != failedLocalVideoSignature) v else null
+        }
+
+        private fun getValidHomeBlurVideo(): CachedLocalVideo? {
+            val v = cachedHomeBlurVideo ?: return null
+            return if (v.signature != failedLocalVideoSignature) v else null
+        }
+
+        private fun hasCustomHomeBlurWallpaper(): Boolean {
+            return hasCachedHomeBlurPhoto || getValidHomeBlurVideo() != null
+        }
+
+        private fun isStandbyVideoConfigured(): Boolean = getValidStandbyVideo() != null
+
+        private fun resolveActiveHomeVideo(): CachedLocalVideo? {
+            if (isPreview || isBatterySaverActive()) return null
+            if (lockscreenOnlyMode) {
+                return getValidHomeLockscreenVideo()
+            }
+            if (homeUseAlbumBlur) {
+                // No modo Difusão, o vídeo de espera da Home só toca quando não há música tocando
+                val musicActive = currentTrackKey.isNotEmpty() || displayMode == 1 || displayMode == 2
+                if (musicActive) return null
+                return getValidHomeBlurVideo()
+            }
+            return null
+        }
+
         private fun shouldShowHomeStaticOverride(): Boolean {
             if ((!lockscreenOnlyMode && !homeUseAlbumBlur) || isPreview) return false
             val locked = keyguardManager?.isKeyguardLocked ?: false
-            return !locked
+            if (locked) return false
+            // No modo Difusão da Tela Inicial, quando não há música tocando e não há foto/vídeo exclusivo da Home,
+            // mantém o papel de parede principal de espera (inclusive vídeo) ativo também na Tela Inicial.
+            if (homeUseAlbumBlur && currentTrackKey.isEmpty() && (displayMode == 0 || displayMode == 3) && !hasCustomHomeBlurWallpaper()) {
+                return false
+            }
+            return true
+        }
+
+        private fun startHomeVideoPlayback(video: CachedLocalVideo, forceRestart: Boolean = false) {
+            if (!isEngineVisible || isBatterySaverActive()) return
+            val path = video.path
+            val modMs = video.modifiedMs
+            if (!forceRestart &&
+                activeVideoRole == VIDEO_ROLE_HOME &&
+                currentLocalVideoPath == path &&
+                currentLocalVideoModifiedMs == modMs
+            ) {
+                if (exoPlayer?.isPlaying == false) {
+                    exoPlayer?.play()
+                }
+                return
+            }
+
+            // Preserva a URL .m3u8 ativa para retomar automaticamente ao voltar à Tela de Bloqueio
+            if (activeVideoRole == VIDEO_ROLE_MUSIC && !currentPlayingM3u8Url.isNullOrEmpty() && currentTrackKey.isNotEmpty()) {
+                pendingM3u8Url = currentPlayingM3u8Url
+                pendingVideoAllowCrossfade = false
+            }
+
+            stopStaticZoomLoop()
+            currentStaticZoom = 1.0f
+            currentPlayingM3u8Url = null
+            pendingStandbyVideo = false
+            activeVideoRole = VIDEO_ROLE_HOME
+            awaitingFirstVideoFrame = true
+            hasVideoFrame = false
+            hasHomeVideoFrame = false
+            currentLocalVideoPath = path
+            currentLocalVideoModifiedMs = modMs
+            updateGyroRegistration()
+
+            try {
+                val localDataSourceFactory = DefaultDataSource.Factory(this@BlurVideoWallpaperService)
+                val localMediaSource = ProgressiveMediaSource.Factory(localDataSourceFactory)
+                    .createMediaSource(MediaItem.fromUri(Uri.fromFile(video.file)))
+
+                exoPlayer?.apply {
+                    stop()
+                    setMediaSource(localMediaSource)
+                    prepare()
+                    playWhenReady = isEngineVisible && !isBatterySaverActive() && homeTransitionAlpha >= 0.999f
+                }
+            } catch (e: Throwable) {
+                Log.e("BlurWallpaper", "Erro ao iniciar vídeo da Tela Inicial", e)
+                stopActiveVideoPlayback(clearHomeFrame = true)
+                drawFrame(updateTex = false)
+            }
+        }
+
+        private fun resumeLockscreenContentAfterHomeVideo() {
+            if (!isEngineVisible) return
+            if (currentTrackKey.isEmpty()) {
+                if (isStandbyVideoConfigured() && !isBatterySaverActive()) {
+                    if (activeVideoRole == VIDEO_ROLE_STANDBY && displayMode == 3) {
+                        if (!awaitingFirstVideoFrame && exoPlayer?.isPlaying == false) {
+                            exoPlayer?.play()
+                        }
+                    } else {
+                        showDefaultWallpaper(forceRestartStandbyVideo = false)
+                    }
+                } else if (displayMode == 3) {
+                    showDefaultStaticWallpaperOnly()
+                }
+            } else if (!offlineOnlyMode && !pendingM3u8Url.isNullOrEmpty()) {
+                resumeDeferredPlaybackIfNeeded()
+            } else if (displayMode == 2 && activeVideoRole != VIDEO_ROLE_MUSIC && !hasVideoFrame && !offlineOnlyMode) {
+                val cachedVariants = m3u8Cache[currentTrackKey]
+                val preferredUrl = cachedVariants?.let { resolvePreferredM3u8Url(it) }
+                if (!preferredUrl.isNullOrEmpty() && !shouldBlockAnimatedForNetwork() && !isAutoSlowOfflineActive()) {
+                    startVideoPlayback(preferredUrl, allowCrossfade = false)
+                }
+            }
         }
 
         private fun shouldUseHomeTopOffset(): Boolean {
@@ -1533,69 +1744,157 @@ class BlurVideoWallpaperService : WallpaperService() {
         }
 
         private fun syncLockAndHomeState(immediate: Boolean = false) {
-            syncVerticalOffsetState(immediate)
+            if (isSyncingLockAndHomeState) return
+            isSyncingLockAndHomeState = true
+            try {
+                syncVerticalOffsetState(immediate)
 
-            val onHomeNow = shouldShowHomeStaticOverride()
-            val targetAlpha = if (onHomeNow) 1f else 0f
-            val batterySaver = isBatterySaverActive()
+                val onHomeNow = shouldShowHomeStaticOverride()
+                val targetAlpha = if (onHomeNow) 1f else 0f
+                val batterySaver = isBatterySaverActive()
 
-            if (immediate) {
-                homeFadeAnimator?.cancel()
-                wasOnHomeScreen = onHomeNow
-                homeTransitionAlpha = targetAlpha
-                if (!isEngineVisible || onHomeNow || batterySaver) {
-                    if (!isEngineVisible || batterySaver || !homeUseAlbumBlur || hasReadyHomeBlur()) {
-                        exoPlayer?.pause()
-                    }
-                } else if (displayMode == 2 && isEngineVisible && exoPlayer?.isPlaying == false) {
-                    exoPlayer?.play()
-                }
-                updateStaticZoomLoopState()
-                updateGyroRegistration()
-                drawFrame(updateTex = false, forceBlurPass = onHomeNow && homeUseAlbumBlur && !hasReadyHomeBlur())
-                return
-            }
+                val homeVideoFile = if (onHomeNow) resolveActiveHomeVideo() else null
 
-            if (onHomeNow != wasOnHomeScreen) {
-                wasOnHomeScreen = onHomeNow
-                homeFadeAnimator?.cancel()
-
-                if (!onHomeNow && !batterySaver && displayMode == 2 && isEngineVisible && exoPlayer?.isPlaying == false) {
-                    exoPlayer?.play()
-                }
-
-                homeFadeAnimator = ValueAnimator.ofFloat(homeTransitionAlpha, targetAlpha).apply {
-                    duration = 260L
-                    interpolator = DecelerateInterpolator()
-                    addUpdateListener { anim ->
-                        homeTransitionAlpha = anim.animatedValue as Float
-                        if (homeTransitionAlpha >= 0.999f) {
-                            homeTransitionAlpha = 1f
-                            if (exoPlayer?.isPlaying == true) {
+                if (immediate) {
+                    homeFadeAnimator?.cancel()
+                    wasOnHomeScreen = onHomeNow
+                    homeTransitionAlpha = targetAlpha
+                    if (!isEngineVisible || batterySaver) {
+                        if (batterySaver && activeVideoRole == VIDEO_ROLE_HOME) {
+                            stopActiveVideoPlayback(clearHomeFrame = true)
+                        } else {
+                            exoPlayer?.pause()
+                        }
+                    } else if (onHomeNow) {
+                        if (homeVideoFile != null) {
+                            startHomeVideoPlayback(homeVideoFile)
+                        } else {
+                            if (activeVideoRole == VIDEO_ROLE_HOME) {
+                                stopActiveVideoPlayback(clearHomeFrame = true)
+                            }
+                            if (!homeUseAlbumBlur || hasReadyHomeBlur() || displayMode == 3) {
                                 exoPlayer?.pause()
                             }
-                            updateStaticZoomLoopState()
-                            updateGyroRegistration()
-                        } else if (homeTransitionAlpha <= 0.001f) {
-                            homeTransitionAlpha = 0f
-                            updateStaticZoomLoopState()
-                            updateGyroRegistration()
                         }
-                        drawFrame(updateTex = false)
+                    } else {
+                        when (activeVideoRole) {
+                            VIDEO_ROLE_HOME -> {
+                                stopActiveVideoPlayback(clearHomeFrame = true)
+                                resumeLockscreenContentAfterHomeVideo()
+                            }
+                            VIDEO_ROLE_MUSIC, VIDEO_ROLE_STANDBY -> {
+                                if (!awaitingFirstVideoFrame && exoPlayer?.isPlaying == false) {
+                                    exoPlayer?.play()
+                                }
+                            }
+                            else -> {
+                                if (displayMode == 0 && currentTrackKey.isEmpty() && isStandbyVideoConfigured()) {
+                                    showDefaultWallpaper(forceRestartStandbyVideo = false)
+                                    return
+                                } else {
+                                    resumeLockscreenContentAfterHomeVideo()
+                                }
+                            }
+                        }
                     }
-                    start()
+                    updateStaticZoomLoopState()
+                    updateGyroRegistration()
+                    drawFrame(updateTex = false, forceBlurPass = onHomeNow && homeUseAlbumBlur && !hasReadyHomeBlur())
+                    return
                 }
-            } else if (homeFadeAnimator?.isRunning != true) {
-                homeTransitionAlpha = targetAlpha
-                if (!isEngineVisible || (onHomeNow && (!homeUseAlbumBlur || hasReadyHomeBlur())) || batterySaver) {
-                    if (exoPlayer?.isPlaying == true && (!isEngineVisible || !batterySaver || hasVideoFrame)) {
-                        exoPlayer?.pause()
+
+                if (onHomeNow != wasOnHomeScreen) {
+                    wasOnHomeScreen = onHomeNow
+                    homeFadeAnimator?.cancel()
+
+                    if (!onHomeNow) {
+                        if (activeVideoRole == VIDEO_ROLE_HOME) {
+                            stopActiveVideoPlayback(clearHomeFrame = true)
+                        }
+                        if (!batterySaver && isEngineVisible) {
+                            when (activeVideoRole) {
+                                VIDEO_ROLE_MUSIC, VIDEO_ROLE_STANDBY -> {
+                                    if (!awaitingFirstVideoFrame && exoPlayer?.isPlaying == false) {
+                                        exoPlayer?.play()
+                                    }
+                                }
+                                else -> {
+                                    resumeLockscreenContentAfterHomeVideo()
+                                }
+                            }
+                        }
                     }
-                } else if (!onHomeNow && !batterySaver && displayMode == 2 && isEngineVisible && exoPlayer?.isPlaying == false) {
-                    exoPlayer?.play()
+
+                    homeFadeAnimator = ValueAnimator.ofFloat(homeTransitionAlpha, targetAlpha).apply {
+                        duration = 260L
+                        interpolator = DecelerateInterpolator()
+                        addUpdateListener { anim ->
+                            homeTransitionAlpha = anim.animatedValue as Float
+                            if (homeTransitionAlpha >= 0.999f) {
+                                homeTransitionAlpha = 1f
+                                val resolvedHomeVid = resolveActiveHomeVideo()
+                                if (resolvedHomeVid != null && isEngineVisible && !isBatterySaverActive()) {
+                                    startHomeVideoPlayback(resolvedHomeVid)
+                                } else if (exoPlayer?.isPlaying == true) {
+                                    exoPlayer?.pause()
+                                }
+                                updateStaticZoomLoopState()
+                                updateGyroRegistration()
+                            } else if (homeTransitionAlpha <= 0.001f) {
+                                homeTransitionAlpha = 0f
+                                updateStaticZoomLoopState()
+                                updateGyroRegistration()
+                            }
+                            drawFrame(updateTex = false)
+                        }
+                        start()
+                    }
+                } else if (homeFadeAnimator?.isRunning != true) {
+                    homeTransitionAlpha = targetAlpha
+                    if (!isEngineVisible || batterySaver) {
+                        if (batterySaver && activeVideoRole == VIDEO_ROLE_HOME) {
+                            stopActiveVideoPlayback(clearHomeFrame = true)
+                            drawFrame(updateTex = false)
+                        } else if (exoPlayer?.isPlaying == true && (!isEngineVisible || !batterySaver || hasVideoFrame || hasHomeVideoFrame)) {
+                            exoPlayer?.pause()
+                        }
+                    } else if (onHomeNow) {
+                        if (homeVideoFile != null) {
+                            startHomeVideoPlayback(homeVideoFile)
+                        } else {
+                            if (activeVideoRole == VIDEO_ROLE_HOME) {
+                                stopActiveVideoPlayback(clearHomeFrame = true)
+                                drawFrame(updateTex = false)
+                            }
+                            if ((!homeUseAlbumBlur || hasReadyHomeBlur() || displayMode == 3) && exoPlayer?.isPlaying == true) {
+                                exoPlayer?.pause()
+                            }
+                        }
+                    } else {
+                        when (activeVideoRole) {
+                            VIDEO_ROLE_HOME -> {
+                                stopActiveVideoPlayback(clearHomeFrame = true)
+                                resumeLockscreenContentAfterHomeVideo()
+                            }
+                            VIDEO_ROLE_MUSIC, VIDEO_ROLE_STANDBY -> {
+                                if (!awaitingFirstVideoFrame && exoPlayer?.isPlaying == false) {
+                                    exoPlayer?.play()
+                                }
+                            }
+                            else -> {
+                                if (displayMode == 0 && currentTrackKey.isEmpty() && isStandbyVideoConfigured()) {
+                                    showDefaultWallpaper(forceRestartStandbyVideo = false)
+                                } else {
+                                    resumeLockscreenContentAfterHomeVideo()
+                                }
+                            }
+                        }
+                    }
+                    updateStaticZoomLoopState()
+                    updateGyroRegistration()
                 }
-                updateStaticZoomLoopState()
-                updateGyroRegistration()
+            } finally {
+                isSyncingLockAndHomeState = false
             }
         }
 
@@ -1700,6 +1999,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             homeUseAlbumBlur = prefs.getBoolean("home_use_album_blur", false)
             pixelDynamicColorsEnabled = prefs.getBoolean("pixel_dynamic_colors", false)
             updateNotificationsEnabled = prefs.getBoolean("update_notifications_enabled", false)
+            refreshLocalWallpaperCache(prefs)
         }
 
         private fun checkForBackgroundUpdateIfNeeded() {
@@ -2341,7 +2641,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                     val allowLocalDuringSearch = (searchMode == 1) || !isEngineVisible
                     if (safeFallbackBitmap != null && !isUsingOnlineCover && (!isSearchInProgress || allowLocalDuringSearch)) {
                         val isNoLongerStale = (stalePreviousTrackSignature == 0 || currentBmpSignature != stalePreviousTrackSignature)
-                        if (isNoLongerStale && (!hasUpdatedCoverForCurrentTrack || displayMode == 0 || currentBmpSignature != lastNotificationBitmapSignature)) {
+                        if (isNoLongerStale && (!hasUpdatedCoverForCurrentTrack || displayMode == 0 || displayMode == 3 || currentBmpSignature != lastNotificationBitmapSignature)) {
                             lastNotificationBitmapSignature = currentBmpSignature
                             stalePreviousTrackSignature = 0
                             hasUpdatedCoverForCurrentTrack = true
@@ -2362,7 +2662,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                             loadArtUriFallbackAsync(newKey, rawArtUri, searchGeneration, allowNetwork = allowNet)
                         }
                     }
-                    if (!offlineOnlyMode && !isBatterySaverActive() && displayMode == 2 && isEngineVisible && homeTransitionAlpha < 1f && exoPlayer?.isPlaying == false) {
+                    if (!offlineOnlyMode && !isBatterySaverActive() && activeVideoRole == VIDEO_ROLE_MUSIC && displayMode == 2 && isEngineVisible && homeTransitionAlpha < 1f && exoPlayer?.isPlaying == false) {
                         exoPlayer?.play()
                     }
                 }
@@ -2378,7 +2678,14 @@ class BlurVideoWallpaperService : WallpaperService() {
                 exoPlayer?.pause()
                 return
             }
-            if (currentPlayingM3u8Url == m3u8Url && displayMode == 2) return
+            // Se o usuário está na Tela Inicial em "Apenas Tela de Bloqueio", adia o vídeo da música
+            // para não interromper o vídeo/foto da Tela Inicial nem gastar decodificador à toa.
+            if (lockscreenOnlyMode && shouldShowHomeStaticOverride() && homeTransitionAlpha >= 0.999f) {
+                pendingM3u8Url = m3u8Url
+                pendingVideoAllowCrossfade = false
+                return
+            }
+            if (currentPlayingM3u8Url == m3u8Url && activeVideoRole == VIDEO_ROLE_MUSIC && (displayMode == 2 || awaitingFirstVideoFrame)) return
             if (allowCrossfade && hasRenderedAtLeastOneFrame && !(lockscreenOnlyMode && homeTransitionAlpha >= 0.999f)) {
                 capturePreviousFrameSnapshot()
                 pendingVideoCrossfade = hasPrevFrameSnapshot
@@ -2389,10 +2696,17 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
             stopStaticZoomLoop()
             currentStaticZoom = 1.0f
+            activeVideoRole = VIDEO_ROLE_MUSIC
+            awaitingFirstVideoFrame = true
+            hasHomeVideoFrame = false
+            pendingStandbyVideo = false
+            currentLocalVideoPath = ""
+            currentLocalVideoModifiedMs = 0L
             pendingM3u8Url = null
             currentPlayingM3u8Url = m3u8Url
             hasVideoFrame = false
             exoPlayer?.apply {
+                stop()
                 setMediaItem(MediaItem.fromUri(m3u8Url))
                 prepare()
                 playWhenReady = isEngineVisible && ((homeTransitionAlpha < 1f) || homeUseAlbumBlur)
@@ -2408,7 +2722,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 return
             }
 
-            if (displayMode == 0 && currentTrackKey.isEmpty()) return
+            if ((displayMode == 0 || displayMode == 3) && currentTrackKey.isEmpty()) return
             if (!isWaitingForPauseDelay) {
                 isWaitingForPauseDelay = true
                 mainHandler.postDelayed(noMusicDelayRunnable, pauseDelayMs)
@@ -2418,7 +2732,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         private fun applyNoMusicStateNow() {
             if (keepLastCoverOnPause && (displayMode == 1 || displayMode == 2)) return
 
-            if (currentTrackKey.isNotEmpty() || displayMode != 0) {
+            if (currentTrackKey.isNotEmpty() || (displayMode != 0 && displayMode != 3)) {
                 cancelDelayedVerifications()
                 clearPendingDeferredPlayback()
                 currentTrackKey = ""
@@ -2463,6 +2777,15 @@ class BlurVideoWallpaperService : WallpaperService() {
         private fun loadHomeWallpaperToOpenGL() {
             if (eglDisplay == EGL14.EGL_NO_DISPLAY || eglSurface == EGL14.EGL_NO_SURFACE) return
             try {
+                val primaryHomeVideoThumb = if (homeUseAlbumBlur) {
+                    if (getValidHomeBlurVideo() != null) {
+                        File(filesDir, HOME_BLUR_WALLPAPER_VIDEO_THUMB_NAME)
+                    } else null
+                } else {
+                    if (getValidHomeLockscreenVideo() != null) {
+                        File(filesDir, HOME_WALLPAPER_VIDEO_THUMB_NAME)
+                    } else null
+                }
                 val primaryHomeFile = if (homeUseAlbumBlur) {
                     File(filesDir, "home_blur_wallpaper.png")
                 } else {
@@ -2470,11 +2793,14 @@ class BlurVideoWallpaperService : WallpaperService() {
                 }
                 val lockPngFile = File(filesDir, "default_wallpaper.png")
                 val lockJpgFile = File(filesDir, "default_wallpaper.jpg")
+                val videoThumbFile = File(filesDir, DEFAULT_WALLPAPER_VIDEO_THUMB_NAME)
 
                 val fileToLoad = when {
+                    primaryHomeVideoThumb != null && primaryHomeVideoThumb.exists() -> primaryHomeVideoThumb
                     primaryHomeFile.exists() -> primaryHomeFile
                     lockPngFile.exists() -> lockPngFile
                     lockJpgFile.exists() -> lockJpgFile
+                    videoThumbFile.exists() -> videoThumbFile
                     else -> null
                 }
 
@@ -2497,15 +2823,43 @@ class BlurVideoWallpaperService : WallpaperService() {
             hasHomeTexture = false
         }
 
-        private fun showDefaultWallpaper() {
+        private fun loadStandbyThumbnailIntoStaticTexture(): Bitmap? {
+            return try {
+                val thumbFile = File(filesDir, DEFAULT_WALLPAPER_VIDEO_THUMB_NAME)
+                val pngFile = File(filesDir, "default_wallpaper.png")
+                val jpgFile = File(filesDir, "default_wallpaper.jpg")
+                val file = when {
+                    thumbFile.exists() -> thumbFile
+                    pngFile.exists() -> pngFile
+                    jpgFile.exists() -> jpgFile
+                    else -> null
+                } ?: return null
+                val options = BitmapFactory.Options().apply {
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                    inScaled = false
+                }
+                BitmapFactory.decodeFile(file.absolutePath, options)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        private fun showDefaultStaticWallpaperOnly() {
+            pendingStandbyVideo = false
             stopStaticZoomLoop()
             currentStaticZoom = 1.0f
             try {
                 val pngFile = File(filesDir, "default_wallpaper.png")
                 val jpgFile = File(filesDir, "default_wallpaper.jpg")
-                val file = if (pngFile.exists()) pngFile else jpgFile
+                val thumbFile = File(filesDir, DEFAULT_WALLPAPER_VIDEO_THUMB_NAME)
+                val file = when {
+                    pngFile.exists() -> pngFile
+                    jpgFile.exists() -> jpgFile
+                    thumbFile.exists() -> thumbFile
+                    else -> null
+                }
 
-                if (file.exists()) {
+                if (file != null && file.exists()) {
                     val options = BitmapFactory.Options().apply {
                         inPreferredConfig = Bitmap.Config.ARGB_8888
                         inScaled = false
@@ -2513,13 +2867,15 @@ class BlurVideoWallpaperService : WallpaperService() {
                     val raw = BitmapFactory.decodeFile(file.absolutePath, options)
                     if (raw != null) {
                         uploadStaticBitmapToOpenGL(raw, isDefaultFullWallpaper = true)
+                        syncLockAndHomeState()
                         return
                     }
                 }
             } catch (_: Throwable) {}
-            exoPlayer?.pause()
-            exoPlayer?.clearMediaItems()
-            hasVideoFrame = false
+            val keepHomeVideoRunning = (activeVideoRole == VIDEO_ROLE_HOME && shouldShowHomeStaticOverride() && resolveActiveHomeVideo() != null)
+            if (!keepHomeVideoRunning) {
+                stopActiveVideoPlayback(clearHomeFrame = true)
+            }
             hasValidBlurTexture = false
             hasValidHomeBlurTexture = false
             hasValidFarBlurTexture = false
@@ -2528,7 +2884,146 @@ class BlurVideoWallpaperService : WallpaperService() {
             displayMode = 0
             hasStaticTexture = false
             updateGyroRegistration()
-            drawInitialBackground()
+            syncLockAndHomeState()
+            if (!keepHomeVideoRunning) {
+                drawInitialBackground()
+            }
+        }
+
+        private fun startStandbyVideoPlayback(video: CachedLocalVideo, forceRestart: Boolean = false) {
+            val filePath = video.path
+            val fileModMs = video.modifiedMs
+            if (!forceRestart &&
+                activeVideoRole == VIDEO_ROLE_STANDBY &&
+                displayMode == 3 &&
+                currentLocalVideoPath == filePath &&
+                currentLocalVideoModifiedMs == fileModMs &&
+                (hasVideoFrame || awaitingFirstVideoFrame)
+            ) {
+                if (isEngineVisible && !isBatterySaverActive() && !shouldShowHomeStaticOverride() && !awaitingFirstVideoFrame && exoPlayer?.isPlaying == false) {
+                    exoPlayer?.play()
+                }
+                return
+            }
+
+            // No Modo Economia de Bateria, exibe a miniatura estática do 1º frame sem acordar o MediaCodec
+            if (isBatterySaverActive()) {
+                val thumbBmp = loadStandbyThumbnailIntoStaticTexture()
+                if (thumbBmp != null) {
+                    uploadStaticBitmapToOpenGL(thumbBmp, isDefaultFullWallpaper = true)
+                    syncLockAndHomeState()
+                    return
+                }
+            }
+
+            // Com a tela apagada, carrega apenas a miniatura na textura estática e adia o decodificador até acender
+            if (!isEngineVisible) {
+                val thumbBmp = loadStandbyThumbnailIntoStaticTexture()
+                if (thumbBmp != null) {
+                    uploadStaticBitmapToOpenGL(thumbBmp, isDefaultFullWallpaper = true)
+                }
+                pendingStandbyVideo = true
+                exoPlayer?.pause()
+                return
+            }
+
+            // Se estamos na Tela Inicial com override ativo (ex.: vídeo/foto exclusivo da Home),
+            // prepara apenas o thumbnail de fallback do Bloqueio e deixa o syncLockAndHomeState controlar a Home
+            if (shouldShowHomeStaticOverride()) {
+                val thumbBmp = loadStandbyThumbnailIntoStaticTexture()
+                if (thumbBmp != null && eglDisplay != EGL14.EGL_NO_DISPLAY && eglSurface != EGL14.EGL_NO_SURFACE) {
+                    try {
+                        if (EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                            currentStaticWidth = thumbBmp.width.coerceAtLeast(1)
+                            currentStaticHeight = thumbBmp.height.coerceAtLeast(1)
+                            hasStaticTexture = true
+                            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, staticTextureId)
+                            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, thumbBmp, 0)
+                        }
+                    } catch (_: Throwable) {}
+                }
+                displayMode = 0
+                hasValidBlurTexture = false
+                hasValidHomeBlurTexture = false
+                hasValidFarBlurTexture = false
+                pendingStandbyVideo = true
+                syncLockAndHomeState()
+                drawFrame(updateTex = false)
+                return
+            }
+
+            // Carrega a miniatura do 1º frame na textura estática para evitar frame preto durante startup do codec
+            val thumbBmp = loadStandbyThumbnailIntoStaticTexture()
+            if (thumbBmp != null && eglDisplay != EGL14.EGL_NO_DISPLAY && eglSurface != EGL14.EGL_NO_SURFACE) {
+                try {
+                    if (EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                        currentStaticWidth = thumbBmp.width.coerceAtLeast(1)
+                        currentStaticHeight = thumbBmp.height.coerceAtLeast(1)
+                        hasStaticTexture = true
+                        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, staticTextureId)
+                        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, thumbBmp, 0)
+                    }
+                } catch (_: Throwable) {}
+            }
+
+            val shouldFade = hasRenderedAtLeastOneFrame &&
+                    !(lockscreenOnlyMode && homeTransitionAlpha >= 0.999f)
+            if (shouldFade) {
+                capturePreviousFrameSnapshot()
+                pendingVideoCrossfade = hasPrevFrameSnapshot
+            } else {
+                pendingVideoCrossfade = false
+                hasPrevFrameSnapshot = false
+                trackTransitionAlpha = 1f
+            }
+
+            stopStaticZoomLoop()
+            currentStaticZoom = 1.0f
+            hasValidBlurTexture = false
+            hasValidHomeBlurTexture = false
+            hasValidFarBlurTexture = false
+            pendingM3u8Url = null
+            currentPlayingM3u8Url = null
+            pendingStandbyVideo = false
+            activeVideoRole = VIDEO_ROLE_STANDBY
+            awaitingFirstVideoFrame = true
+            hasHomeVideoFrame = false
+            currentLocalVideoPath = filePath
+            currentLocalVideoModifiedMs = fileModMs
+            displayMode = 3
+            hasVideoFrame = false
+            homeFadeAnimator?.cancel()
+            wasOnHomeScreen = false
+            homeTransitionAlpha = 0f
+            updateGyroRegistration()
+
+            try {
+                // Usa ProgressiveMediaSource local (DefaultDataSource) para NÃO gravar nada no SimpleCache de 175 MB
+                val localDataSourceFactory = DefaultDataSource.Factory(this@BlurVideoWallpaperService)
+                val localMediaSource = ProgressiveMediaSource.Factory(localDataSourceFactory)
+                    .createMediaSource(MediaItem.fromUri(Uri.fromFile(video.file)))
+
+                exoPlayer?.apply {
+                    stop()
+                    setMediaSource(localMediaSource)
+                    prepare()
+                    playWhenReady = isEngineVisible && !isBatterySaverActive() && !shouldShowHomeStaticOverride()
+                }
+            } catch (e: Throwable) {
+                Log.e("BlurWallpaper", "Erro ao iniciar vídeo de espera local", e)
+                showDefaultStaticWallpaperOnly()
+            }
+        }
+
+        private fun showDefaultWallpaper(forceRestartStandbyVideo: Boolean = false) {
+            stopStaticZoomLoop()
+            currentStaticZoom = 1.0f
+            val standbyVideo = getValidStandbyVideo()
+            if (standbyVideo != null) {
+                startStandbyVideoPlayback(standbyVideo, forceRestart = forceRestartStandbyVideo)
+                return
+            }
+            showDefaultStaticWallpaperOnly()
         }
 
         private fun uploadStaticBitmapToOpenGL(bitmap: Bitmap, isDefaultFullWallpaper: Boolean) {
@@ -2536,25 +3031,39 @@ class BlurVideoWallpaperService : WallpaperService() {
             try {
                 if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return
 
+                // Se estamos na Tela Inicial reproduzindo o vídeo exclusivo da Home (em "Apenas Tela de Bloqueio"
+                // ou em espera do modo Difusão), atualiza a textura de fundo sem interromper o vídeo da Home!
+                val preserveHomeVideo = (activeVideoRole == VIDEO_ROLE_HOME) &&
+                        homeTransitionAlpha >= 0.999f &&
+                        shouldShowHomeStaticOverride() &&
+                        (lockscreenOnlyMode || (isDefaultFullWallpaper && resolveActiveHomeVideo() != null))
+
                 val shouldFade = isEngineVisible &&
                         hasRenderedAtLeastOneFrame &&
+                        !preserveHomeVideo &&
                         !(lockscreenOnlyMode && homeTransitionAlpha >= 0.999f)
                 if (shouldFade) {
                     capturePreviousFrameSnapshot()
                 }
                 pendingVideoCrossfade = false
 
-                exoPlayer?.pause()
-                exoPlayer?.clearMediaItems()
-                hasVideoFrame = false
-                currentPlayingM3u8Url = null
+                if (!preserveHomeVideo) {
+                    // Para e limpa o ExoPlayer + marca VIDEO_ROLE_NONE para descartar qualquer frame
+                    // enfileirado do vídeo de espera no SurfaceTexture (evita congelar vídeo como capa!)
+                    stopActiveVideoPlayback(clearHomeFrame = true)
+                    pendingStandbyVideo = false
+                    currentPlayingM3u8Url = null
+                } else {
+                    pendingM3u8Url = null
+                    currentPlayingM3u8Url = null
+                }
 
                 currentStaticWidth = bitmap.width.coerceAtLeast(1)
                 currentStaticHeight = bitmap.height.coerceAtLeast(1)
 
                 displayMode = if (isDefaultFullWallpaper) 0 else 1
                 hasStaticTexture = true
-                if (isDefaultFullWallpaper) {
+                if (isDefaultFullWallpaper || preserveHomeVideo) {
                     hasValidBlurTexture = false
                     hasValidHomeBlurTexture = false
                     hasValidFarBlurTexture = false
@@ -2565,6 +3074,13 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                 updateStaticZoomLoopState(resetPhase = true)
                 updateGyroRegistration()
+                if (!isDefaultFullWallpaper && !preserveHomeVideo) {
+                    syncLockAndHomeState()
+                }
+
+                if (preserveHomeVideo) {
+                    return
+                }
 
                 if (shouldFade && hasPrevFrameSnapshot) {
                     trackTransitionAlpha = 0f
@@ -2658,24 +3174,42 @@ class BlurVideoWallpaperService : WallpaperService() {
                     addListener(object : Player.Listener {
                         override fun onVideoSizeChanged(videoSize: VideoSize) {
                             if (videoSize.width > 0 && videoSize.height > 0) {
-                                currentVideoWidth = videoSize.width
+                                val pixelRatio = if (videoSize.pixelWidthHeightRatio > 0f) videoSize.pixelWidthHeightRatio else 1f
+                                currentVideoWidth = (videoSize.width * pixelRatio).toInt().coerceAtLeast(1)
                                 currentVideoHeight = videoSize.height
                             }
                         }
 
                         override fun onRenderedFirstFrame() {
-                            displayMode = 2
+                            val role = activeVideoRole
+                            if (role == VIDEO_ROLE_NONE) return
+                            awaitingFirstVideoFrame = false
+
+                            if (role == VIDEO_ROLE_HOME) {
+                                hasHomeVideoFrame = true
+                                drawFrame(updateTex = true, forceBlurPass = false)
+                                if (!isEngineVisible || homeTransitionAlpha < 0.999f || isBatterySaverActive()) {
+                                    exoPlayer?.pause()
+                                }
+                                return
+                            }
+
+                            val standbyMode = (role == VIDEO_ROLE_STANDBY)
+                            displayMode = if (standbyMode) 3 else 2
                             hasVideoFrame = true
-                            hasUpdatedCoverForCurrentTrack = true
+                            if (!standbyMode) {
+                                hasUpdatedCoverForCurrentTrack = true
+                            }
                             stopStaticZoomLoop()
                             currentStaticZoom = 1.0f
                             updateGyroRegistration()
+                            syncLockAndHomeState()
                             val triggerFade = isEngineVisible && pendingVideoCrossfade && hasPrevFrameSnapshot
                             pendingVideoCrossfade = false
                             if (triggerFade) {
                                 trackTransitionAlpha = 0f
                             }
-                            drawFrame(updateTex = true, forceBlurPass = true)
+                            drawFrame(updateTex = true, forceBlurPass = !standbyMode)
                             if (triggerFade) {
                                 startTrackCrossfade()
                             }
@@ -2686,13 +3220,28 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                         override fun onPlayerError(error: PlaybackException) {
                             Log.e("BlurWallpaper", "Erro no ExoPlayer: ${error.message}", error)
+                            val failedRole = activeVideoRole
+                            if (failedRole == VIDEO_ROLE_HOME) {
+                                if (currentLocalVideoPath.isNotEmpty()) {
+                                    failedLocalVideoSignature = "$currentLocalVideoPath|$currentLocalVideoModifiedMs"
+                                }
+                                stopActiveVideoPlayback(clearHomeFrame = true)
+                                drawFrame(updateTex = false)
+                                return
+                            }
+                            if (failedRole == VIDEO_ROLE_STANDBY) {
+                                if (currentLocalVideoPath.isNotEmpty()) {
+                                    failedLocalVideoSignature = "$currentLocalVideoPath|$currentLocalVideoModifiedMs"
+                                }
+                                stopActiveVideoPlayback(clearHomeFrame = true)
+                                pendingStandbyVideo = false
+                                showDefaultStaticWallpaperOnly()
+                                return
+                            }
                             val failedTrackKey = currentTrackKey
                             val failedGen = searchGeneration
-                            exoPlayer?.stop()
-                            exoPlayer?.clearMediaItems()
+                            stopActiveVideoPlayback(clearHomeFrame = true)
                             currentPlayingM3u8Url = null
-                            hasVideoFrame = false
-                            pendingVideoCrossfade = false
                             isUsingOnlineCover = false
 
                             if (searchMode == 1) {
@@ -3571,10 +4120,31 @@ class BlurVideoWallpaperService : WallpaperService() {
                 exoPlayer?.pause()
                 return
             }
+            val role = activeVideoRole
+            // Descarta qualquer frame residual do SurfaceTexture quando o player já foi parado
+            // ou enquanto aguarda o primeiro frame real de um novo vídeo (evita congelar vídeo de espera como capa).
+            if (role == VIDEO_ROLE_NONE || awaitingFirstVideoFrame) {
+                return
+            }
+
+            if (role == VIDEO_ROLE_HOME) {
+                if (homeTransitionAlpha < 0.999f || isBatterySaverActive()) {
+                    exoPlayer?.pause()
+                    return
+                }
+                hasHomeVideoFrame = true
+                drawFrame(updateTex = true)
+                return
+            }
+
+            val standbyMode = (role == VIDEO_ROLE_STANDBY)
+            val targetMode = if (standbyMode) 3 else 2
             hasVideoFrame = true
-            hasUpdatedCoverForCurrentTrack = true
-            if (displayMode != 2) {
-                displayMode = 2
+            if (!standbyMode) {
+                hasUpdatedCoverForCurrentTrack = true
+            }
+            if (displayMode != targetMode) {
+                displayMode = targetMode
                 stopStaticZoomLoop()
                 currentStaticZoom = 1.0f
             }
@@ -3584,7 +4154,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 trackTransitionAlpha = 0f
             }
             if (homeTransitionAlpha >= 1f) {
-                if (homeUseAlbumBlur) {
+                if (!standbyMode && homeUseAlbumBlur) {
                     drawFrame(updateTex = true, forceBlurPass = true)
                     if (triggerFade) startTrackCrossfade()
                 }
@@ -3817,8 +4387,13 @@ class BlurVideoWallpaperService : WallpaperService() {
             GLES20.glUseProgram(compositeProgram)
             bindQuadAttributes(compositeProgram)
 
-            val activeMediaW = if (displayMode == 2) currentVideoWidth.toFloat() else currentStaticWidth.toFloat()
-            val activeMediaH = if (displayMode == 2) currentVideoHeight.toFloat() else currentStaticHeight.toFloat()
+            val useHomeVideoOnHome = (activeVideoRole == VIDEO_ROLE_HOME) &&
+                    hasHomeVideoFrame &&
+                    !canUseAlbumBlurOnHome &&
+                    effectiveHomeAlpha >= 0.999f
+            val effectiveMode = if (displayMode == 3 && (activeVideoRole != VIDEO_ROLE_STANDBY || !hasVideoFrame) && hasStaticTexture) 0 else displayMode
+            val activeMediaW = if (useHomeVideoOnHome || effectiveMode == 2 || effectiveMode == 3) currentVideoWidth.toFloat() else currentStaticWidth.toFloat()
+            val activeMediaH = if (useHomeVideoOnHome || effectiveMode == 2 || effectiveMode == 3) currentVideoHeight.toFloat() else currentStaticHeight.toFloat()
 
             val homeTexToBind = if (hasHomeTexture) homeTextureId else staticTextureId
             val homeWToUse = if (hasHomeTexture) homeMediaWidth else currentStaticWidth
@@ -3838,7 +4413,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             GLES20.glUniform2f(GLES20.glGetUniformLocation(compositeProgram, "uVideoSize"), activeMediaW, activeMediaH)
             GLES20.glUniform2f(GLES20.glGetUniformLocation(compositeProgram, "uHomeSize"), homeWToUse.toFloat(), homeHToUse.toFloat())
             GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(compositeProgram, "uSTMatrix"), 1, false, stMatrix, 0)
-            GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uMode"), displayMode)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uMode"), effectiveMode)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uTopOffset"), activeTopOffset)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uLandscapeHorizontal"), userLandscapeHorizontal)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uBlurScale"), effectiveBlurScale)
@@ -3855,6 +4430,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uHomeBlurBrightness"), userHomeBlurBrightness)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uHomeAlpha"), effectiveHomeAlpha)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uHomeUseBlur"), if (canUseAlbumBlurOnHome) 1 else 0)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uHomeUseVideo"), if (useHomeVideoOnHome) 1 else 0)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uTrackFadeAlpha"), fadeAlpha)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uFilmGrainEnabled"), if (userFilmGrainEnabled) 1 else 0)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uGyroParallax"), if (userGyroParallaxEnabled && isEngineVisible) 1 else 0)
@@ -3921,10 +4497,11 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
 
             val effectiveHomeAlpha = if ((lockscreenOnlyMode || homeUseAlbumBlur) && !isPreview) homeTransitionAlpha else 0f
-            val hasMediaForBlur = (displayMode == 2 && hasVideoFrame) || (displayMode == 1 && hasStaticTexture)
+            val hasMusicVideoFrame = (displayMode == 2 && activeVideoRole == VIDEO_ROLE_MUSIC && hasVideoFrame)
+            val hasMediaForBlur = hasMusicVideoFrame || (displayMode == 1 && hasStaticTexture)
 
             val needsBlurForCurrentFrame = when {
-                displayMode == 2 && hasVideoFrame -> (effectiveHomeAlpha < 1f || forceBlurPass || (homeUseAlbumBlur && !hasValidBlurTexture))
+                hasMusicVideoFrame -> (effectiveHomeAlpha < 1f || forceBlurPass || (homeUseAlbumBlur && !hasValidBlurTexture))
                 displayMode == 1 && hasStaticTexture -> (!hasValidBlurTexture || forceBlurPass)
                 else -> false
             }
@@ -4104,8 +4681,9 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
 
             val canUseAlbumBlurOnHome = homeUseAlbumBlur && hasReadyHomeBlur() && (displayMode == 1 || displayMode == 2)
+            val canUseHomeVideoOnHome = (activeVideoRole == VIDEO_ROLE_HOME) && hasHomeVideoFrame && !canUseAlbumBlurOnHome
 
-            if (effectiveHomeAlpha >= 1f && !canUseAlbumBlurOnHome && !hasHomeTexture && !hasStaticTexture) {
+            if (effectiveHomeAlpha >= 1f && !canUseAlbumBlurOnHome && !canUseHomeVideoOnHome && !hasHomeTexture && !hasStaticTexture) {
                 drawInitialBackground()
                 return
             }
@@ -4120,6 +4698,10 @@ class BlurVideoWallpaperService : WallpaperService() {
                     }
                 }
                 if (displayMode == 2 && !hasVideoFrame && effectiveHomeAlpha <= 0f) {
+                    return
+                }
+                if (displayMode == 3 && !hasVideoFrame && !hasStaticTexture && effectiveHomeAlpha <= 0f) {
+                    drawInitialBackground()
                     return
                 }
             }
@@ -4187,6 +4769,22 @@ class BlurVideoWallpaperService : WallpaperService() {
         const val KEY_FILM_GRAIN_ENABLED = "film_grain_enabled"
         const val KEY_GYRO_PARALLAX_ENABLED = "gyro_parallax_enabled"
         const val KEY_GYRO_PARALLAX_INTENSITY = "gyro_parallax_intensity"
+        const val KEY_DEFAULT_WALLPAPER_IS_VIDEO = "default_wallpaper_is_video"
+        const val DEFAULT_WALLPAPER_VIDEO_NAME = "default_wallpaper_video.mp4"
+        const val DEFAULT_WALLPAPER_VIDEO_THUMB_NAME = "default_wallpaper_video_thumb.jpg"
+
+        const val KEY_HOME_WALLPAPER_IS_VIDEO = "home_wallpaper_is_video"
+        const val HOME_WALLPAPER_VIDEO_NAME = "home_wallpaper_video.mp4"
+        const val HOME_WALLPAPER_VIDEO_THUMB_NAME = "home_wallpaper_video_thumb.jpg"
+
+        const val KEY_HOME_BLUR_WALLPAPER_IS_VIDEO = "home_blur_wallpaper_is_video"
+        const val HOME_BLUR_WALLPAPER_VIDEO_NAME = "home_blur_wallpaper_video.mp4"
+        const val HOME_BLUR_WALLPAPER_VIDEO_THUMB_NAME = "home_blur_wallpaper_video_thumb.jpg"
+
+        private const val VIDEO_ROLE_NONE = 0
+        private const val VIDEO_ROLE_MUSIC = 1
+        private const val VIDEO_ROLE_STANDBY = 2
+        private const val VIDEO_ROLE_HOME = 3
 
         private val videoCacheLock = Any()
 
@@ -4320,6 +4918,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             uniform float uHomeBlurBrightness;
             uniform float uHomeAlpha;
             uniform int uHomeUseBlur;
+            uniform int uHomeUseVideo;
             uniform float uTrackFadeAlpha;
             uniform int uFilmGrainEnabled;
             uniform int uGyroParallax;
@@ -4625,6 +5224,24 @@ class BlurVideoWallpaperService : WallpaperService() {
                 return clamp(sharpened, 0.0, 1.0);
             }
 
+            vec4 sampleOesCenterCrop(vec2 videoSize, float screenY) {
+                float imgAspect = videoSize.x / max(videoSize.y, 1.0);
+                float screenAspect = uResolution.x / max(uResolution.y, 1.0);
+                vec2 uv = vec2(vTexCoord.x, screenY);
+
+                if (screenAspect > imgAspect) {
+                    float scaleY = imgAspect / screenAspect;
+                    uv.y = (uv.y - 0.5) * scaleY + 0.5;
+                } else {
+                    float scaleX = screenAspect / imgAspect;
+                    uv.x = (uv.x - 0.5) * scaleX + 0.5;
+                }
+
+                vec2 glUv = vec2(clamp(uv.x, 0.0, 1.0), 1.0 - clamp(uv.y, 0.0, 1.0));
+                vec2 transformed = (uSTMatrix * vec4(glUv, 0.0, 1.0)).xy;
+                return texture2D(sOesTexture, transformed);
+            }
+
             vec4 computeHomeLayerColor(float screenY) {
                 if (uHomeUseBlur == 1) {
                     float mediaAspect = uVideoSize.x / max(uVideoSize.y, 1.0);
@@ -4643,6 +5260,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                     }
 
                     return sampleHomeDiffusion(homeBlurUv, screenY);
+                } else if (uHomeUseVideo == 1) {
+                    return sampleOesCenterCrop(uVideoSize, screenY);
                 } else {
                     return sampleSharpenedStatic(sHomeTexture, uHomeSize, screenY);
                 }
@@ -4664,6 +5283,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                     float lockGrain = 0.0;
                     if (uMode == 0) {
                         lockColor = sampleSharpenedStatic(sStaticTexture, uVideoSize, screenY);
+                    } else if (uMode == 3) {
+                        lockColor = sampleOesCenterCrop(uVideoSize, screenY);
                     } else if (uResolution.x > uResolution.y) {
                         // MODO PAISAGEM / TABLET: altura fixa em 100%, enquadramento SEMPRE 1:1 e blur espelhado nas laterais
                         float screenAspect = uResolution.x / max(uResolution.y, 1.0);

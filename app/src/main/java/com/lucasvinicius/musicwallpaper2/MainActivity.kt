@@ -40,11 +40,13 @@ import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.media.ExifInterface
 import android.media.MediaMetadata
+import android.media.MediaMetadataRetriever
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
@@ -282,7 +284,11 @@ class MainActivity : AppCompatActivity() {
     private val pickHomeBlurImageRequest = 1003
     private val exportSettingsRequest = 1004
     private val importSettingsRequest = 1005
+    private val pickLockscreenVideoRequest = 1006
+    private val pickHomeVideoRequest = 1007
+    private val pickHomeBlurVideoRequest = 1008
     private val requestPostNotificationsCode = 2001
+    private val maxStandbyVideoBytes = 50L * 1024L * 1024L
 
     private val githubOwner = "lviniciuss-maker"
     private val githubRepo = "MusicWallpaper-v2"
@@ -1834,9 +1840,27 @@ class MainActivity : AppCompatActivity() {
         photoRow.addView(previewImageView)
         photoRow.addView(statusText)
 
-        val btnPickImage = createSecondaryButton(getString(R.string.btn_pick_photo)).apply {
+        val standbyButtonsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val btnPickImage = createSecondaryButton(getString(R.string.btn_pick_standby_photo)).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
             setOnClickListener { pickImage(pickLockscreenImageRequest) }
         }
+
+        val btnPickVideo = createSecondaryButton(getString(R.string.btn_pick_standby_video)).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6)
+            }
+            setOnClickListener { pickVideo(pickLockscreenVideoRequest) }
+        }
+
+        standbyButtonsRow.addView(btnPickImage)
+        standbyButtonsRow.addView(btnPickVideo)
 
         pauseDelayContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2038,14 +2062,32 @@ class MainActivity : AppCompatActivity() {
         homeBlurPhotoRow.addView(homeBlurPreviewImageView)
         homeBlurPhotoRow.addView(homeBlurStatusText)
 
-        val btnPickHomeBlurImage = createSecondaryButton(getString(R.string.btn_pick_home_blur_photo)).apply {
+        val homeBlurButtonsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val btnPickHomeBlurImage = createSecondaryButton(getString(R.string.btn_pick_standby_photo)).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
             setOnClickListener { pickImage(pickHomeBlurImageRequest) }
         }
+
+        val btnPickHomeBlurVideo = createSecondaryButton(getString(R.string.btn_pick_standby_video)).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6)
+            }
+            setOnClickListener { pickVideo(pickHomeBlurVideoRequest) }
+        }
+
+        homeBlurButtonsRow.addView(btnPickHomeBlurImage)
+        homeBlurButtonsRow.addView(btnPickHomeBlurVideo)
 
         homeBlurPhotoContainer?.addView(homeBlurBrightSlider.container)
         homeBlurPhotoContainer?.addView(homeBlurSectionTitle)
         homeBlurPhotoContainer?.addView(homeBlurPhotoRow)
-        homeBlurPhotoContainer?.addView(btnPickHomeBlurImage)
+        homeBlurPhotoContainer?.addView(homeBlurButtonsRow)
 
         homePhotoContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2098,17 +2140,35 @@ class MainActivity : AppCompatActivity() {
         homePhotoRow.addView(homePreviewImageView)
         homePhotoRow.addView(homeStatusText)
 
-        val btnPickHomeImage = createSecondaryButton(getString(R.string.btn_pick_home_photo)).apply {
+        val homeButtonsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val btnPickHomeImage = createSecondaryButton(getString(R.string.btn_pick_standby_photo)).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
             setOnClickListener { pickImage(pickHomeImageRequest) }
         }
 
+        val btnPickHomeVideo = createSecondaryButton(getString(R.string.btn_pick_standby_video)).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6)
+            }
+            setOnClickListener { pickVideo(pickHomeVideoRequest) }
+        }
+
+        homeButtonsRow.addView(btnPickHomeImage)
+        homeButtonsRow.addView(btnPickHomeVideo)
+
         homePhotoContainer?.addView(homeSectionTitle)
         homePhotoContainer?.addView(homePhotoRow)
-        homePhotoContainer?.addView(btnPickHomeImage)
+        homePhotoContainer?.addView(homeButtonsRow)
 
         wallpapersCard.addView(photoDesc)
         wallpapersCard.addView(photoRow)
-        wallpapersCard.addView(btnPickImage)
+        wallpapersCard.addView(standbyButtonsRow)
         wallpapersCard.addView(createSpacer(10))
         wallpapersCard.addView(createThinDivider())
         wallpapersCard.addView(keepLastCoverRow.container)
@@ -2540,6 +2600,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun pickVideo(requestCode: Int) {
+        try {
+            suppressNextAutoUpdateCheck = true
+            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "video/*"
+            }
+            @Suppress("DEPRECATION")
+            startActivityForResult(Intent.createChooser(intent, getString(R.string.chooser_video_title)), requestCode)
+        } catch (_: Exception) {
+            suppressNextAutoUpdateCheck = false
+            Toast.makeText(this, getString(R.string.toast_error_generic), Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun isLiveWallpaperActive(): Boolean {
         return try {
             val info = WallpaperManager.getInstance(this).wallpaperInfo ?: return false
@@ -2725,9 +2799,17 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Throwable) {}
 
             try {
-                val homeFile = File(filesDir, "home_wallpaper.png").takeIf { it.exists() }
+                val prefsPreview = getSharedPreferences("wallpaper_prefs", MODE_PRIVATE)
+                val isHomeVideo = prefsPreview.getBoolean(BlurVideoWallpaperService.KEY_HOME_WALLPAPER_IS_VIDEO, false)
+                val isStandbyVideo = prefsPreview.getBoolean(BlurVideoWallpaperService.KEY_DEFAULT_WALLPAPER_IS_VIDEO, false)
+                val homeVideoThumbFile = File(filesDir, BlurVideoWallpaperService.HOME_WALLPAPER_VIDEO_THUMB_NAME)
+                val videoThumbFile = File(filesDir, BlurVideoWallpaperService.DEFAULT_WALLPAPER_VIDEO_THUMB_NAME)
+                val homeFile = (if (isHomeVideo) homeVideoThumbFile.takeIf { it.exists() } else null)
+                    ?: File(filesDir, "home_wallpaper.png").takeIf { it.exists() }
+                    ?: (if (isStandbyVideo) videoThumbFile.takeIf { it.exists() } else null)
                     ?: File(filesDir, "default_wallpaper.png").takeIf { it.exists() }
                     ?: File(filesDir, "default_wallpaper.jpg").takeIf { it.exists() }
+                    ?: videoThumbFile.takeIf { it.exists() }
 
                 if (homeFile != null) {
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -5229,12 +5311,45 @@ class MainActivity : AppCompatActivity() {
                     exactSubBitmap
                 }
 
-                if (targetFileName == "default_wallpaper.png") {
-                    File(filesDir, "default_wallpaper.jpg").delete()
-                }
                 val destFile = File(filesDir, targetFileName)
-                FileOutputStream(destFile).use { out ->
+                val tmpFile = File(filesDir, "$targetFileName.tmp")
+                FileOutputStream(tmpFile).use { out ->
                     finalBitmapToSave.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    out.flush()
+                }
+                if (destFile.exists() && !tmpFile.renameTo(destFile)) {
+                    destFile.delete()
+                    tmpFile.renameTo(destFile)
+                } else if (!destFile.exists()) {
+                    tmpFile.renameTo(destFile)
+                }
+
+                when (targetFileName) {
+                    "default_wallpaper.png" -> {
+                        File(filesDir, "default_wallpaper.jpg").delete()
+                        File(filesDir, BlurVideoWallpaperService.DEFAULT_WALLPAPER_VIDEO_NAME).delete()
+                        File(filesDir, BlurVideoWallpaperService.DEFAULT_WALLPAPER_VIDEO_THUMB_NAME).delete()
+                        getSharedPreferences("wallpaper_prefs", MODE_PRIVATE)
+                            .edit()
+                            .putBoolean(BlurVideoWallpaperService.KEY_DEFAULT_WALLPAPER_IS_VIDEO, false)
+                            .apply()
+                    }
+                    "home_wallpaper.png" -> {
+                        File(filesDir, BlurVideoWallpaperService.HOME_WALLPAPER_VIDEO_NAME).delete()
+                        File(filesDir, BlurVideoWallpaperService.HOME_WALLPAPER_VIDEO_THUMB_NAME).delete()
+                        getSharedPreferences("wallpaper_prefs", MODE_PRIVATE)
+                            .edit()
+                            .putBoolean(BlurVideoWallpaperService.KEY_HOME_WALLPAPER_IS_VIDEO, false)
+                            .apply()
+                    }
+                    "home_blur_wallpaper.png" -> {
+                        File(filesDir, BlurVideoWallpaperService.HOME_BLUR_WALLPAPER_VIDEO_NAME).delete()
+                        File(filesDir, BlurVideoWallpaperService.HOME_BLUR_WALLPAPER_VIDEO_THUMB_NAME).delete()
+                        getSharedPreferences("wallpaper_prefs", MODE_PRIVATE)
+                            .edit()
+                            .putBoolean(BlurVideoWallpaperService.KEY_HOME_BLUR_WALLPAPER_IS_VIDEO, false)
+                            .apply()
+                    }
                 }
 
                 runOnUiThread {
@@ -5246,8 +5361,174 @@ class MainActivity : AppCompatActivity() {
                     })
                 }
             } catch (e: Throwable) {
+                try {
+                    File(filesDir, "$targetFileName.tmp").delete()
+                } catch (_: Throwable) {}
                 runOnUiThread {
                     Toast.makeText(this, "${getString(R.string.toast_error_generic)}: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun queryUriFileSize(uri: Uri): Long {
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0 && !cursor.isNull(idx)) {
+                        val size = cursor.getLong(idx)
+                        if (size > 0L) return size
+                    }
+                }
+            }
+        } catch (_: Throwable) {}
+        try {
+            contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                if (afd.length > 0L) return afd.length
+            }
+        } catch (_: Throwable) {}
+        return -1L
+    }
+
+    private fun saveVideoWallpaperFromUri(
+        uri: Uri,
+        targetVideoName: String,
+        targetThumbName: String,
+        isVideoPrefKey: String,
+        legacyPhotoNames: List<String>
+    ) {
+        Toast.makeText(this, getString(R.string.toast_video_processing), Toast.LENGTH_SHORT).show()
+        thread {
+            val destVideoFile = File(filesDir, targetVideoName)
+            val tmpVideoFile = File(filesDir, "$targetVideoName.tmp")
+            val destThumbFile = File(filesDir, targetThumbName)
+            val tmpThumbFile = File(filesDir, "$targetThumbName.tmp")
+
+            try {
+                // 1. Checagem rápida de tamanho antes de copiar (limite de 50 MB)
+                val declaredSize = queryUriFileSize(uri)
+                if (declaredSize > maxStandbyVideoBytes) {
+                    runOnUiThread {
+                        Toast.makeText(this, getString(R.string.toast_video_too_large), Toast.LENGTH_LONG).show()
+                    }
+                    return@thread
+                }
+
+                // 2. Cópia atômica com trava rígida de 50 MB durante o streaming
+                var totalCopied = 0L
+                val inputStream = contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("InputStream null")
+
+                inputStream.use { input ->
+                    FileOutputStream(tmpVideoFile).use { out ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            totalCopied += read
+                            if (totalCopied > maxStandbyVideoBytes) {
+                                out.close()
+                                tmpVideoFile.delete()
+                                runOnUiThread {
+                                    Toast.makeText(this, getString(R.string.toast_video_too_large), Toast.LENGTH_LONG).show()
+                                }
+                                return@thread
+                            }
+                            out.write(buffer, 0, read)
+                        }
+                        out.flush()
+                    }
+                }
+
+                if (totalCopied <= 0L || !tmpVideoFile.exists()) {
+                    tmpVideoFile.delete()
+                    runOnUiThread {
+                        Toast.makeText(this, getString(R.string.toast_video_invalid), Toast.LENGTH_LONG).show()
+                    }
+                    return@thread
+                }
+
+                // 3. Valida o vídeo e extrai o 1º frame como miniatura e fallback de Economia de Bateria
+                val extractedFrame: Bitmap? = run {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(tmpVideoFile.absolutePath)
+                        retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?: retriever.getFrameAtTime(-1L)
+                    } catch (_: Throwable) {
+                        null
+                    } finally {
+                        try {
+                            retriever.release()
+                        } catch (_: Throwable) {}
+                    }
+                }
+
+                if (extractedFrame == null || extractedFrame.width <= 0 || extractedFrame.height <= 0) {
+                    tmpVideoFile.delete()
+                    runOnUiThread {
+                        Toast.makeText(this, getString(R.string.toast_video_invalid), Toast.LENGTH_LONG).show()
+                    }
+                    return@thread
+                }
+
+                val maxThumbDim = 1920
+                val longestSide = max(extractedFrame.width, extractedFrame.height)
+                val thumbToSave = if (longestSide > maxThumbDim) {
+                    val scale = maxThumbDim.toFloat() / longestSide
+                    Bitmap.createScaledBitmap(
+                        extractedFrame,
+                        (extractedFrame.width * scale).toInt().coerceAtLeast(1),
+                        (extractedFrame.height * scale).toInt().coerceAtLeast(1),
+                        true
+                    )
+                } else {
+                    extractedFrame
+                }
+
+                FileOutputStream(tmpThumbFile).use { out ->
+                    thumbToSave.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                    out.flush()
+                }
+                if (destThumbFile.exists() && !tmpThumbFile.renameTo(destThumbFile)) {
+                    destThumbFile.delete()
+                    tmpThumbFile.renameTo(destThumbFile)
+                } else if (!destThumbFile.exists()) {
+                    tmpThumbFile.renameTo(destThumbFile)
+                }
+
+                // 4. Promove o vídeo validado de forma atômica e ativa o modo vídeo
+                if (destVideoFile.exists() && !tmpVideoFile.renameTo(destVideoFile)) {
+                    destVideoFile.delete()
+                    tmpVideoFile.renameTo(destVideoFile)
+                } else if (!destVideoFile.exists()) {
+                    tmpVideoFile.renameTo(destVideoFile)
+                }
+
+                // Limpa a foto correspondente antiga para liberar espaço e manter o último escolhido ativo
+                for (oldPhoto in legacyPhotoNames) {
+                    File(filesDir, oldPhoto).delete()
+                }
+
+                getSharedPreferences("wallpaper_prefs", MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(isVideoPrefKey, true)
+                    .apply()
+
+                runOnUiThread {
+                    updatePhotoStatusUI()
+                    loadLatestCachedCoverForPreview()
+                    Toast.makeText(this, getString(R.string.toast_video_saved), Toast.LENGTH_SHORT).show()
+                    sendBroadcast(Intent("com.lucasvinicius.musicwallpaper2.ACTION_DEFAULT_WALLPAPER_UPDATED").apply {
+                        setPackage(packageName)
+                    })
+                }
+            } catch (e: Throwable) {
+                try { tmpVideoFile.delete() } catch (_: Throwable) {}
+                try { tmpThumbFile.delete() } catch (_: Throwable) {}
+                runOnUiThread {
+                    Toast.makeText(this, getString(R.string.toast_video_invalid), Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -5514,62 +5795,131 @@ class MainActivity : AppCompatActivity() {
             val uri = data?.data ?: return
             when (requestCode) {
                 pickLockscreenImageRequest -> showCropDialogForUri(uri, "default_wallpaper.png")
+                pickLockscreenVideoRequest -> saveVideoWallpaperFromUri(
+                    uri = uri,
+                    targetVideoName = BlurVideoWallpaperService.DEFAULT_WALLPAPER_VIDEO_NAME,
+                    targetThumbName = BlurVideoWallpaperService.DEFAULT_WALLPAPER_VIDEO_THUMB_NAME,
+                    isVideoPrefKey = BlurVideoWallpaperService.KEY_DEFAULT_WALLPAPER_IS_VIDEO,
+                    legacyPhotoNames = listOf("default_wallpaper.png", "default_wallpaper.jpg")
+                )
                 pickHomeImageRequest -> showCropDialogForUri(uri, "home_wallpaper.png")
+                pickHomeVideoRequest -> saveVideoWallpaperFromUri(
+                    uri = uri,
+                    targetVideoName = BlurVideoWallpaperService.HOME_WALLPAPER_VIDEO_NAME,
+                    targetThumbName = BlurVideoWallpaperService.HOME_WALLPAPER_VIDEO_THUMB_NAME,
+                    isVideoPrefKey = BlurVideoWallpaperService.KEY_HOME_WALLPAPER_IS_VIDEO,
+                    legacyPhotoNames = listOf("home_wallpaper.png")
+                )
                 pickHomeBlurImageRequest -> showCropDialogForUri(uri, "home_blur_wallpaper.png")
+                pickHomeBlurVideoRequest -> saveVideoWallpaperFromUri(
+                    uri = uri,
+                    targetVideoName = BlurVideoWallpaperService.HOME_BLUR_WALLPAPER_VIDEO_NAME,
+                    targetThumbName = BlurVideoWallpaperService.HOME_BLUR_WALLPAPER_VIDEO_THUMB_NAME,
+                    isVideoPrefKey = BlurVideoWallpaperService.KEY_HOME_BLUR_WALLPAPER_IS_VIDEO,
+                    legacyPhotoNames = listOf("home_blur_wallpaper.png")
+                )
                 exportSettingsRequest -> exportSettingsToUri(uri)
                 importSettingsRequest -> importSettingsFromUri(uri)
             }
         }
     }
 
+    private fun decodeSmallThumbnail(file: File): Bitmap? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            var sample = 1
+            val maxDim = max(bounds.outWidth, bounds.outHeight)
+            while (maxDim / sample > 360) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun updatePhotoStatusUI() {
+        val prefs = getSharedPreferences("wallpaper_prefs", MODE_PRIVATE)
+        val videoFile = File(filesDir, BlurVideoWallpaperService.DEFAULT_WALLPAPER_VIDEO_NAME)
+        val videoThumbFile = File(filesDir, BlurVideoWallpaperService.DEFAULT_WALLPAPER_VIDEO_THUMB_NAME)
+        val isVideoActive = prefs.getBoolean(BlurVideoWallpaperService.KEY_DEFAULT_WALLPAPER_IS_VIDEO, false) &&
+                videoFile.exists() && videoFile.length() > 0L
+
         val pngFile = File(filesDir, "default_wallpaper.png")
         val jpgFile = File(filesDir, "default_wallpaper.jpg")
-        val activeLockFile = when {
+        val activeLockThumbFile = when {
+            isVideoActive && videoThumbFile.exists() -> videoThumbFile
             pngFile.exists() -> pngFile
             jpgFile.exists() -> jpgFile
+            videoThumbFile.exists() -> videoThumbFile
             else -> null
         }
 
-        if (activeLockFile != null) {
+        if (isVideoActive) {
+            val sizeMb = String.format(Locale.US, "%.1f MB", videoFile.length() / (1024.0 * 1024.0))
+            statusText?.text = getString(R.string.status_video_ok, sizeMb)
+            if (videoThumbFile.exists()) {
+                previewImageView?.setImageBitmap(decodeSmallThumbnail(videoThumbFile))
+            } else {
+                previewImageView?.setImageDrawable(null)
+            }
+        } else if (activeLockThumbFile != null) {
             statusText?.text = getString(R.string.status_photo_ok)
-            val thumbOpts = BitmapFactory.Options().apply { inSampleSize = 4 }
-            val thumb = BitmapFactory.decodeFile(activeLockFile.absolutePath, thumbOpts)
-            previewImageView?.setImageBitmap(thumb)
+            previewImageView?.setImageBitmap(decodeSmallThumbnail(activeLockThumbFile))
         } else {
             statusText?.text = getString(R.string.status_photo_none)
             previewImageView?.setImageDrawable(null)
         }
 
+        val homeBlurVideoFile = File(filesDir, BlurVideoWallpaperService.HOME_BLUR_WALLPAPER_VIDEO_NAME)
+        val homeBlurVideoThumbFile = File(filesDir, BlurVideoWallpaperService.HOME_BLUR_WALLPAPER_VIDEO_THUMB_NAME)
+        val isHomeBlurVideoActive = prefs.getBoolean(BlurVideoWallpaperService.KEY_HOME_BLUR_WALLPAPER_IS_VIDEO, false) &&
+                homeBlurVideoFile.exists() && homeBlurVideoFile.length() > 0L
+
         val homeBlurPngFile = File(filesDir, "home_blur_wallpaper.png")
-        if (homeBlurPngFile.exists()) {
+        if (isHomeBlurVideoActive) {
+            val sizeMb = String.format(Locale.US, "%.1f MB", homeBlurVideoFile.length() / (1024.0 * 1024.0))
+            homeBlurStatusText?.text = getString(R.string.status_home_blur_video_ok, sizeMb)
+            if (homeBlurVideoThumbFile.exists()) {
+                homeBlurPreviewImageView?.setImageBitmap(decodeSmallThumbnail(homeBlurVideoThumbFile))
+            } else {
+                homeBlurPreviewImageView?.setImageDrawable(null)
+            }
+        } else if (homeBlurPngFile.exists()) {
             homeBlurStatusText?.text = getString(R.string.status_home_blur_photo_ok)
-            val thumbOpts = BitmapFactory.Options().apply { inSampleSize = 4 }
-            val thumb = BitmapFactory.decodeFile(homeBlurPngFile.absolutePath, thumbOpts)
-            homeBlurPreviewImageView?.setImageBitmap(thumb)
+            homeBlurPreviewImageView?.setImageBitmap(decodeSmallThumbnail(homeBlurPngFile))
         } else {
             homeBlurStatusText?.text = getString(R.string.status_home_photo_none)
-            if (activeLockFile != null) {
-                val thumbOpts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                val thumb = BitmapFactory.decodeFile(activeLockFile.absolutePath, thumbOpts)
-                homeBlurPreviewImageView?.setImageBitmap(thumb)
+            if (activeLockThumbFile != null) {
+                homeBlurPreviewImageView?.setImageBitmap(decodeSmallThumbnail(activeLockThumbFile))
             } else {
                 homeBlurPreviewImageView?.setImageDrawable(null)
             }
         }
 
+        val homeVideoFile = File(filesDir, BlurVideoWallpaperService.HOME_WALLPAPER_VIDEO_NAME)
+        val homeVideoThumbFile = File(filesDir, BlurVideoWallpaperService.HOME_WALLPAPER_VIDEO_THUMB_NAME)
+        val isHomeVideoActive = prefs.getBoolean(BlurVideoWallpaperService.KEY_HOME_WALLPAPER_IS_VIDEO, false) &&
+                homeVideoFile.exists() && homeVideoFile.length() > 0L
+
         val homePngFile = File(filesDir, "home_wallpaper.png")
-        if (homePngFile.exists()) {
+        if (isHomeVideoActive) {
+            val sizeMb = String.format(Locale.US, "%.1f MB", homeVideoFile.length() / (1024.0 * 1024.0))
+            homeStatusText?.text = getString(R.string.status_home_video_ok, sizeMb)
+            if (homeVideoThumbFile.exists()) {
+                homePreviewImageView?.setImageBitmap(decodeSmallThumbnail(homeVideoThumbFile))
+            } else {
+                homePreviewImageView?.setImageDrawable(null)
+            }
+        } else if (homePngFile.exists()) {
             homeStatusText?.text = getString(R.string.status_home_photo_ok)
-            val thumbOpts = BitmapFactory.Options().apply { inSampleSize = 4 }
-            val thumb = BitmapFactory.decodeFile(homePngFile.absolutePath, thumbOpts)
-            homePreviewImageView?.setImageBitmap(thumb)
+            homePreviewImageView?.setImageBitmap(decodeSmallThumbnail(homePngFile))
         } else {
             homeStatusText?.text = getString(R.string.status_home_photo_none)
-            if (activeLockFile != null) {
-                val thumbOpts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                val thumb = BitmapFactory.decodeFile(activeLockFile.absolutePath, thumbOpts)
-                homePreviewImageView?.setImageBitmap(thumb)
+            if (activeLockThumbFile != null) {
+                homePreviewImageView?.setImageBitmap(decodeSmallThumbnail(activeLockThumbFile))
             } else {
                 homePreviewImageView?.setImageDrawable(null)
             }

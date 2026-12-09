@@ -110,12 +110,20 @@
     <string name="toast_reload_current_track_started">Cache da faixa atual limpo. Buscando nova capa…</string>
 
     <string name="card_photo_title">Papéis de Parede (Bloqueio e Inicial)</string>
-    <string name="card_photo_desc">A foto de espera da tela de bloqueio é exibida automaticamente após pausar a música.</string>
+    <string name="card_photo_desc">A foto ou vídeo de espera (até 50 MB) é exibido automaticamente após pausar a música.</string>
     <string name="btn_pick_photo">Escolher Foto da Tela de Bloqueio</string>
-    <string name="status_photo_ok">✅ Foto da tela de bloqueio ativa</string>
-    <string name="status_photo_none">ℹ️ Nenhuma foto escolhida ainda</string>
+    <string name="btn_pick_standby_photo">🖼️ Escolher Foto</string>
+    <string name="btn_pick_standby_video">🎬 Escolher Vídeo</string>
+    <string name="status_photo_ok">✅ Foto de espera ativa</string>
+    <string name="status_video_ok">🎬 Vídeo de espera ativo (%1$s)</string>
+    <string name="status_photo_none">ℹ️ Nenhuma foto ou vídeo de espera escolhido ainda</string>
     <string name="chooser_title">Escolha uma foto</string>
+    <string name="chooser_video_title">Escolha um vídeo (máx. 50 MB)</string>
     <string name="toast_photo_saved">Papel de parede salvo com sucesso!</string>
+    <string name="toast_video_processing">Preparando vídeo de espera…</string>
+    <string name="toast_video_saved">Vídeo de espera salvo com sucesso!</string>
+    <string name="toast_video_too_large">O vídeo ultrapassa o limite de 50 MB. Escolha um arquivo menor.</string>
+    <string name="toast_video_invalid">Não foi possível ler ou decodificar este arquivo de vídeo.</string>
 
     <string name="pause_delay_title">Tempo de espera ao pausar</string>
     <string name="chk_keep_cover_title">Manter última capa quando a música parar</string>
@@ -127,12 +135,14 @@
     <string name="chk_home_blur_title">Usar difusão (Blur) da capa na Tela Inicial</string>
     <string name="chk_home_blur_desc">Preenche a Tela Inicial com o efeito difuso suavizado da capa do álbum atual, sem atrapalhar a leitura dos ícones e widgets.</string>
     <string name="home_blur_brightness_format">Brilho da Difusão na Tela Inicial: %1$d%%</string>
-    <string name="home_blur_photo_section_title">Foto da Tela Inicial (quando a música parar)</string>
+    <string name="home_blur_photo_section_title">Papel de Parede da Tela Inicial (quando a música parar)</string>
     <string name="btn_pick_home_blur_photo">Escolher Foto de Espera da Tela Inicial</string>
     <string name="status_home_blur_photo_ok">✅ Foto de espera da tela inicial ativa</string>
+    <string name="status_home_blur_video_ok">🎬 Vídeo de espera da tela inicial ativo (%1$s)</string>
     <string name="btn_pick_home_photo">Escolher Foto da Tela Inicial</string>
     <string name="status_home_photo_ok">✅ Foto da tela inicial personalizada ativa</string>
-    <string name="status_home_photo_none">ℹ️ Usando a foto de espera como padrão</string>
+    <string name="status_home_video_ok">🎬 Vídeo da tela inicial personalizado ativo (%1$s)</string>
+    <string name="status_home_photo_none">ℹ️ Usando o papel de parede de espera como padrão</string>
 
     <string name="card_pos_title">Ajustes da Capa e Blur</string>
     <string name="preview_caption">Prévia da Tela de Bloqueio</string>

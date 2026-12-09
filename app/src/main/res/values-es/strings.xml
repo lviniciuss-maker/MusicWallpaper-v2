@@ -110,12 +110,20 @@
     <string name="toast_reload_current_track_started">Caché de esta canción borrada. Buscando portada…</string>
 
     <string name="card_photo_title">Fondos de Espera y Pantalla de Inicio</string>
-    <string name="card_photo_desc">La foto de espera de la pantalla de bloqueo se muestra automáticamente al pausar la música.</string>
+    <string name="card_photo_desc">Tu foto o video de espera (hasta 50 MB) se muestra automáticamente al pausar la música.</string>
     <string name="btn_pick_photo">Elegir Foto de Pantalla de Bloqueo</string>
-    <string name="status_photo_ok">✅ Foto personalizada de bloqueo activa</string>
-    <string name="status_photo_none">ℹ️ Aún no se ha elegido una foto de bloqueo</string>
+    <string name="btn_pick_standby_photo">🖼️ Elegir Foto</string>
+    <string name="btn_pick_standby_video">🎬 Elegir Video</string>
+    <string name="status_photo_ok">✅ Foto de espera activa</string>
+    <string name="status_video_ok">🎬 Video de espera activo (%1$s)</string>
+    <string name="status_photo_none">ℹ️ Aún no se ha elegido una foto o video de espera</string>
     <string name="chooser_title">Selecciona una foto de fondo</string>
+    <string name="chooser_video_title">Selecciona un video de fondo (máx. 50 MB)</string>
     <string name="toast_photo_saved">¡Fondo de pantalla guardado con éxito!</string>
+    <string name="toast_video_processing">Preparando video de espera…</string>
+    <string name="toast_video_saved">¡Video de espera guardado con éxito!</string>
+    <string name="toast_video_too_large">El video supera el límite de 50 MB. Elige un archivo más pequeño.</string>
+    <string name="toast_video_invalid">No se pudo leer ni decodificar este archivo de video.</string>
 
     <string name="pause_delay_title">Tiempo de espera al pausar</string>
     <string name="chk_keep_cover_title">Mantener la última portada al pausar</string>
@@ -127,12 +135,14 @@
     <string name="chk_home_blur_title">Usar difusión (Blur) de la portada en Inicio</string>
     <string name="chk_home_blur_desc">Rellena la Pantalla de Inicio con un desenfoque gaussiano suave y atenuado de la portada actual para facilitar la lectura de iconos.</string>
     <string name="home_blur_brightness_format">Brillo de Difusión en Inicio: %1$d%%</string>
-    <string name="home_blur_photo_section_title">Foto de Pantalla de Inicio (sin música)</string>
+    <string name="home_blur_photo_section_title">Fondo de Pantalla de Inicio (sin música)</string>
     <string name="btn_pick_home_blur_photo">Elegir Foto de Espera de Inicio</string>
     <string name="status_home_blur_photo_ok">✅ Foto de espera de inicio activa</string>
+    <string name="status_home_blur_video_ok">🎬 Video de espera de inicio activo (%1$s)</string>
     <string name="btn_pick_home_photo">Elegir Foto de Pantalla de Inicio</string>
     <string name="status_home_photo_ok">✅ Foto personalizada de inicio activa</string>
-    <string name="status_home_photo_none">ℹ️ Usando la foto de bloqueo como respaldo</string>
+    <string name="status_home_video_ok">🎬 Video personalizado de inicio activo (%1$s)</string>
+    <string name="status_home_photo_none">ℹ️ Usando el fondo de espera como respaldo</string>
 
     <string name="card_pos_title">Ajustes de Portada y Blur</string>
     <string name="preview_caption">Vista Previa de Pantalla de Bloqueo</string>

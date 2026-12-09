@@ -110,12 +110,20 @@
     <string name="toast_reload_current_track_started">Current track cache cleared. Fetching artwork…</string>
 
     <string name="card_photo_title">Standby &amp; Home Wallpapers</string>
-    <string name="card_photo_desc">Lockscreen standby photo is displayed automatically after music is paused.</string>
+    <string name="card_photo_desc">Your standby photo or video (up to 50 MB) is displayed automatically after music is paused.</string>
     <string name="btn_pick_photo">Choose Lockscreen Standby Photo</string>
-    <string name="status_photo_ok">✅ Custom lockscreen photo active</string>
-    <string name="status_photo_none">ℹ️ No custom lockscreen photo selected yet</string>
+    <string name="btn_pick_standby_photo">🖼️ Choose Photo</string>
+    <string name="btn_pick_standby_video">🎬 Choose Video</string>
+    <string name="status_photo_ok">✅ Custom standby photo active</string>
+    <string name="status_video_ok">🎬 Custom standby video active (%1$s)</string>
+    <string name="status_photo_none">ℹ️ No custom standby photo or video selected yet</string>
     <string name="chooser_title">Select a wallpaper photo</string>
+    <string name="chooser_video_title">Select a wallpaper video (max 50 MB)</string>
     <string name="toast_photo_saved">Wallpaper photo saved successfully!</string>
+    <string name="toast_video_processing">Preparing standby video…</string>
+    <string name="toast_video_saved">Standby video saved successfully!</string>
+    <string name="toast_video_too_large">Video exceeds the 50 MB limit. Please choose a smaller file.</string>
+    <string name="toast_video_invalid">Could not read or decode this video file.</string>
 
     <string name="pause_delay_title">Standby delay after pausing</string>
     <string name="chk_keep_cover_title">Keep last album cover when paused</string>
@@ -127,12 +135,14 @@
     <string name="chk_home_blur_title">Use diffused album blur on Home Screen</string>
     <string name="chk_home_blur_desc">Fills your Home Screen with a soft, darkened Gaussian blur of the current album cover for clean icon readability.</string>
     <string name="home_blur_brightness_format">Home Diffusion Brightness: %1$d%%</string>
-    <string name="home_blur_photo_section_title">Home Screen Photo (when music stops)</string>
+    <string name="home_blur_photo_section_title">Home Screen Standby Wallpaper (when music stops)</string>
     <string name="btn_pick_home_blur_photo">Choose Home Screen Standby Photo</string>
     <string name="status_home_blur_photo_ok">✅ Custom home standby photo active</string>
+    <string name="status_home_blur_video_ok">🎬 Custom home standby video active (%1$s)</string>
     <string name="btn_pick_home_photo">Choose Home Screen Photo</string>
     <string name="status_home_photo_ok">✅ Custom home screen photo active</string>
-    <string name="status_home_photo_none">ℹ️ Using lockscreen standby photo as fallback</string>
+    <string name="status_home_video_ok">🎬 Custom home screen video active (%1$s)</string>
+    <string name="status_home_photo_none">ℹ️ Using standby wallpaper as fallback</string>
 
     <string name="card_pos_title">Artwork &amp; Blur Adjustments</string>
     <string name="preview_caption">Live Lockscreen Preview</string>
