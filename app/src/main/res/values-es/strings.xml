@@ -98,6 +98,11 @@
     <string name="chk_pixel_colors_title">Colores Dinámicos del Sistema (Exclusivo Pixel 7+)</string>
     <string name="chk_pixel_colors_desc">Extrae los colores Material You de la portada solo en la Pantalla de Bloqueo (intervalo de 60s para proteger la CPU).</string>
 
+    <string name="cache_limit_title">Límite de Caché de Portadas</string>
+    <string name="cache_limit_desc">Espacio máximo en disco para portadas animadas (.m3u8) y estáticas. Al reducirlo, solo se eliminan los elementos más antiguos.</string>
+    <string name="cache_limit_200mb">200 MB</string>
+    <string name="cache_limit_1gb">1 GB</string>
+    <string name="cache_limit_5gb">5 GB</string>
     <string name="btn_clear_cache">🗑️ Limpiar Caché de Portadas (%1$s)</string>
     <string name="toast_cache_cleared">¡Caché de portadas limpiada!</string>
 
@@ -128,12 +133,23 @@
     <string name="pause_delay_title">Tiempo de espera al pausar</string>
     <string name="chk_keep_cover_title">Mantener la última portada al pausar</string>
     <string name="chk_keep_cover_desc">Ignora el fondo de espera cuando la música se detiene y mantiene activa la última portada en la Pantalla de Bloqueo.</string>
+    <string name="chk_pause_cover_on_pause_title">Pausar portada animada al pausar la música</string>
+    <string name="chk_pause_cover_on_pause_desc">Congela el video de la portada animada (.m3u8) en el fotograma actual mientras la música esté pausada y lo reanuda al reproducir.</string>
 
     <string name="chk_lockscreen_only_title">Mostrar música solo en la Pantalla de Bloqueo</string>
     <string name="chk_lockscreen_only_desc">Úsalo solo si tu dispositivo no permite aplicar MusicWallpaper únicamente en la pantalla de bloqueo. Elige una foto abajo y aplícalo en \"Pantalla de inicio y bloqueo\".</string>
     <string name="home_photo_section_title">Apariencia de la Pantalla de Inicio</string>
     <string name="chk_home_blur_title">Usar difusión (Blur) de la portada en Inicio</string>
     <string name="chk_home_blur_desc">Rellena la Pantalla de Inicio con un desenfoque gaussiano suave y atenuado de la portada actual para facilitar la lectura de iconos.</string>
+    <string name="home_blur_style_title">Estilo de difusión</string>
+    <string name="home_blur_style_classic">Clásico</string>
+    <string name="home_blur_style_fluid">Fluido</string>
+    <string name="home_blur_fluid_speed_title">Velocidad del fluido</string>
+    <string name="home_blur_fluid_speed_slow">Lento</string>
+    <string name="home_blur_fluid_speed_medium">Medio</string>
+    <string name="home_blur_fluid_speed_dynamic">Dinámico</string>
+    <string name="chk_home_blur_fluid_frosted_title">Capa de vidrio esmerilado</string>
+    <string name="chk_home_blur_fluid_frosted_desc">Aplica una textura pura de vidrio esmerilado satinado sobre la Difusión de Inicio (Clásico y Fluido) sin blanquear los colores.</string>
     <string name="home_blur_brightness_format">Brillo de Difusión en Inicio: %1$d%%</string>
     <string name="home_blur_photo_section_title">Fondo de Pantalla de Inicio (sin música)</string>
     <string name="btn_pick_home_blur_photo">Elegir Foto de Espera de Inicio</string>

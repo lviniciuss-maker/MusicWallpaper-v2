@@ -98,6 +98,11 @@
     <string name="chk_pixel_colors_title">Cores Dinâmicas da Capa (Exclusivo Pixel 7+)</string>
     <string name="chk_pixel_colors_desc">Extrai as cores Material You da capa apenas na Tela de Bloqueio (intervalo de 1 min para proteger a CPU).</string>
 
+    <string name="cache_limit_title">Limite do Cache de Capas</string>
+    <string name="cache_limit_desc">Espaço máximo em disco para capas animadas (.m3u8) e estáticas. Ao reduzir, apenas os itens mais antigos são removidos.</string>
+    <string name="cache_limit_200mb">200 MB</string>
+    <string name="cache_limit_1gb">1 GB</string>
+    <string name="cache_limit_5gb">5 GB</string>
     <string name="btn_clear_cache">🗑️ Limpar Cache de Capas (%1$s)</string>
     <string name="toast_cache_cleared">Cache de capas limpo com sucesso!</string>
 
@@ -128,12 +133,23 @@
     <string name="pause_delay_title">Tempo de espera ao pausar</string>
     <string name="chk_keep_cover_title">Manter última capa quando a música parar</string>
     <string name="chk_keep_cover_desc">Ignora a foto de espera ao pausar e mantém a última capa (animada ou estática) ativa na Tela de Bloqueio.</string>
+    <string name="chk_pause_cover_on_pause_title">Pausar capa animada ao pausar a música</string>
+    <string name="chk_pause_cover_on_pause_desc">Congela o vídeo da capa animada (.m3u8) no quadro atual enquanto a música estiver pausada e retoma automaticamente ao dar play.</string>
 
     <string name="chk_lockscreen_only_title">Exibir música apenas na Tela de Bloqueio</string>
     <string name="chk_lockscreen_only_desc">Use apenas se seu aparelho não permitir aplicar o MusicWallpaper só na tela de bloqueio. Escolha a foto abaixo e aplique em \"Tela inicial e tela de bloqueio\".</string>
     <string name="home_photo_section_title">Aparência da Tela Inicial</string>
     <string name="chk_home_blur_title">Usar difusão (Blur) da capa na Tela Inicial</string>
     <string name="chk_home_blur_desc">Preenche a Tela Inicial com o efeito difuso suavizado da capa do álbum atual, sem atrapalhar a leitura dos ícones e widgets.</string>
+    <string name="home_blur_style_title">Estilo da difusão</string>
+    <string name="home_blur_style_classic">Clássico</string>
+    <string name="home_blur_style_fluid">Fluido</string>
+    <string name="home_blur_fluid_speed_title">Velocidade do fluido</string>
+    <string name="home_blur_fluid_speed_slow">Lento</string>
+    <string name="home_blur_fluid_speed_medium">Médio</string>
+    <string name="home_blur_fluid_speed_dynamic">Dinâmico</string>
+    <string name="chk_home_blur_fluid_frosted_title">Camada de vidro fosco</string>
+    <string name="chk_home_blur_fluid_frosted_desc">Aplica uma textura pura de vidro fosco acetinado sobre a Difusão da Tela Inicial (Clássico e Fluido) sem esbranquiçar as cores.</string>
     <string name="home_blur_brightness_format">Brilho da Difusão na Tela Inicial: %1$d%%</string>
     <string name="home_blur_photo_section_title">Papel de Parede da Tela Inicial (quando a música parar)</string>
     <string name="btn_pick_home_blur_photo">Escolher Foto de Espera da Tela Inicial</string>

@@ -27,6 +27,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
+import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
@@ -276,6 +277,7 @@ class MainActivity : AppCompatActivity() {
     private var homePreviewImageView: ImageView? = null
 
     private var homeBlurPhotoContainer: LinearLayout? = null
+    private var homeBlurFluidSpeedContainer: LinearLayout? = null
     private var homeBlurStatusText: TextView? = null
     private var homeBlurPreviewImageView: ImageView? = null
 
@@ -591,6 +593,22 @@ class MainActivity : AppCompatActivity() {
             if (it in listOf(6, 8, 10)) it else 6
         }
         var currentHomeBlurBrightness = prefs.getInt("home_blur_brightness_percent", 82).coerceIn(40, 100)
+        var currentHomeBlurFluidEnabled = prefs.getBoolean(
+            BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_ENABLED,
+            false
+        )
+        var currentHomeBlurFluidSpeed = prefs.getInt(
+            BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_SPEED,
+            1
+        ).coerceIn(0, 2)
+        var currentHomeBlurFluidFrosted = prefs.getBoolean(
+            BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_FROSTED,
+            false
+        )
+        var currentCacheLimitMb = prefs.getInt(
+            BlurVideoWallpaperService.KEY_ARTWORK_CACHE_LIMIT_MB,
+            200
+        ).let { if (it in listOf(200, 1024, 5120)) it else 200 }
         val savedUpdateNotif = prefs.getBoolean("update_notifications_enabled", false) && hasPostNotificationsPermission()
 
         var currentSearchMode = if (prefs.contains("search_mode")) {
@@ -604,6 +622,10 @@ class MainActivity : AppCompatActivity() {
         val savedWifiOnlyAnimated = prefs.getBoolean("wifi_only_animated", false)
         val savedPauseOnBatterySaver = prefs.getBoolean("pause_on_battery_saver", true)
         val savedKeepLastCover = prefs.getBoolean("keep_last_cover_on_pause", false)
+        val savedPauseCoverOnMusicPause = prefs.getBoolean(
+            BlurVideoWallpaperService.KEY_PAUSE_COVER_ON_MUSIC_PAUSE,
+            false
+        )
         var currentPauseDelaySec = prefs.getInt("pause_delay_seconds", 5).let {
             if (it in listOf(1, 5, 30, 60)) it else 5
         }
@@ -688,6 +710,8 @@ class MainActivity : AppCompatActivity() {
                 filmGrainEnabled = currentFilmGrainEnabled,
                 isHomeMode = isPreviewHomeMode,
                 homeUseAlbumBlur = currentHomeUseAlbumBlur,
+                homeBlurFluidEnabled = currentHomeBlurFluidEnabled,
+                homeBlurFluidFrosted = currentHomeBlurFluidFrosted,
                 homeBlurBrightnessPercent = currentHomeBlurBrightness,
                 lockscreenOnlyMode = currentLockscreenOnly
             )
@@ -1942,6 +1966,17 @@ class MainActivity : AppCompatActivity() {
             notifySettingsChanged()
         }
 
+        val pauseCoverOnMusicPauseRow = createSwitchRow(
+            title = getString(R.string.chk_pause_cover_on_pause_title),
+            desc = getString(R.string.chk_pause_cover_on_pause_desc),
+            initialChecked = savedPauseCoverOnMusicPause
+        ) { newState ->
+            prefs.edit()
+                .putBoolean(BlurVideoWallpaperService.KEY_PAUSE_COVER_ON_MUSIC_PAUSE, newState)
+                .apply()
+            notifySettingsChanged()
+        }
+
         var lockscreenOnlyRowRef: SwitchRow? = null
         var homeUseBlurRowRef: SwitchRow? = null
 
@@ -2003,6 +2038,151 @@ class MainActivity : AppCompatActivity() {
                 topMargin = dp(8)
             }
         }
+
+        val homeBlurStyleTitleTv = TextView(this).apply {
+            text = getString(R.string.home_blur_style_title)
+            setTextColor(palette.accent)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(2), 0, 0, dp(8))
+        }
+
+        val homeBlurStyleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val homeBlurStyleOptions = listOf(
+            Pair(false, getString(R.string.home_blur_style_classic)),
+            Pair(true, getString(R.string.home_blur_style_fluid))
+        )
+        val homeBlurStyleButtons = mutableListOf<Pair<Boolean, TextView>>()
+
+        fun styleHomeBlurStyleButtons(fluidSelected: Boolean) {
+            for ((isFluidOpt, tv) in homeBlurStyleButtons) {
+                val isSelected = (isFluidOpt == fluidSelected)
+                tv.setTextColor(if (isSelected) palette.accentOnPrimary else palette.bodyText)
+                tv.typeface = if (isSelected) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.DEFAULT
+                tv.background = GradientDrawable().apply {
+                    setColor(if (isSelected) palette.accent else palette.pillUnselectedBg)
+                    cornerRadius = dp(99).toFloat()
+                    if (!isSelected) setStroke(dp(1), palette.pillUnselectedStroke)
+                }
+            }
+        }
+
+        homeBlurStyleOptions.forEachIndexed { idx, (isFluidOpt, label) ->
+            val pill = TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < homeBlurStyleOptions.lastIndex) marginEnd = dp(8)
+                }
+                setOnClickListener {
+                    if (!isPreviewHomeMode) {
+                        isPreviewHomeMode = true
+                    }
+                    if (currentHomeBlurFluidEnabled != isFluidOpt) {
+                        currentHomeBlurFluidEnabled = isFluidOpt
+                        prefs.edit()
+                            .putBoolean(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_ENABLED, isFluidOpt)
+                            .apply()
+                        styleHomeBlurStyleButtons(isFluidOpt)
+                        homeBlurFluidSpeedContainer?.visibility = if (isFluidOpt) View.VISIBLE else View.GONE
+                        notifySettingsChanged()
+                    }
+                    refreshLivePreview()
+                }
+            }
+            homeBlurStyleButtons.add(Pair(isFluidOpt, pill))
+            homeBlurStyleRow.addView(pill)
+        }
+        styleHomeBlurStyleButtons(currentHomeBlurFluidEnabled)
+
+        homeBlurFluidSpeedContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (currentHomeBlurFluidEnabled) View.VISIBLE else View.GONE
+            setPadding(0, dp(10), 0, dp(4))
+        }
+
+        val homeBlurFluidSpeedTitleTv = TextView(this).apply {
+            text = getString(R.string.home_blur_fluid_speed_title)
+            setTextColor(palette.secondaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(2), 0, 0, dp(6))
+        }
+
+        val homeBlurFluidSpeedRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val fluidSpeedOptions = listOf(
+            Pair(0, getString(R.string.home_blur_fluid_speed_slow)),
+            Pair(1, getString(R.string.home_blur_fluid_speed_medium)),
+            Pair(2, getString(R.string.home_blur_fluid_speed_dynamic))
+        )
+        val fluidSpeedButtons = mutableListOf<Pair<Int, TextView>>()
+
+        fun styleHomeBlurFluidSpeedButtons(selectedSpeed: Int) {
+            for ((spd, tv) in fluidSpeedButtons) {
+                val isSelected = (spd == selectedSpeed)
+                tv.setTextColor(if (isSelected) palette.accentOnPrimary else palette.bodyText)
+                tv.typeface = if (isSelected) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.DEFAULT
+                tv.background = GradientDrawable().apply {
+                    setColor(if (isSelected) palette.accent else palette.pillUnselectedBg)
+                    cornerRadius = dp(99).toFloat()
+                    if (!isSelected) setStroke(dp(1), palette.pillUnselectedStroke)
+                }
+            }
+        }
+
+        fluidSpeedOptions.forEachIndexed { idx, (spd, label) ->
+            val pill = TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(dp(6), dp(8), dp(6), dp(8))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < fluidSpeedOptions.lastIndex) marginEnd = dp(6)
+                }
+                setOnClickListener {
+                    if (currentHomeBlurFluidSpeed != spd) {
+                        currentHomeBlurFluidSpeed = spd
+                        prefs.edit()
+                            .putInt(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_SPEED, spd)
+                            .apply()
+                        styleHomeBlurFluidSpeedButtons(spd)
+                        notifySettingsChanged()
+                    }
+                }
+            }
+            fluidSpeedButtons.add(Pair(spd, pill))
+            homeBlurFluidSpeedRow.addView(pill)
+        }
+        styleHomeBlurFluidSpeedButtons(currentHomeBlurFluidSpeed)
+
+        val homeBlurFluidFrostedRow = createSwitchRow(
+            title = getString(R.string.chk_home_blur_fluid_frosted_title),
+            desc = getString(R.string.chk_home_blur_fluid_frosted_desc),
+            initialChecked = currentHomeBlurFluidFrosted
+        ) { newState ->
+            currentHomeBlurFluidFrosted = newState
+            if (!isPreviewHomeMode) {
+                isPreviewHomeMode = true
+            }
+            prefs.edit()
+                .putBoolean(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_FROSTED, newState)
+                .apply()
+            refreshLivePreview()
+            notifySettingsChanged()
+        }
+
+        homeBlurFluidSpeedContainer?.addView(homeBlurFluidSpeedTitleTv)
+        homeBlurFluidSpeedContainer?.addView(homeBlurFluidSpeedRow)
 
         val homeBlurBrightSlider = createSliderCard(
             title = getString(R.string.slider_home_brightness_title),
@@ -2084,6 +2264,12 @@ class MainActivity : AppCompatActivity() {
         homeBlurButtonsRow.addView(btnPickHomeBlurImage)
         homeBlurButtonsRow.addView(btnPickHomeBlurVideo)
 
+        homeBlurPhotoContainer?.addView(homeBlurStyleTitleTv)
+        homeBlurPhotoContainer?.addView(homeBlurStyleRow)
+        homeBlurPhotoContainer?.addView(homeBlurFluidSpeedContainer)
+        homeBlurPhotoContainer?.addView(createSpacer(6))
+        homeBlurPhotoContainer?.addView(homeBlurFluidFrostedRow.container)
+        homeBlurPhotoContainer?.addView(createSpacer(6))
         homeBlurPhotoContainer?.addView(homeBlurBrightSlider.container)
         homeBlurPhotoContainer?.addView(homeBlurSectionTitle)
         homeBlurPhotoContainer?.addView(homeBlurPhotoRow)
@@ -2173,6 +2359,8 @@ class MainActivity : AppCompatActivity() {
         wallpapersCard.addView(createThinDivider())
         wallpapersCard.addView(keepLastCoverRow.container)
         wallpapersCard.addView(pauseDelayContainer)
+        wallpapersCard.addView(createThinDivider())
+        wallpapersCard.addView(pauseCoverOnMusicPauseRow.container)
         wallpapersCard.addView(createThinDivider())
         wallpapersCard.addView(homeUseBlurRow.container)
         wallpapersCard.addView(homeBlurPhotoContainer)
@@ -2400,6 +2588,80 @@ class MainActivity : AppCompatActivity() {
             systemCard.addView(pixelColorsRow.container)
         }
 
+        val cacheLimitTitleTv = TextView(this).apply {
+            text = getString(R.string.cache_limit_title)
+            setTextColor(palette.primaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(2), dp(10), dp(2), dp(2))
+        }
+
+        val cacheLimitDescTv = TextView(this).apply {
+            text = getString(R.string.cache_limit_desc)
+            setTextColor(palette.secondaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(dp(2), 0, dp(2), dp(8))
+        }
+
+        val cacheLimitRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val cacheLimitOptions = listOf(
+            Pair(200, getString(R.string.cache_limit_200mb)),
+            Pair(1024, getString(R.string.cache_limit_1gb)),
+            Pair(5120, getString(R.string.cache_limit_5gb))
+        )
+        val cacheLimitButtons = mutableListOf<Pair<Int, TextView>>()
+
+        fun styleCacheLimitButtons(selectedMb: Int) {
+            for ((mb, tv) in cacheLimitButtons) {
+                val isSelected = (mb == selectedMb)
+                tv.setTextColor(if (isSelected) palette.accentOnPrimary else palette.bodyText)
+                tv.typeface = if (isSelected) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.DEFAULT
+                tv.background = GradientDrawable().apply {
+                    setColor(if (isSelected) palette.accent else palette.pillUnselectedBg)
+                    cornerRadius = dp(99).toFloat()
+                    if (!isSelected) setStroke(dp(1), palette.pillUnselectedStroke)
+                }
+            }
+        }
+
+        cacheLimitOptions.forEachIndexed { idx, (mbValue, label) ->
+            val pill = TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < cacheLimitOptions.lastIndex) marginEnd = dp(8)
+                }
+                setOnClickListener {
+                    if (currentCacheLimitMb != mbValue) {
+                        currentCacheLimitMb = mbValue
+                        prefs.edit()
+                            .putInt(BlurVideoWallpaperService.KEY_ARTWORK_CACHE_LIMIT_MB, mbValue)
+                            .apply()
+                        styleCacheLimitButtons(mbValue)
+                        notifySettingsChanged()
+                        btnClearCache?.postDelayed({
+                            if (!isFinishing && !isDestroyed) {
+                                updateCacheSizeUI()
+                            }
+                        }, 900L)
+                    }
+                }
+            }
+            cacheLimitButtons.add(Pair(mbValue, pill))
+            cacheLimitRow.addView(pill)
+        }
+        styleCacheLimitButtons(currentCacheLimitMb)
+
+        systemCard.addView(createThinDivider())
+        systemCard.addView(cacheLimitTitleTv)
+        systemCard.addView(cacheLimitDescTv)
+        systemCard.addView(cacheLimitRow)
         systemCard.addView(createSpacer(10))
         systemCard.addView(btnClearCache)
 
@@ -3208,6 +3470,8 @@ class MainActivity : AppCompatActivity() {
         private var filmGrainEnabled = false
         private var isHomePreview = false
         private var homeUseAlbumBlur = false
+        private var homeBlurFluidEnabled = false
+        private var homeBlurFluidFrosted = false
         private var homeBlurBrightnessFrac = 0.82f
         private var lockscreenOnlyMode = false
 
@@ -3271,6 +3535,30 @@ class MainActivity : AppCompatActivity() {
                 shader = BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
             }
         }
+        private val frostedGlassPaint: Paint by lazy {
+            val size = 64
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val rng = java.util.Random(1337L)
+            val heightGrid = FloatArray(size * size) { rng.nextFloat() }
+            val pixels = IntArray(size * size)
+            for (y in 0 until size) {
+                val ny = (y + 1) % size
+                for (x in 0 until size) {
+                    val nx = (x + 1) % size
+                    val h0 = heightGrid[y * size + x]
+                    val hx = heightGrid[y * size + nx]
+                    val hy = heightGrid[ny * size + x]
+                    val bevel = (h0 - hx) * 0.5f + (h0 - hy) * 0.5f
+                    val alpha = (abs(bevel) * 72f).toInt().coerceIn(0, 44)
+                    val tone = if (bevel >= 0f) 255 else 0
+                    pixels[y * size + x] = Color.argb(alpha, tone, tone, tone)
+                }
+            }
+            bmp.setPixels(pixels, 0, size, 0, 0, size, size)
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+            }
+        }
 
         fun setArtwork(
             sharp: Bitmap?,
@@ -3316,6 +3604,8 @@ class MainActivity : AppCompatActivity() {
             filmGrainEnabled: Boolean,
             isHomeMode: Boolean,
             homeUseAlbumBlur: Boolean,
+            homeBlurFluidEnabled: Boolean,
+            homeBlurFluidFrosted: Boolean,
             homeBlurBrightnessPercent: Int,
             lockscreenOnlyMode: Boolean
         ) {
@@ -3335,6 +3625,8 @@ class MainActivity : AppCompatActivity() {
             this.filmGrainEnabled = filmGrainEnabled
             isHomePreview = isHomeMode
             this.homeUseAlbumBlur = homeUseAlbumBlur
+            this.homeBlurFluidEnabled = homeBlurFluidEnabled
+            this.homeBlurFluidFrosted = homeBlurFluidFrosted
             homeBlurBrightnessFrac = homeBlurBrightnessPercent.coerceIn(40, 100) / 100f
             this.lockscreenOnlyMode = lockscreenOnlyMode
             invalidate()
@@ -3586,7 +3878,7 @@ class MainActivity : AppCompatActivity() {
             val activeTopMatteTint = topMatteTintColor ?: Color.rgb(66, 86, 118)
             val activeBotMatteTint = bottomMatteTintColor ?: Color.rgb(54, 62, 86)
 
-            // Caso 1: Prévia da Tela Inicial com Difusão (Blur) ativa
+            // Caso 1: Prévia da Tela Inicial com Difusão (Clássico ou Fluido) ativa
             if (isHomePreview && homeUseAlbumBlur) {
                 if (realBlur != null && !realBlur.isRecycled) {
                     drawReactiveBlurBackground(canvas, rect, homeBlurFrac)
@@ -3599,13 +3891,43 @@ class MainActivity : AppCompatActivity() {
                     canvas.drawRect(rect, fillPaint)
                     fillPaint.shader = null
                 }
+                if (homeBlurFluidEnabled) {
+                    // Manchas orgânicas sobrepostas com saturação elevada para representar o modo Fluido
+                    val blob1Rgb = applyLinearSatBoost(dominantAlbumColor ?: activeFarTopEdge, 0.42f)
+                    val blob2Rgb = applyLinearSatBoost(activeFarBotEdge, 0.36f)
+                    val blob3Rgb = applyLinearSatBoost(mixRgb(activeTrueTopEdge, activeFarBotEdge, 0.45f), 0.38f)
+
+                    fun drawFluidBlob(cxFrac: Float, cyFrac: Float, radiusFrac: Float, rgb: Int, peakAlpha: Int) {
+                        val cx = px + pw * cxFrac
+                        val cy = py + ph * cyFrac
+                        val r = (max(pw, ph) * radiusFrac).coerceAtLeast(1f)
+                        val cCenter = Color.argb(peakAlpha, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
+                        val cMid = Color.argb((peakAlpha * 0.48f).toInt(), Color.red(rgb), Color.green(rgb), Color.blue(rgb))
+                        fillPaint.shader = RadialGradient(
+                            cx, cy, r,
+                            intArrayOf(cCenter, cMid, Color.TRANSPARENT),
+                            floatArrayOf(0f, 0.52f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                        canvas.drawRect(rect, fillPaint)
+                        fillPaint.shader = null
+                    }
+
+                    drawFluidBlob(0.22f, 0.24f, 0.62f, blob1Rgb, 210)
+                    drawFluidBlob(0.84f, 0.52f, 0.58f, blob2Rgb, 200)
+                    drawFluidBlob(0.30f, 0.82f, 0.56f, blob3Rgb, 195)
+                    drawFluidBlob(0.76f, 0.16f, 0.42f, blob3Rgb, 130)
+                }
                 drawBlurGradientTintOverlay(canvas, rect, activeTopMatteTint, activeBotMatteTint)
                 val darkOverlay = ((1f - homeBlurBrightnessFrac) * 255f).toInt().coerceIn(0, 210)
                 if (darkOverlay > 0) {
                     fillPaint.color = Color.argb(darkOverlay, 0, 0, 0)
                     canvas.drawRect(rect, fillPaint)
                 }
-                if (filmGrainEnabled) {
+                if (homeBlurFluidFrosted) {
+                    // Textura pura de vidro fosco acetinado (sem película branca) para Clássico e Fluido
+                    canvas.drawRect(rect, frostedGlassPaint)
+                } else if (filmGrainEnabled) {
                     canvas.drawRect(rect, grainPaint)
                 }
                 drawSimulatedHomeIcons(canvas, rect, density)
@@ -4184,7 +4506,7 @@ class MainActivity : AppCompatActivity() {
 
                 val root = JSONObject().apply {
                     put("app", "MusicWallpaper")
-                    put("schema_version", 10)
+                    put("schema_version", 11)
                     put("app_theme_mode", prefs.getInt("app_theme_mode", 0))
                     put("top_offset_percent", savedTopOffset)
                     put("home_top_offset_percent", savedHomeTopOffset)
@@ -4207,8 +4529,21 @@ class MainActivity : AppCompatActivity() {
                     put("static_cover_zoom_cycle_sec", prefs.getInt("static_cover_zoom_cycle_sec", 12))
                     put("static_cover_zoom_intensity_percent", prefs.getInt("static_cover_zoom_intensity_percent", 6))
                     put("home_blur_brightness_percent", prefs.getInt("home_blur_brightness_percent", 82))
+                    put(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_ENABLED, prefs.getBoolean(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_ENABLED, false))
+                    put(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_SPEED, prefs.getInt(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_SPEED, 1).coerceIn(0, 2))
+                    put(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_FROSTED, prefs.getBoolean(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_FROSTED, false))
+                    put(
+                        BlurVideoWallpaperService.KEY_ARTWORK_CACHE_LIMIT_MB,
+                        prefs.getInt(BlurVideoWallpaperService.KEY_ARTWORK_CACHE_LIMIT_MB, 200).let {
+                            if (it in listOf(200, 1024, 5120)) it else 200
+                        }
+                    )
                     put("pause_delay_seconds", prefs.getInt("pause_delay_seconds", 5))
                     put("keep_last_cover_on_pause", prefs.getBoolean("keep_last_cover_on_pause", false))
+                    put(
+                        BlurVideoWallpaperService.KEY_PAUSE_COVER_ON_MUSIC_PAUSE,
+                        prefs.getBoolean(BlurVideoWallpaperService.KEY_PAUSE_COVER_ON_MUSIC_PAUSE, false)
+                    )
                     put("lockscreen_only_mode", prefs.getBoolean("lockscreen_only_mode", false))
                     put("home_use_album_blur", prefs.getBoolean("home_use_album_blur", false))
                     put("search_mode", savedMode)
@@ -4335,6 +4670,38 @@ class MainActivity : AppCompatActivity() {
                 if (json.has("home_blur_brightness_percent")) {
                     editor.putInt("home_blur_brightness_percent", json.optInt("home_blur_brightness_percent", 82).coerceIn(40, 100))
                 }
+                editor.putBoolean(
+                    BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_ENABLED,
+                    if (json.has(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_ENABLED)) {
+                        json.optBoolean(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_ENABLED, false)
+                    } else {
+                        false
+                    }
+                )
+                editor.putInt(
+                    BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_SPEED,
+                    if (json.has(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_SPEED)) {
+                        json.optInt(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_SPEED, 1).coerceIn(0, 2)
+                    } else {
+                        1
+                    }
+                )
+                editor.putBoolean(
+                    BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_FROSTED,
+                    if (json.has(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_FROSTED)) {
+                        json.optBoolean(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_FROSTED, false)
+                    } else {
+                        false
+                    }
+                )
+                val importedCacheLimitMb = if (json.has(BlurVideoWallpaperService.KEY_ARTWORK_CACHE_LIMIT_MB)) {
+                    json.optInt(BlurVideoWallpaperService.KEY_ARTWORK_CACHE_LIMIT_MB, 200).let {
+                        if (it in listOf(200, 1024, 5120)) it else 200
+                    }
+                } else {
+                    200
+                }
+                editor.putInt(BlurVideoWallpaperService.KEY_ARTWORK_CACHE_LIMIT_MB, importedCacheLimitMb)
                 if (json.has("pause_delay_seconds")) {
                     val delay = json.optInt("pause_delay_seconds", 5).let { if (it in listOf(1, 5, 30, 60)) it else 5 }
                     editor.putInt("pause_delay_seconds", delay)
@@ -4342,6 +4709,14 @@ class MainActivity : AppCompatActivity() {
                 if (json.has("keep_last_cover_on_pause")) {
                     editor.putBoolean("keep_last_cover_on_pause", json.optBoolean("keep_last_cover_on_pause", false))
                 }
+                editor.putBoolean(
+                    BlurVideoWallpaperService.KEY_PAUSE_COVER_ON_MUSIC_PAUSE,
+                    if (json.has(BlurVideoWallpaperService.KEY_PAUSE_COVER_ON_MUSIC_PAUSE)) {
+                        json.optBoolean(BlurVideoWallpaperService.KEY_PAUSE_COVER_ON_MUSIC_PAUSE, false)
+                    } else {
+                        false
+                    }
+                )
 
                 val importedHomeBlur = if (json.has("home_use_album_blur")) {
                     json.optBoolean("home_use_album_blur", false)

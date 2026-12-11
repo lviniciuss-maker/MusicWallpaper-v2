@@ -98,6 +98,11 @@
     <string name="chk_pixel_colors_title">Dynamic System Colors (Pixel 7+ Exclusive)</string>
     <string name="chk_pixel_colors_desc">Extracts Material You colors from the album cover only while on the Lockscreen (60s cooldown to protect CPU).</string>
 
+    <string name="cache_limit_title">Artwork Cache Limit</string>
+    <string name="cache_limit_desc">Maximum disk space for cached animated (.m3u8) and static covers. Reducing it automatically removes only the oldest items.</string>
+    <string name="cache_limit_200mb">200 MB</string>
+    <string name="cache_limit_1gb">1 GB</string>
+    <string name="cache_limit_5gb">5 GB</string>
     <string name="btn_clear_cache">🗑️ Clear Artwork Cache (%1$s)</string>
     <string name="toast_cache_cleared">Artwork cache cleared!</string>
 
@@ -128,12 +133,23 @@
     <string name="pause_delay_title">Standby delay after pausing</string>
     <string name="chk_keep_cover_title">Keep last album cover when paused</string>
     <string name="chk_keep_cover_desc">Ignores the standby wallpaper when music stops and keeps the last animated or static cover active on the Lockscreen.</string>
+    <string name="chk_pause_cover_on_pause_title">Pause animated cover when music pauses</string>
+    <string name="chk_pause_cover_on_pause_desc">Freezes the animated cover video (.m3u8) on the current frame while music is paused, resuming automatically on play.</string>
 
     <string name="chk_lockscreen_only_title">Show music artwork on Lockscreen only</string>
     <string name="chk_lockscreen_only_desc">Use only if your device doesn\'t allow applying MusicWallpaper to the Lockscreen alone. Pick a photo below and apply to \"Home and lock screens\".</string>
     <string name="home_photo_section_title">Home Screen Appearance</string>
     <string name="chk_home_blur_title">Use diffused album blur on Home Screen</string>
     <string name="chk_home_blur_desc">Fills your Home Screen with a soft, darkened Gaussian blur of the current album cover for clean icon readability.</string>
+    <string name="home_blur_style_title">Diffusion style</string>
+    <string name="home_blur_style_classic">Classic</string>
+    <string name="home_blur_style_fluid">Fluid</string>
+    <string name="home_blur_fluid_speed_title">Fluid speed</string>
+    <string name="home_blur_fluid_speed_slow">Slow</string>
+    <string name="home_blur_fluid_speed_medium">Medium</string>
+    <string name="home_blur_fluid_speed_dynamic">Dynamic</string>
+    <string name="chk_home_blur_fluid_frosted_title">Frosted glass overlay</string>
+    <string name="chk_home_blur_fluid_frosted_desc">Adds a pure etched frosted-glass texture over Home Screen Diffusion (Classic and Fluid) with no color washout.</string>
     <string name="home_blur_brightness_format">Home Diffusion Brightness: %1$d%%</string>
     <string name="home_blur_photo_section_title">Home Screen Standby Wallpaper (when music stops)</string>
     <string name="btn_pick_home_blur_photo">Choose Home Screen Standby Photo</string>
