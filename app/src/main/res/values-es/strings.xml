@@ -103,6 +103,11 @@
     <string name="cache_limit_200mb">200 MB</string>
     <string name="cache_limit_1gb">1 GB</string>
     <string name="cache_limit_5gb">5 GB</string>
+    <string name="fps_cap_title">Tasa de Fotogramas de Animaciones (FPS)</string>
+    <string name="fps_cap_desc">Limita los FPS en la GPU para fondo fluido, zoom estático, paralaje y transiciones (ideal para ahorrar batería en pantallas de 120 Hz).</string>
+    <string name="fps_cap_20">20 FPS</string>
+    <string name="fps_cap_30">30 FPS</string>
+    <string name="fps_cap_60">60 FPS</string>
     <string name="btn_clear_cache">🗑️ Limpiar Caché de Portadas (%1$s)</string>
     <string name="toast_cache_cleared">¡Caché de portadas limpiada!</string>
 
@@ -195,6 +200,31 @@
     <string name="static_zoom_speed_medium">Media (12s)</string>
     <string name="static_zoom_speed_slow">Lenta (18s)</string>
     <string name="static_zoom_intensity_title">Intensidad del zoom</string>
+    <string name="chk_lock_static_fluid_title">Fondo fluido en portadas estáticas</string>
+    <string name="chk_lock_static_fluid_desc">Reemplaza el desenfoque reflejado en la Pantalla de Bloqueo por ondas orgánicas de color cuando el álbum no tiene portada animada.</string>
+    <string name="chk_lock_static_fluid_frosted_title">Capa de vidrio esmerilado</string>
+    <string name="chk_lock_static_fluid_frosted_desc">Aplica una textura pura de vidrio esmerilado satinado solo en el área desenfocada alrededor de la portada, sin blanquear los colores y manteniendo la portada central nítida.</string>
+    <string name="section_track_transition_title">Transición entre Canciones</string>
+    <string name="track_transition_style_desc">Elige el estilo visual y la duración de la animación al cambiar de pista.</string>
+    <string name="transition_style_fade">Fundido Clásico</string>
+    <string name="transition_style_blur">Disolución Blur</string>
+    <string name="transition_style_slide">Escala / Deslizar</string>
+    <string name="transition_style_organic">Fusión Orgánica</string>
+    <string name="transition_style_iris">Expansión Radial</string>
+    <string name="transition_style_prism">Barrido de Prisma</string>
+    <string name="transition_style_rack_focus">Enfoque de Lente</string>
+    <string name="transition_style_ripple">Ondulación Líquida</string>
+    <string name="track_transition_speed_title">Duración de la transición</string>
+    <string name="track_transition_speed_fast">Rápida</string>
+    <string name="track_transition_speed_normal">Normal</string>
+    <string name="track_transition_speed_slow">Lenta</string>
+    <string name="section_night_dimmer_title">Atenuación Nocturna Automática</string>
+    <string name="night_dimmer_desc">Añade oscurecimiento extra en la Pantalla de Bloqueo y reduce el brillo de la Difusión en Inicio automáticamente por la noche.</string>
+    <string name="night_dimmer_off">Desactivado</string>
+    <string name="night_dimmer_system_dark">Modo Oscuro</string>
+    <string name="night_dimmer_schedule">22h–06h</string>
+    <string name="slider_night_dimmer_extra_title">Oscurecimiento Nocturno Extra</string>
+    <string name="slider_night_dimmer_extra_sub">Se suma al oscurecimiento manual de la portada y al brillo de Difusión.</string>
     <string name="btn_reset_pos">Restaurar Ajustes Predeterminados</string>
 
     <string name="btn_activate_wallpaper">Activar Fondo Animado</string>

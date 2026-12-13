@@ -103,6 +103,11 @@
     <string name="cache_limit_200mb">200 MB</string>
     <string name="cache_limit_1gb">1 GB</string>
     <string name="cache_limit_5gb">5 GB</string>
+    <string name="fps_cap_title">Taxa de Quadros das Animações (FPS)</string>
+    <string name="fps_cap_desc">Limita o FPS na GPU para fundo fluido, zoom estático, paralaxe e transições (ideal para economizar bateria em telas de 120 Hz).</string>
+    <string name="fps_cap_20">20 FPS</string>
+    <string name="fps_cap_30">30 FPS</string>
+    <string name="fps_cap_60">60 FPS</string>
     <string name="btn_clear_cache">🗑️ Limpar Cache de Capas (%1$s)</string>
     <string name="toast_cache_cleared">Cache de capas limpo com sucesso!</string>
 
@@ -195,6 +200,31 @@
     <string name="static_zoom_speed_medium">Média (12s)</string>
     <string name="static_zoom_speed_slow">Lenta (18s)</string>
     <string name="static_zoom_intensity_title">Intensidade do zoom</string>
+    <string name="chk_lock_static_fluid_title">Fundo fluido em capas estáticas</string>
+    <string name="chk_lock_static_fluid_desc">Substitui o blur espelhado na Tela de Bloqueio por ondas orgânicas de cor quando o álbum não tem capa animada.</string>
+    <string name="chk_lock_static_fluid_frosted_title">Camada de vidro fosco</string>
+    <string name="chk_lock_static_fluid_frosted_desc">Aplica uma textura pura de vidro fosco acetinado apenas na área desfocada ao redor da capa, sem esbranquiçar as cores e mantendo a capa central nítida.</string>
+    <string name="section_track_transition_title">Transição entre Músicas</string>
+    <string name="track_transition_style_desc">Escolha o estilo visual e a duração da animação ao trocar de faixa.</string>
+    <string name="transition_style_fade">Fade Clássico</string>
+    <string name="transition_style_blur">Blur Dissolve</string>
+    <string name="transition_style_slide">Scale / Slide</string>
+    <string name="transition_style_organic">Fusão Orgânica</string>
+    <string name="transition_style_iris">Expansão Radial</string>
+    <string name="transition_style_prism">Varredura de Prisma</string>
+    <string name="transition_style_rack_focus">Rack Focus</string>
+    <string name="transition_style_ripple">Ondulação Líquida</string>
+    <string name="track_transition_speed_title">Duração da transição</string>
+    <string name="track_transition_speed_fast">Rápida</string>
+    <string name="track_transition_speed_normal">Normal</string>
+    <string name="track_transition_speed_slow">Lenta</string>
+    <string name="section_night_dimmer_title">Dimmer Noturno Automático</string>
+    <string name="night_dimmer_desc">Aplica escurecimento extra na Tela de Bloqueio e reduz o brilho da Difusão na Tela Inicial automaticamente à noite.</string>
+    <string name="night_dimmer_off">Desativado</string>
+    <string name="night_dimmer_system_dark">Modo Escuro</string>
+    <string name="night_dimmer_schedule">22h–06h</string>
+    <string name="slider_night_dimmer_extra_title">Escurecimento Noturno Extra</string>
+    <string name="slider_night_dimmer_extra_sub">Somado ao escurecimento manual da capa e ao brilho da Difusão.</string>
     <string name="btn_reset_pos">Restaurar Ajustes Padrão</string>
 
     <string name="btn_activate_wallpaper">Ativar Papel de Parede</string>

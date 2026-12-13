@@ -103,6 +103,11 @@
     <string name="cache_limit_200mb">200 MB</string>
     <string name="cache_limit_1gb">1 GB</string>
     <string name="cache_limit_5gb">5 GB</string>
+    <string name="fps_cap_title">Animation Frame Rate (FPS)</string>
+    <string name="fps_cap_desc">Caps the GPU frame rate for fluid backgrounds, static zoom, parallax, and transitions (recommended on 120 Hz displays).</string>
+    <string name="fps_cap_20">20 FPS</string>
+    <string name="fps_cap_30">30 FPS</string>
+    <string name="fps_cap_60">60 FPS</string>
     <string name="btn_clear_cache">🗑️ Clear Artwork Cache (%1$s)</string>
     <string name="toast_cache_cleared">Artwork cache cleared!</string>
 
@@ -195,6 +200,31 @@
     <string name="static_zoom_speed_medium">Medium (12s)</string>
     <string name="static_zoom_speed_slow">Slow (18s)</string>
     <string name="static_zoom_intensity_title">Zoom animation intensity</string>
+    <string name="chk_lock_static_fluid_title">Fluid background on static covers</string>
+    <string name="chk_lock_static_fluid_desc">Replaces the mirrored blur on the Lockscreen with slow organic color waves when an album has no animated cover.</string>
+    <string name="chk_lock_static_fluid_frosted_title">Frosted glass overlay</string>
+    <string name="chk_lock_static_fluid_frosted_desc">Applies a pure etched frosted-glass texture over the blurred area around the cover without washing out colors or blurring the central artwork.</string>
+    <string name="section_track_transition_title">Track Transitions</string>
+    <string name="track_transition_style_desc">Choose the visual animation and duration when switching between songs.</string>
+    <string name="transition_style_fade">Classic Fade</string>
+    <string name="transition_style_blur">Blur Dissolve</string>
+    <string name="transition_style_slide">Scale / Slide</string>
+    <string name="transition_style_organic">Organic Melt</string>
+    <string name="transition_style_iris">Iris Bloom</string>
+    <string name="transition_style_prism">Light Sweep</string>
+    <string name="transition_style_rack_focus">Rack Focus</string>
+    <string name="transition_style_ripple">Liquid Ripple</string>
+    <string name="track_transition_speed_title">Transition duration</string>
+    <string name="track_transition_speed_fast">Fast</string>
+    <string name="track_transition_speed_normal">Normal</string>
+    <string name="track_transition_speed_slow">Slow</string>
+    <string name="section_night_dimmer_title">Automatic Night Dimmer</string>
+    <string name="night_dimmer_desc">Automatically adds extra dimming on the Lockscreen and lowers Home Diffusion brightness at night.</string>
+    <string name="night_dimmer_off">Off</string>
+    <string name="night_dimmer_system_dark">Dark Mode</string>
+    <string name="night_dimmer_schedule">10 PM–6 AM</string>
+    <string name="slider_night_dimmer_extra_title">Extra Night Dimming</string>
+    <string name="slider_night_dimmer_extra_sub">Applied on top of your manual dimming setting.</string>
     <string name="btn_reset_pos">Reset Adjustments to Default</string>
 
     <string name="btn_activate_wallpaper">Activate Live Wallpaper</string>

@@ -21,6 +21,8 @@ import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -59,6 +61,7 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
@@ -86,9 +89,13 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import kotlin.concurrent.thread
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 class MainActivity : AppCompatActivity() {
 
@@ -605,6 +612,34 @@ class MainActivity : AppCompatActivity() {
             BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_FROSTED,
             false
         )
+        var currentLockStaticFluidBg = prefs.getBoolean(
+            BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_BG,
+            false
+        )
+        var currentLockStaticFluidFrosted = prefs.getBoolean(
+            BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_FROSTED,
+            false
+        )
+        var currentTrackTransitionStyle = prefs.getInt(
+            BlurVideoWallpaperService.KEY_TRACK_TRANSITION_STYLE,
+            0
+        ).coerceIn(0, 7)
+        var currentTrackTransitionSpeed = prefs.getInt(
+            BlurVideoWallpaperService.KEY_TRACK_TRANSITION_SPEED,
+            1
+        ).coerceIn(0, 2)
+        var currentNightDimmerMode = prefs.getInt(
+            BlurVideoWallpaperService.KEY_NIGHT_DIMMER_MODE,
+            0
+        ).coerceIn(0, 2)
+        var currentNightDimmerExtra = prefs.getInt(
+            BlurVideoWallpaperService.KEY_NIGHT_DIMMER_EXTRA,
+            20
+        ).coerceIn(10, 45)
+        var currentAnimationFpsCap = prefs.getInt(
+            BlurVideoWallpaperService.KEY_ANIMATION_FPS_CAP,
+            1
+        ).coerceIn(0, 2)
         var currentCacheLimitMb = prefs.getInt(
             BlurVideoWallpaperService.KEY_ARTWORK_CACHE_LIMIT_MB,
             200
@@ -712,6 +747,8 @@ class MainActivity : AppCompatActivity() {
                 homeUseAlbumBlur = currentHomeUseAlbumBlur,
                 homeBlurFluidEnabled = currentHomeBlurFluidEnabled,
                 homeBlurFluidFrosted = currentHomeBlurFluidFrosted,
+                lockStaticFluidBg = currentLockStaticFluidBg,
+                lockStaticFluidFrosted = currentLockStaticFluidFrosted,
                 homeBlurBrightnessPercent = currentHomeBlurBrightness,
                 lockscreenOnlyMode = currentLockscreenOnly
             )
@@ -855,6 +892,13 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(156)
             )
+            setOnClickListener {
+                if (!currentHomeUseAlbumBlur && isPreviewHomeMode) {
+                    isPreviewHomeMode = false
+                    refreshLivePreview()
+                }
+                playTransitionDemo(currentTrackTransitionStyle, currentTrackTransitionSpeed)
+            }
         }
         livePreviewStage = previewStage
 
@@ -1516,10 +1560,209 @@ class MainActivity : AppCompatActivity() {
             notifySettingsChanged()
         }
 
+        val lockStaticFluidFrostedContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = GradientDrawable().apply {
+                setColor(palette.subCardBg)
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), palette.subCardStroke)
+            }
+            visibility = if (currentLockStaticFluidBg) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+        }
+
+        val lockStaticFluidFrostedRow = createSwitchRow(
+            title = getString(R.string.chk_lock_static_fluid_frosted_title),
+            desc = getString(R.string.chk_lock_static_fluid_frosted_desc),
+            initialChecked = currentLockStaticFluidFrosted
+        ) { newState ->
+            currentLockStaticFluidFrosted = newState
+            if (isPreviewHomeMode) {
+                isPreviewHomeMode = false
+            }
+            prefs.edit()
+                .putBoolean(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_FROSTED, newState)
+                .apply()
+            refreshLivePreview()
+            notifySettingsChanged()
+        }
+        lockStaticFluidFrostedContainer.addView(lockStaticFluidFrostedRow.container)
+
+        val lockStaticFluidRow = createSwitchRow(
+            title = getString(R.string.chk_lock_static_fluid_title),
+            desc = getString(R.string.chk_lock_static_fluid_desc),
+            initialChecked = currentLockStaticFluidBg
+        ) { newState ->
+            currentLockStaticFluidBg = newState
+            lockStaticFluidFrostedContainer.visibility = if (newState) View.VISIBLE else View.GONE
+            if (isPreviewHomeMode) {
+                isPreviewHomeMode = false
+            }
+            prefs.edit()
+                .putBoolean(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_BG, newState)
+                .apply()
+            refreshLivePreview()
+            notifySettingsChanged()
+        }
+
         diffusionAnimCard.addView(progressiveBlurRow.container)
         diffusionAnimCard.addView(createThinDivider())
         diffusionAnimCard.addView(staticZoomRow.container)
         diffusionAnimCard.addView(staticZoomSpeedContainer)
+        diffusionAnimCard.addView(createThinDivider())
+        diffusionAnimCard.addView(lockStaticFluidRow.container)
+        diffusionAnimCard.addView(lockStaticFluidFrostedContainer)
+
+        // Card: Transição entre Músicas (8 estilos em barra horizontal + 3 durações + demonstração ao vivo)
+        val trackTransitionCard = createCardLayout()
+        trackTransitionCard.addView(createSectionLabel(getString(R.string.section_track_transition_title)))
+
+        val trackTransitionDescTv = createCardDescription(getString(R.string.track_transition_style_desc)).apply {
+            setPadding(dp(2), dp(2), dp(2), dp(10))
+        }
+
+        val transitionStyleOptions = listOf(
+            Pair(0, getString(R.string.transition_style_fade)),
+            Pair(1, getString(R.string.transition_style_blur)),
+            Pair(2, getString(R.string.transition_style_slide)),
+            Pair(3, getString(R.string.transition_style_organic)),
+            Pair(4, getString(R.string.transition_style_iris)),
+            Pair(5, getString(R.string.transition_style_prism)),
+            Pair(6, getString(R.string.transition_style_rack_focus)),
+            Pair(7, getString(R.string.transition_style_ripple))
+        )
+        val transitionStyleButtons = mutableListOf<Pair<Int, TextView>>()
+
+        fun styleTransitionStyleButtons(selectedStyle: Int) {
+            for ((styleId, tv) in transitionStyleButtons) {
+                val isSelected = (styleId == selectedStyle)
+                tv.setTextColor(if (isSelected) palette.accentOnPrimary else palette.bodyText)
+                tv.typeface = if (isSelected) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.DEFAULT
+                tv.background = GradientDrawable().apply {
+                    setColor(if (isSelected) palette.accent else palette.pillUnselectedBg)
+                    cornerRadius = dp(99).toFloat()
+                    if (!isSelected) setStroke(dp(1), palette.pillUnselectedStroke)
+                }
+            }
+        }
+
+        fun triggerTransitionPreviewDemo() {
+            if (!currentHomeUseAlbumBlur && isPreviewHomeMode) {
+                isPreviewHomeMode = false
+                refreshLivePreview()
+            }
+            livePreviewStage?.playTransitionDemo(currentTrackTransitionStyle, currentTrackTransitionSpeed)
+        }
+
+        val transitionStyleScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            setPadding(0, dp(2), 0, dp(2))
+        }
+        val transitionStyleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        transitionStyleScroll.addView(transitionStyleRow)
+
+        transitionStyleOptions.forEachIndexed { idx, (styleId, label) ->
+            val pill = TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (idx < transitionStyleOptions.lastIndex) marginEnd = dp(8)
+                }
+                setOnClickListener {
+                    if (currentTrackTransitionStyle != styleId) {
+                        currentTrackTransitionStyle = styleId
+                        prefs.edit()
+                            .putInt(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_STYLE, styleId)
+                            .apply()
+                        styleTransitionStyleButtons(styleId)
+                        notifySettingsChanged()
+                    }
+                    triggerTransitionPreviewDemo()
+                }
+            }
+            transitionStyleButtons.add(Pair(styleId, pill))
+            transitionStyleRow.addView(pill)
+        }
+        styleTransitionStyleButtons(currentTrackTransitionStyle)
+
+        val transitionSpeedTitleTv = TextView(this).apply {
+            text = getString(R.string.track_transition_speed_title)
+            setTextColor(palette.secondaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(2), dp(12), 0, dp(6))
+        }
+
+        val transitionSpeedRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val transitionSpeedOptions = listOf(
+            Pair(0, getString(R.string.track_transition_speed_fast)),
+            Pair(1, getString(R.string.track_transition_speed_normal)),
+            Pair(2, getString(R.string.track_transition_speed_slow))
+        )
+        val transitionSpeedButtons = mutableListOf<Pair<Int, TextView>>()
+
+        fun styleTransitionSpeedButtons(selectedSpeed: Int) {
+            for ((spd, tv) in transitionSpeedButtons) {
+                val isSelected = (spd == selectedSpeed)
+                tv.setTextColor(if (isSelected) palette.accentOnPrimary else palette.bodyText)
+                tv.typeface = if (isSelected) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.DEFAULT
+                tv.background = GradientDrawable().apply {
+                    setColor(if (isSelected) palette.accent else palette.pillUnselectedBg)
+                    cornerRadius = dp(99).toFloat()
+                    if (!isSelected) setStroke(dp(1), palette.pillUnselectedStroke)
+                }
+            }
+        }
+
+        transitionSpeedOptions.forEachIndexed { idx, (spd, label) ->
+            val pill = TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(dp(6), dp(8), dp(6), dp(8))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < transitionSpeedOptions.lastIndex) marginEnd = dp(6)
+                }
+                setOnClickListener {
+                    if (currentTrackTransitionSpeed != spd) {
+                        currentTrackTransitionSpeed = spd
+                        prefs.edit()
+                            .putInt(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_SPEED, spd)
+                            .apply()
+                        styleTransitionSpeedButtons(spd)
+                        notifySettingsChanged()
+                    }
+                    triggerTransitionPreviewDemo()
+                }
+            }
+            transitionSpeedButtons.add(Pair(spd, pill))
+            transitionSpeedRow.addView(pill)
+        }
+        styleTransitionSpeedButtons(currentTrackTransitionSpeed)
+
+        trackTransitionCard.addView(trackTransitionDescTv)
+        trackTransitionCard.addView(transitionStyleScroll)
+        trackTransitionCard.addView(transitionSpeedTitleTv)
+        trackTransitionCard.addView(transitionSpeedRow)
 
         // Card: Modo 1:1 (Capas Quadradas)
         val forceSquareCard = createCardLayout()
@@ -1602,6 +1845,93 @@ class MainActivity : AppCompatActivity() {
                 updatePresetButtonsHighlight()
             }
         }
+
+        // Card: Dimmer Noturno Automático (Desativado | Modo Escuro | 22h–06h + slider extra 10%–45%)
+        val nightDimmerCard = createCardLayout()
+        nightDimmerCard.addView(createSectionLabel(getString(R.string.section_night_dimmer_title)))
+
+        val nightDimmerDescTv = createCardDescription(getString(R.string.night_dimmer_desc)).apply {
+            setPadding(dp(2), dp(2), dp(2), dp(10))
+        }
+
+        val nightDimmerExtraContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (currentNightDimmerMode != 0) View.VISIBLE else View.GONE
+            setPadding(0, dp(10), 0, 0)
+        }
+
+        val nightDimmerExtraSlider = createSliderCard(
+            title = getString(R.string.slider_night_dimmer_extra_title),
+            subtitle = getString(R.string.slider_night_dimmer_extra_sub),
+            min = 10,
+            max = 45,
+            initialValue = currentNightDimmerExtra,
+            useCardBackground = false
+        ) { value, fromUser ->
+            currentNightDimmerExtra = value
+            if (fromUser) {
+                prefs.edit()
+                    .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_EXTRA, value)
+                    .apply()
+                notifySettingsChanged()
+            }
+        }
+        nightDimmerExtraContainer.addView(nightDimmerExtraSlider.container)
+
+        val nightDimmerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val nightDimmerOptions = listOf(
+            Pair(0, getString(R.string.night_dimmer_off)),
+            Pair(1, getString(R.string.night_dimmer_system_dark)),
+            Pair(2, getString(R.string.night_dimmer_schedule))
+        )
+        val nightDimmerButtons = mutableListOf<Pair<Int, TextView>>()
+
+        fun styleNightDimmerButtons(selectedMode: Int) {
+            for ((modeId, tv) in nightDimmerButtons) {
+                val isSelected = (modeId == selectedMode)
+                tv.setTextColor(if (isSelected) palette.accentOnPrimary else palette.bodyText)
+                tv.typeface = if (isSelected) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.DEFAULT
+                tv.background = GradientDrawable().apply {
+                    setColor(if (isSelected) palette.accent else palette.pillUnselectedBg)
+                    cornerRadius = dp(99).toFloat()
+                    if (!isSelected) setStroke(dp(1), palette.pillUnselectedStroke)
+                }
+            }
+        }
+
+        nightDimmerOptions.forEachIndexed { idx, (modeId, label) ->
+            val pill = TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(dp(6), dp(8), dp(6), dp(8))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < nightDimmerOptions.lastIndex) marginEnd = dp(6)
+                }
+                setOnClickListener {
+                    if (currentNightDimmerMode != modeId) {
+                        currentNightDimmerMode = modeId
+                        prefs.edit()
+                            .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_MODE, modeId)
+                            .apply()
+                        styleNightDimmerButtons(modeId)
+                        nightDimmerExtraContainer.visibility = if (modeId != 0) View.VISIBLE else View.GONE
+                        notifySettingsChanged()
+                    }
+                }
+            }
+            nightDimmerButtons.add(Pair(modeId, pill))
+            nightDimmerRow.addView(pill)
+        }
+        styleNightDimmerButtons(currentNightDimmerMode)
+
+        nightDimmerCard.addView(nightDimmerDescTv)
+        nightDimmerCard.addView(nightDimmerRow)
+        nightDimmerCard.addView(nightDimmerExtraContainer)
 
         val landscapePosCard = createSliderCard(
             title = getString(R.string.slider_landscape_offset_title),
@@ -1735,6 +2065,12 @@ class MainActivity : AppCompatActivity() {
                 currentHomeBlurBrightness = 82
                 currentStaticZoomCycleSec = 12
                 currentStaticZoomIntensityPercent = 6
+                currentLockStaticFluidBg = false
+                currentLockStaticFluidFrosted = false
+                currentTrackTransitionStyle = 0
+                currentTrackTransitionSpeed = 1
+                currentNightDimmerMode = 0
+                currentNightDimmerExtra = 20
 
                 lockOffsetCard.seekBar.progress = 20
                 lockOffsetCard.valueTv.text = "20%"
@@ -1765,6 +2101,9 @@ class MainActivity : AppCompatActivity() {
                 filmGrainRow.switchView.setChecked(false, animate = true)
                 gyroParallaxRow.switchView.setChecked(false, animate = true)
                 staticZoomRow.switchView.setChecked(false, animate = true)
+                lockStaticFluidRow.switchView.setChecked(false, animate = true)
+                lockStaticFluidFrostedRow.switchView.setChecked(false, animate = true)
+                lockStaticFluidFrostedContainer.visibility = View.GONE
 
                 updateTintedGradientsVisibility()
                 gyroParallaxIntensityContainer?.visibility = View.GONE
@@ -1772,6 +2111,12 @@ class MainActivity : AppCompatActivity() {
                 staticZoomSpeedContainer?.visibility = View.GONE
                 styleZoomSpeedButtons(12)
                 styleZoomIntensityButtons(6)
+                styleTransitionStyleButtons(0)
+                styleTransitionSpeedButtons(1)
+                styleNightDimmerButtons(0)
+                nightDimmerExtraContainer.visibility = View.GONE
+                nightDimmerExtraSlider.seekBar.progress = 10
+                nightDimmerExtraSlider.valueTv.text = "20%"
                 updatePresetButtonsHighlight()
                 refreshLivePreview()
 
@@ -1797,6 +2142,12 @@ class MainActivity : AppCompatActivity() {
                     .putBoolean("static_cover_zoom_enabled", false)
                     .putInt("static_cover_zoom_cycle_sec", 12)
                     .putInt("static_cover_zoom_intensity_percent", 6)
+                    .putBoolean(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_BG, false)
+                    .putBoolean(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_FROSTED, false)
+                    .putInt(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_STYLE, 0)
+                    .putInt(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_SPEED, 1)
+                    .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_MODE, 0)
+                    .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_EXTRA, 20)
                     .apply()
                 notifySettingsChanged()
             }
@@ -1818,12 +2169,16 @@ class MainActivity : AppCompatActivity() {
         tabAppearanceContainer.addView(createSpacer(10))
         tabAppearanceContainer.addView(diffusionAnimCard)
         tabAppearanceContainer.addView(createSpacer(10))
+        tabAppearanceContainer.addView(trackTransitionCard)
+        tabAppearanceContainer.addView(createSpacer(10))
         tabAppearanceContainer.addView(forceSquareCard)
         tabAppearanceContainer.addView(createSpacer(10))
         tabAppearanceContainer.addView(expandCard.container)
         tabAppearanceContainer.addView(createSpacer(10))
         tabAppearanceContainer.addView(homeExpandSliderContainer)
         tabAppearanceContainer.addView(dimCard.container)
+        tabAppearanceContainer.addView(createSpacer(10))
+        tabAppearanceContainer.addView(nightDimmerCard)
         tabAppearanceContainer.addView(createSpacer(10))
         tabAppearanceContainer.addView(landscapePosCard.container)
         tabAppearanceContainer.addView(createSpacer(14))
@@ -2658,6 +3013,76 @@ class MainActivity : AppCompatActivity() {
         }
         styleCacheLimitButtons(currentCacheLimitMb)
 
+        val fpsCapTitleTv = TextView(this).apply {
+            text = getString(R.string.fps_cap_title)
+            setTextColor(palette.primaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(2), dp(10), dp(2), dp(2))
+        }
+
+        val fpsCapDescTv = TextView(this).apply {
+            text = getString(R.string.fps_cap_desc)
+            setTextColor(palette.secondaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(dp(2), 0, dp(2), dp(8))
+        }
+
+        val fpsCapRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val fpsCapOptions = listOf(
+            Pair(0, getString(R.string.fps_cap_20)),
+            Pair(1, getString(R.string.fps_cap_30)),
+            Pair(2, getString(R.string.fps_cap_60))
+        )
+        val fpsCapButtons = mutableListOf<Pair<Int, TextView>>()
+
+        fun styleFpsCapButtons(selectedCap: Int) {
+            for ((capId, tv) in fpsCapButtons) {
+                val isSelected = (capId == selectedCap)
+                tv.setTextColor(if (isSelected) palette.accentOnPrimary else palette.bodyText)
+                tv.typeface = if (isSelected) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.DEFAULT
+                tv.background = GradientDrawable().apply {
+                    setColor(if (isSelected) palette.accent else palette.pillUnselectedBg)
+                    cornerRadius = dp(99).toFloat()
+                    if (!isSelected) setStroke(dp(1), palette.pillUnselectedStroke)
+                }
+            }
+        }
+
+        fpsCapOptions.forEachIndexed { idx, (capId, label) ->
+            val pill = TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < fpsCapOptions.lastIndex) marginEnd = dp(8)
+                }
+                setOnClickListener {
+                    if (currentAnimationFpsCap != capId) {
+                        currentAnimationFpsCap = capId
+                        prefs.edit()
+                            .putInt(BlurVideoWallpaperService.KEY_ANIMATION_FPS_CAP, capId)
+                            .apply()
+                        styleFpsCapButtons(capId)
+                        notifySettingsChanged()
+                    }
+                }
+            }
+            fpsCapButtons.add(Pair(capId, pill))
+            fpsCapRow.addView(pill)
+        }
+        styleFpsCapButtons(currentAnimationFpsCap)
+
+        systemCard.addView(createThinDivider())
+        systemCard.addView(fpsCapTitleTv)
+        systemCard.addView(fpsCapDescTv)
+        systemCard.addView(fpsCapRow)
+        systemCard.addView(createSpacer(8))
         systemCard.addView(createThinDivider())
         systemCard.addView(cacheLimitTitleTv)
         systemCard.addView(cacheLimitDescTv)
@@ -3011,53 +3436,68 @@ class MainActivity : AppCompatActivity() {
         styleThemeDialog(dialog)
     }
 
+    private data class DecodedPreviewCover(
+        val sharp: Bitmap,
+        val softBlur: Bitmap,
+        val heavyBlur: Bitmap,
+        val trueTopEdge: Int,
+        val trueBottomEdge: Int,
+        val farTopEdge: Int,
+        val farBottomEdge: Int,
+        val dominant: Int,
+        val topMatteTint: Int,
+        val bottomMatteTint: Int
+    )
+
+    private fun decodeCachedCoverForPreview(file: File?): DecodedPreviewCover? {
+        if (file == null || !file.exists()) return null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            var sample = 1
+            val maxDim = max(bounds.outWidth, bounds.outHeight)
+            while (maxDim / sample > 480) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val sharp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
+            val softBlur = createSoftPreviewBlur(sharp)
+            val heavyBlur = createFastPreviewBlur(sharp)
+            DecodedPreviewCover(
+                sharp = sharp,
+                softBlur = softBlur,
+                heavyBlur = heavyBlur,
+                trueTopEdge = sampleTrueHorizontalEdgeAvg(softBlur, edgeV = 0.025f),
+                trueBottomEdge = sampleTrueHorizontalEdgeAvg(softBlur, edgeV = 0.975f),
+                farTopEdge = sampleFarHorizontalEdgeAvg(heavyBlur, edgeY = 0.10f),
+                farBottomEdge = sampleFarHorizontalEdgeAvg(heavyBlur, edgeY = 0.90f),
+                dominant = sampleDominantAlbumColor(heavyBlur),
+                topMatteTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(softBlur, 0.09f, 0.17f)),
+                bottomMatteTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(softBlur, 0.91f, 0.83f))
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun loadLatestCachedCoverForPreview() {
         thread {
-            var sharpBmp: Bitmap? = null
-            var softBlurBmp: Bitmap? = null
-            var heavyBlurBmp: Bitmap? = null
-            var trueTopEdgeColor: Int? = null
-            var trueBottomEdgeColor: Int? = null
-            var farTopEdgeColor: Int? = null
-            var farBottomEdgeColor: Int? = null
-            var dominantColor: Int? = null
-            var topMatteTintColor: Int? = null
-            var bottomMatteTintColor: Int? = null
+            var coverA: DecodedPreviewCover? = null
+            var coverB: DecodedPreviewCover? = null
             var homePhotoBmp: Bitmap? = null
 
             try {
                 val coversDir = File(cacheDir, "artwork_cache/covers")
-                val latestFile = coversDir.listFiles()
+                val sortedFiles = coversDir.listFiles()
                     ?.filter { it.isFile && (it.name.endsWith(".jpg", true) || it.name.endsWith(".png", true)) }
-                    ?.maxByOrNull { it.lastModified() }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?: emptyList()
 
-                if (latestFile != null) {
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeFile(latestFile.absolutePath, bounds)
-                    var sample = 1
-                    val maxDim = max(bounds.outWidth, bounds.outHeight)
-                    while (maxDim / sample > 480) {
-                        sample *= 2
-                    }
-                    val opts = BitmapFactory.Options().apply {
-                        inSampleSize = sample
-                        inPreferredConfig = Bitmap.Config.ARGB_8888
-                    }
-                    sharpBmp = BitmapFactory.decodeFile(latestFile.absolutePath, opts)
-                    if (sharpBmp != null) {
-                        softBlurBmp = createSoftPreviewBlur(sharpBmp)
-                        heavyBlurBmp = createFastPreviewBlur(sharpBmp)
-                        val trueRefBmp = softBlurBmp ?: sharpBmp
-                        trueTopEdgeColor = sampleTrueHorizontalEdgeAvg(trueRefBmp, edgeV = 0.025f)
-                        trueBottomEdgeColor = sampleTrueHorizontalEdgeAvg(trueRefBmp, edgeV = 0.975f)
-                        val farRefBmp = heavyBlurBmp ?: sharpBmp
-                        farTopEdgeColor = sampleFarHorizontalEdgeAvg(farRefBmp, edgeY = 0.10f)
-                        farBottomEdgeColor = sampleFarHorizontalEdgeAvg(farRefBmp, edgeY = 0.90f)
-                        dominantColor = sampleDominantAlbumColor(farRefBmp)
-                        topMatteTintColor = toAppleMusicMatteTone(sampleHorizontalEdgeTone(trueRefBmp, 0.09f, 0.17f))
-                        bottomMatteTintColor = toAppleMusicMatteTone(sampleHorizontalEdgeTone(trueRefBmp, 0.91f, 0.83f))
-                    }
-                }
+                coverA = decodeCachedCoverForPreview(sortedFiles.getOrNull(0))
+                coverB = decodeCachedCoverForPreview(sortedFiles.getOrNull(1))
             } catch (_: Throwable) {}
 
             try {
@@ -3092,17 +3532,27 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
                     livePreviewStage?.setArtwork(
-                        sharpBmp,
-                        softBlurBmp,
-                        heavyBlurBmp,
-                        trueTopEdgeColor,
-                        trueBottomEdgeColor,
-                        farTopEdgeColor,
-                        farBottomEdgeColor,
-                        dominantColor,
-                        topMatteTintColor,
-                        bottomMatteTintColor,
-                        homePhotoBmp
+                        sharp = coverA?.sharp,
+                        softBlurred = coverA?.softBlur,
+                        heavyBlurred = coverA?.heavyBlur,
+                        trueTopAvg = coverA?.trueTopEdge,
+                        trueBottomAvg = coverA?.trueBottomEdge,
+                        farTopAvg = coverA?.farTopEdge,
+                        farBottomAvg = coverA?.farBottomEdge,
+                        dominantColor = coverA?.dominant,
+                        topMatteTint = coverA?.topMatteTint,
+                        bottomMatteTint = coverA?.bottomMatteTint,
+                        homePhoto = homePhotoBmp,
+                        altSharp = coverB?.sharp,
+                        altSoftBlurred = coverB?.softBlur,
+                        altHeavyBlurred = coverB?.heavyBlur,
+                        altTrueTopAvg = coverB?.trueTopEdge,
+                        altTrueBottomAvg = coverB?.trueBottomEdge,
+                        altFarTopAvg = coverB?.farTopEdge,
+                        altFarBottomAvg = coverB?.farBottomEdge,
+                        altDominantColor = coverB?.dominant,
+                        altTopMatteTint = coverB?.topMatteTint,
+                        altBottomMatteTint = coverB?.bottomMatteTint
                     )
                 }
             }
@@ -3472,6 +3922,8 @@ class MainActivity : AppCompatActivity() {
         private var homeUseAlbumBlur = false
         private var homeBlurFluidEnabled = false
         private var homeBlurFluidFrosted = false
+        private var lockStaticFluidBg = false
+        private var lockStaticFluidFrosted = false
         private var homeBlurBrightnessFrac = 0.82f
         private var lockscreenOnlyMode = false
 
@@ -3486,6 +3938,80 @@ class MainActivity : AppCompatActivity() {
         private var topMatteTintColor: Int? = null
         private var bottomMatteTintColor: Int? = null
         private var customHomeBitmap: Bitmap? = null
+
+        private var altSharpCoverBitmap: Bitmap? = null
+        private var altSoftBlurredCoverBitmap: Bitmap? = null
+        private var altBlurredCoverBitmap: Bitmap? = null
+        private var altTrueTopEdgeAvgColor: Int? = null
+        private var altTrueBottomEdgeAvgColor: Int? = null
+        private var altFarTopEdgeAvgColor: Int? = null
+        private var altFarBottomEdgeAvgColor: Int? = null
+        private var altDominantAlbumColor: Int? = null
+        private var altTopMatteTintColor: Int? = null
+        private var altBottomMatteTintColor: Int? = null
+
+        // Estado da demonstração interativa das 8 transições entre músicas
+        private var useAlternateDemoCover = false
+        private var isDemoTransitionRunning = false
+        private var demoTransitionStyle = 0
+        private var demoProgress = 1f
+        private var demoAnimator: ValueAnimator? = null
+        private var prevDemoBitmap: Bitmap? = null
+        private var nextDemoBitmap: Bitmap? = null
+
+        // Buffers reutilizáveis para Fusão Orgânica (estilo 3) e Ondulação Líquida (estilo 7)
+        private val organicMaskW = 48
+        private val organicMaskH = 96
+        private var organicOrderMap: FloatArray? = null
+        private val organicPixels = IntArray(organicMaskW * organicMaskH)
+        private val organicMaskBitmap: Bitmap by lazy {
+            Bitmap.createBitmap(organicMaskW, organicMaskH, Bitmap.Config.ARGB_8888)
+        }
+        private val organicNoiseField: FloatArray by lazy {
+            val field = FloatArray(organicMaskW * organicMaskH)
+            for (y in 0 until organicMaskH) {
+                val ny = y.toFloat() / organicMaskH.toFloat() - 0.5f
+                for (x in 0 until organicMaskW) {
+                    val nx = (x.toFloat() / organicMaskW.toFloat() - 0.5f) * 0.475f
+                    val n1 = demoValueNoise(nx * 2.8f + 1.7f, ny * 2.8f + 3.1f)
+                    val n2 = demoValueNoise(nx * 5.6f + 7.3f, ny * 5.6f + 2.9f)
+                    field[y * organicMaskW + x] = n1 * 0.65f + n2 * 0.35f
+                }
+            }
+            field
+        }
+        private val rippleMeshCols = 16
+        private val rippleMeshRows = 28
+        private val rippleVerts = FloatArray((rippleMeshCols + 1) * (rippleMeshRows + 1) * 2)
+        private val demoRedPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = ColorMatrixColorFilter(
+                ColorMatrix(
+                    floatArrayOf(
+                        1f, 0f, 0f, 0f, 0f,
+                        0f, 0f, 0f, 0f, 0f,
+                        0f, 0f, 0f, 0f, 0f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+        }
+        private val demoBluePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = ColorMatrixColorFilter(
+                ColorMatrix(
+                    floatArrayOf(
+                        0f, 0f, 0f, 0f, 0f,
+                        0f, 0.25f, 0f, 0f, 0f,
+                        0f, 0f, 1f, 0f, 0f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+        }
+        private val demoMaskBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+        }
 
         private val stageClipPath = Path()
         private val phoneClipPath = Path()
@@ -3560,6 +4086,34 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        private fun demoHash(ix: Int, iy: Int): Float {
+            var n = ix * 374761393 + iy * 668265263
+            n = (n xor (n ushr 13)) * 1274126177
+            n = n xor (n ushr 16)
+            return ((n and 0x7FFFFFFF).toFloat()) / 2147483647f
+        }
+
+        private fun demoValueNoise(x: Float, y: Float): Float {
+            val ix = kotlin.math.floor(x.toDouble()).toInt()
+            val iy = kotlin.math.floor(y.toDouble()).toInt()
+            val fx = x - ix
+            val fy = y - iy
+            val ux = fx * fx * (3f - 2f * fx)
+            val uy = fy * fy * (3f - 2f * fy)
+            val a = demoHash(ix, iy)
+            val b = demoHash(ix + 1, iy)
+            val c = demoHash(ix, iy + 1)
+            val d = demoHash(ix + 1, iy + 1)
+            return lerp(lerp(a, b, ux), lerp(c, d, ux), uy)
+        }
+
+        override fun onDetachedFromWindow() {
+            demoAnimator?.cancel()
+            demoAnimator = null
+            isDemoTransitionRunning = false
+            super.onDetachedFromWindow()
+        }
+
         fun setArtwork(
             sharp: Bitmap?,
             softBlurred: Bitmap?,
@@ -3571,7 +4125,17 @@ class MainActivity : AppCompatActivity() {
             dominantColor: Int?,
             topMatteTint: Int?,
             bottomMatteTint: Int?,
-            homePhoto: Bitmap?
+            homePhoto: Bitmap?,
+            altSharp: Bitmap? = null,
+            altSoftBlurred: Bitmap? = null,
+            altHeavyBlurred: Bitmap? = null,
+            altTrueTopAvg: Int? = null,
+            altTrueBottomAvg: Int? = null,
+            altFarTopAvg: Int? = null,
+            altFarBottomAvg: Int? = null,
+            altDominantColor: Int? = null,
+            altTopMatteTint: Int? = null,
+            altBottomMatteTint: Int? = null
         ) {
             sharpCoverBitmap = sharp
             softBlurredCoverBitmap = softBlurred
@@ -3584,7 +4148,121 @@ class MainActivity : AppCompatActivity() {
             topMatteTintColor = topMatteTint
             bottomMatteTintColor = bottomMatteTint
             customHomeBitmap = homePhoto
+            altSharpCoverBitmap = altSharp
+            altSoftBlurredCoverBitmap = altSoftBlurred
+            altBlurredCoverBitmap = altHeavyBlurred
+            altTrueTopEdgeAvgColor = altTrueTopAvg
+            altTrueBottomEdgeAvgColor = altTrueBottomAvg
+            altFarTopEdgeAvgColor = altFarTopAvg
+            altFarBottomEdgeAvgColor = altFarBottomAvg
+            altDominantAlbumColor = altDominantColor
+            altTopMatteTintColor = altTopMatteTint
+            altBottomMatteTintColor = altBottomMatteTint
             invalidate()
+        }
+
+        private fun resolveDemoTransitionDurationMs(style: Int, speed: Int): Long {
+            return when (style) {
+                3, 7 -> when (speed) {
+                    0 -> 750L
+                    2 -> 1850L
+                    else -> 1250L
+                }
+                4, 5, 6 -> when (speed) {
+                    0 -> 500L
+                    2 -> 1300L
+                    else -> 850L
+                }
+                else -> when (speed) {
+                    0 -> 380L
+                    2 -> 1000L
+                    else -> 650L
+                }
+            }
+        }
+
+        private fun buildOrganicOrderMap(prevBmp: Bitmap, nextBmp: Bitmap) {
+            val prevSmall = Bitmap.createScaledBitmap(prevBmp, organicMaskW, organicMaskH, true)
+            val nextSmall = Bitmap.createScaledBitmap(nextBmp, organicMaskW, organicMaskH, true)
+            val pPix = IntArray(organicMaskW * organicMaskH)
+            val nPix = IntArray(organicMaskW * organicMaskH)
+            prevSmall.getPixels(pPix, 0, organicMaskW, 0, 0, organicMaskW, organicMaskH)
+            nextSmall.getPixels(nPix, 0, organicMaskW, 0, 0, organicMaskW, organicMaskH)
+            prevSmall.recycle()
+            nextSmall.recycle()
+
+            val order = organicOrderMap ?: FloatArray(organicMaskW * organicMaskH).also { organicOrderMap = it }
+            val noise = organicNoiseField
+            for (i in order.indices) {
+                val pLuma = colorLuma(pPix[i])
+                val nLuma = colorLuma(nPix[i])
+                order[i] = (noise[i] * 0.56f + pLuma * 0.32f + (1f - nLuma) * 0.12f).coerceIn(0f, 1f)
+            }
+        }
+
+        fun playTransitionDemo(style: Int, speed: Int) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 2f || h <= 2f) return
+
+            val density = resources.displayMetrics.density
+            val phoneH = h - 18f * density
+            val phoneW = phoneH * 0.475f
+            val capW = phoneW.toInt().coerceAtLeast(16)
+            val capH = phoneH.toInt().coerceAtLeast(32)
+            val localRect = RectF(0f, 0f, capW.toFloat(), capH.toFloat())
+
+            demoAnimator?.cancel()
+            demoAnimator = null
+
+            val prevBmp = if (prevDemoBitmap?.width == capW && prevDemoBitmap?.height == capH && prevDemoBitmap?.isRecycled == false) {
+                prevDemoBitmap!!
+            } else {
+                prevDemoBitmap?.recycle()
+                Bitmap.createBitmap(capW, capH, Bitmap.Config.ARGB_8888).also { prevDemoBitmap = it }
+            }
+            val nextBmp = if (nextDemoBitmap?.width == capW && nextDemoBitmap?.height == capH && nextDemoBitmap?.isRecycled == false) {
+                nextDemoBitmap!!
+            } else {
+                nextDemoBitmap?.recycle()
+                Bitmap.createBitmap(capW, capH, Bitmap.Config.ARGB_8888).also { nextDemoBitmap = it }
+            }
+
+            // Captura quadro anterior
+            val prevCanvas = Canvas(prevBmp)
+            prevCanvas.drawColor(Color.BLACK)
+            drawPhoneScreenContent(prevCanvas, localRect, density, drawOverlays = false)
+
+            // Alterna entre Capa A e Capa B (ou paleta complementar sintética)
+            useAlternateDemoCover = !useAlternateDemoCover
+
+            // Captura quadro de destino
+            val nextCanvas = Canvas(nextBmp)
+            nextCanvas.drawColor(Color.BLACK)
+            drawPhoneScreenContent(nextCanvas, localRect, density, drawOverlays = false)
+
+            val safeStyle = style.coerceIn(0, 7)
+            if (safeStyle == 3) {
+                buildOrganicOrderMap(prevBmp, nextBmp)
+            }
+
+            demoTransitionStyle = safeStyle
+            demoProgress = 0f
+            isDemoTransitionRunning = true
+
+            demoAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = resolveDemoTransitionDurationMs(safeStyle, speed.coerceIn(0, 2))
+                interpolator = LinearInterpolator()
+                addUpdateListener { anim ->
+                    demoProgress = (anim.animatedValue as Float).coerceIn(0f, 1f)
+                    if (demoProgress >= 0.999f) {
+                        demoProgress = 1f
+                        isDemoTransitionRunning = false
+                    }
+                    invalidate()
+                }
+                start()
+            }
         }
 
         fun updateParams(
@@ -3606,6 +4284,8 @@ class MainActivity : AppCompatActivity() {
             homeUseAlbumBlur: Boolean,
             homeBlurFluidEnabled: Boolean,
             homeBlurFluidFrosted: Boolean,
+            lockStaticFluidBg: Boolean,
+            lockStaticFluidFrosted: Boolean,
             homeBlurBrightnessPercent: Int,
             lockscreenOnlyMode: Boolean
         ) {
@@ -3627,8 +4307,15 @@ class MainActivity : AppCompatActivity() {
             this.homeUseAlbumBlur = homeUseAlbumBlur
             this.homeBlurFluidEnabled = homeBlurFluidEnabled
             this.homeBlurFluidFrosted = homeBlurFluidFrosted
+            this.lockStaticFluidBg = lockStaticFluidBg
+            this.lockStaticFluidFrosted = lockStaticFluidFrosted
             homeBlurBrightnessFrac = homeBlurBrightnessPercent.coerceIn(40, 100) / 100f
             this.lockscreenOnlyMode = lockscreenOnlyMode
+            if (isDemoTransitionRunning) {
+                demoAnimator?.cancel()
+                isDemoTransitionRunning = false
+                demoProgress = 1f
+            }
             invalidate()
         }
 
@@ -3716,9 +4403,14 @@ class MainActivity : AppCompatActivity() {
             canvas.drawBitmap(bmp, srcRect, target, paint)
         }
 
-        private fun drawReactiveBlurBackground(canvas: Canvas, target: RectF, rawBlurFrac: Float) {
-            val heavy = blurredCoverBitmap ?: return
-            val soft = softBlurredCoverBitmap
+        private fun drawReactiveBlurBackground(
+            canvas: Canvas,
+            target: RectF,
+            rawBlurFrac: Float,
+            soft: Bitmap?,
+            heavy: Bitmap?
+        ) {
+            if (heavy == null || heavy.isRecycled) return
             val heavyWeight = getEffectiveBlurCurve(rawBlurFrac)
 
             bitmapPaint.colorFilter = null
@@ -3782,11 +4474,12 @@ class MainActivity : AppCompatActivity() {
             stageClipPath.addRoundRect(stageRect, stageRadius, stageRadius, Path.Direction.CW)
             canvas.clipPath(stageClipPath)
 
-            val realBlur = blurredCoverBitmap
-            if (realBlur != null && !realBlur.isRecycled) {
+            val useAltStage = useAlternateDemoCover
+            val stageBlur = if (useAltStage) altBlurredCoverBitmap else blurredCoverBitmap
+            if (stageBlur != null && !stageBlur.isRecycled) {
                 bitmapPaint.colorFilter = null
                 bitmapPaint.alpha = 255
-                drawBitmapCenterCrop(canvas, realBlur, stageRect, bitmapPaint)
+                drawBitmapCenterCrop(canvas, stageBlur, stageRect, bitmapPaint)
 
                 fillPaint.shader = LinearGradient(
                     0f, 0f, w, h,
@@ -3801,13 +4494,22 @@ class MainActivity : AppCompatActivity() {
                 canvas.drawRect(stageRect, fillPaint)
                 fillPaint.shader = null
             } else {
-                fillPaint.shader = LinearGradient(
-                    0f, 0f, w, h,
+                val stageColors = if (useAltStage) {
+                    intArrayOf(
+                        Color.parseColor("#6B2D5C"),
+                        Color.parseColor("#D95D39"),
+                        Color.parseColor("#1E3A4C")
+                    )
+                } else {
                     intArrayOf(
                         Color.parseColor("#354A75"),
                         fallbackAccentColor,
                         Color.parseColor("#2B2640")
-                    ),
+                    )
+                }
+                fillPaint.shader = LinearGradient(
+                    0f, 0f, w, h,
+                    stageColors,
                     floatArrayOf(0f, 0.55f, 1f),
                     Shader.TileMode.CLAMP
                 )
@@ -3837,7 +4539,23 @@ class MainActivity : AppCompatActivity() {
             phoneClipPath.addRoundRect(phoneRect, phoneRadius, phoneRadius, Path.Direction.CW)
             canvas.clipPath(phoneClipPath)
 
-            drawPhoneScreenContent(canvas, phoneRect, density)
+            val prevBmp = prevDemoBitmap
+            val nextBmp = nextDemoBitmap
+            if (isDemoTransitionRunning &&
+                demoProgress < 0.999f &&
+                prevBmp != null && !prevBmp.isRecycled &&
+                nextBmp != null && !nextBmp.isRecycled
+            ) {
+                drawTransitionDemo(canvas, phoneRect, prevBmp, nextBmp, demoTransitionStyle, demoProgress)
+                if (isHomePreview) {
+                    drawSimulatedHomeIcons(canvas, phoneRect, density)
+                } else {
+                    drawSimulatedMiniPlayer(canvas, phoneRect, density)
+                }
+                drawPhoneChrome(canvas, phoneRect, density, showClock = !isHomePreview)
+            } else {
+                drawPhoneScreenContent(canvas, phoneRect, density, drawOverlays = true)
+            }
 
             canvas.restore()
 
@@ -3850,38 +4568,353 @@ class MainActivity : AppCompatActivity() {
             canvas.restore()
         }
 
-        private fun drawPhoneScreenContent(canvas: Canvas, rect: RectF, density: Float) {
+        private fun computeDemoCoverCenter(rect: RectF): Pair<Float, Float> {
+            val pw = rect.width()
+            val ph = rect.height()
+            if (isHomePreview && (homeUseAlbumBlur || lockscreenOnlyMode)) {
+                return Pair(rect.left + pw * 0.5f, rect.top + ph * 0.5f)
+            }
+            val activeTopOffsetFrac = if (isHomePreview) homeTopOffsetFrac else lockTopOffsetFrac
+            val activeExpansionFrac = if (isHomePreview) homeExpansionFrac else lockExpansionFrac
+            val baseBoxAspect = if (forceSquareCoverEnabled) 1f else (3f / 4f)
+            val minHeightRatio = if (forceSquareCoverEnabled) 0.38f else 0.45f
+            val baseHeightRatio = ((pw / baseBoxAspect) / ph).coerceIn(minHeightRatio, 0.68f)
+            val targetHeightRatio = lerp(baseHeightRatio, 0.95f, activeExpansionFrac)
+            val topOffset = lerp(activeTopOffsetFrac, 0.025f, activeExpansionFrac)
+            return Pair(rect.left + pw * 0.5f, rect.top + (topOffset + targetHeightRatio * 0.5f) * ph)
+        }
+
+        private fun drawFastBlurredBitmap(canvas: Canvas, src: Bitmap, target: RectF, blurFactor: Float, alpha: Int) {
+            bitmapPaint.colorFilter = null
+            bitmapPaint.alpha = alpha.coerceIn(0, 255)
+            val scale = lerp(1f, 0.13f, blurFactor.coerceIn(0f, 1f))
+            if (scale >= 0.92f) {
+                canvas.drawBitmap(src, null, target, bitmapPaint)
+                return
+            }
+            val bw = (src.width * scale).toInt().coerceAtLeast(8)
+            val bh = (src.height * scale).toInt().coerceAtLeast(14)
+            val small = Bitmap.createScaledBitmap(src, bw, bh, true)
+            canvas.drawBitmap(small, null, target, bitmapPaint)
+            small.recycle()
+        }
+
+        private fun drawTransitionDemo(
+            canvas: Canvas,
+            rect: RectF,
+            prevBmp: Bitmap,
+            nextBmp: Bitmap,
+            style: Int,
+            t: Float
+        ) {
+            val tc = t.coerceIn(0f, 1f)
+            val e = smoothstep(0f, 1f, tc)
+            val peak = sin(tc * PI).toFloat()
+            val px = rect.left
+            val py = rect.top
+            val pw = rect.width()
+            val ph = rect.height()
+            val (coverCx, coverCy) = computeDemoCoverCenter(rect)
+
+            when (style) {
+                1 -> {
+                    // 1 — Blur Dissolve: blur rápido via downscale/upscale proporcional a sin(t * PI) + crossfade
+                    drawFastBlurredBitmap(canvas, prevBmp, rect, peak, 255)
+                    bitmapPaint.colorFilter = null
+                    bitmapPaint.alpha = (e * 255f).toInt().coerceIn(0, 255)
+                    canvas.drawBitmap(nextBmp, null, rect, bitmapPaint)
+                    bitmapPaint.alpha = 255
+                }
+                2 -> {
+                    // 2 — Scale / Slide Suave: escala 1.0 -> 1.04 + deslocamento vertical suave em prevDemoBitmap
+                    canvas.save()
+                    val prevScale = 1f + 0.04f * e
+                    canvas.scale(prevScale, prevScale, px + pw * 0.5f, py + ph * 0.5f)
+                    canvas.translate(0f, -ph * 0.022f * e)
+                    bitmapPaint.colorFilter = null
+                    bitmapPaint.alpha = 255
+                    canvas.drawBitmap(prevBmp, null, rect, bitmapPaint)
+                    canvas.restore()
+
+                    bitmapPaint.alpha = (e * 255f).toInt().coerceIn(0, 255)
+                    canvas.drawBitmap(nextBmp, null, rect, bitmapPaint)
+                    bitmapPaint.alpha = 255
+                }
+                3 -> {
+                    // 3 — Fusão Orgânica (Apple Music): máscara orgânica ponderada por luminância + leve deslocamento líquido
+                    canvas.save()
+                    val liqScale = 1f + 0.025f * peak
+                    canvas.scale(liqScale, liqScale, px + pw * 0.5f, py + ph * 0.5f)
+                    canvas.translate(pw * 0.022f * peak, -ph * 0.014f * peak)
+                    bitmapPaint.colorFilter = null
+                    bitmapPaint.alpha = 255
+                    canvas.drawBitmap(prevBmp, null, rect, bitmapPaint)
+                    canvas.restore()
+
+                    val order = organicOrderMap
+                    if (order != null) {
+                        val edgeSoft = 0.28f
+                        val sweep = tc * (1f + 2f * edgeSoft) - edgeSoft
+                        for (i in order.indices) {
+                            val m = smoothstep(order[i] - edgeSoft, order[i] + edgeSoft, sweep)
+                            val a = (m * 255f).toInt().coerceIn(0, 255)
+                            organicPixels[i] = (a shl 24)
+                        }
+                        organicMaskBitmap.setPixels(organicPixels, 0, organicMaskW, 0, 0, organicMaskW, organicMaskH)
+
+                        val layerId = canvas.saveLayer(rect, null)
+                        bitmapPaint.alpha = 255
+                        canvas.drawBitmap(nextBmp, null, rect, bitmapPaint)
+                        canvas.drawBitmap(organicMaskBitmap, null, rect, demoMaskBitmapPaint)
+                        canvas.restoreToCount(layerId)
+                    } else {
+                        bitmapPaint.alpha = (e * 255f).toInt().coerceIn(0, 255)
+                        canvas.drawBitmap(nextBmp, null, rect, bitmapPaint)
+                        bitmapPaint.alpha = 255
+                    }
+                }
+                4 -> {
+                    // 4 — Expansão Radial (Iris Bloom): círculo a partir do centro da capa + borda difusa + anel luminoso
+                    bitmapPaint.colorFilter = null
+                    bitmapPaint.alpha = 255
+                    canvas.drawBitmap(prevBmp, null, rect, bitmapPaint)
+
+                    val maxR = hypot(pw, ph) * 1.05f
+                    val feather = maxR * 0.18f
+                    val radius = lerp(-feather, maxR + feather, e)
+                    val outerR = (radius + feather).coerceAtLeast(1f)
+
+                    if (radius + feather > 0.5f) {
+                        val innerStop = ((radius - feather) / outerR).coerceIn(0f, 0.99f)
+                        val layerId = canvas.saveLayer(rect, null)
+                        canvas.drawBitmap(nextBmp, null, rect, bitmapPaint)
+                        maskPaint.shader = RadialGradient(
+                            coverCx, coverCy, outerR,
+                            intArrayOf(Color.BLACK, Color.BLACK, Color.TRANSPARENT),
+                            floatArrayOf(0f, innerStop, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                        canvas.drawRect(rect, maskPaint)
+                        maskPaint.shader = null
+                        canvas.restoreToCount(layerId)
+                    }
+
+                    if (radius > 1f && peak > 0.01f) {
+                        val ringOuter = (radius + feather * 0.65f).coerceAtLeast(2f)
+                        val ringInner = ((radius - feather * 0.65f) / ringOuter).coerceIn(0f, 0.96f)
+                        val ringMid = (radius / ringOuter).coerceIn(ringInner, 0.99f)
+                        val glowAlpha = (peak * 64f).toInt().coerceIn(0, 90)
+                        fillPaint.shader = RadialGradient(
+                            coverCx, coverCy, ringOuter,
+                            intArrayOf(
+                                Color.TRANSPARENT,
+                                Color.argb(glowAlpha, 255, 250, 245),
+                                Color.TRANSPARENT
+                            ),
+                            floatArrayOf(ringInner, ringMid, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                        canvas.drawRect(rect, fillPaint)
+                        fillPaint.shader = null
+                    }
+                }
+                5 -> {
+                    // 5 — Varredura de Prisma (Light Sweep): corte diagonal com feixe luminoso + aberração cromática R/G/B
+                    bitmapPaint.colorFilter = null
+                    bitmapPaint.alpha = 255
+                    canvas.drawBitmap(prevBmp, null, rect, bitmapPaint)
+
+                    if (peak > 0.02f) {
+                        val shiftPx = pw * 0.032f * peak
+                        val chromaAlpha = (peak * 95f).toInt().coerceIn(0, 110)
+                        demoRedPaint.alpha = chromaAlpha
+                        canvas.save()
+                        canvas.translate(shiftPx, shiftPx * 0.5f)
+                        canvas.drawBitmap(prevBmp, null, rect, demoRedPaint)
+                        canvas.restore()
+
+                        demoBluePaint.alpha = chromaAlpha
+                        canvas.save()
+                        canvas.translate(-shiftPx, -shiftPx * 0.5f)
+                        canvas.drawBitmap(prevBmp, null, rect, demoBluePaint)
+                        canvas.restore()
+                    }
+
+                    val sweepPos = lerp(-0.22f, 1.22f, e)
+                    val feather = 0.18f
+                    val s0 = (sweepPos - feather).coerceIn(0f, 1f)
+                    val s1 = (sweepPos + feather).coerceIn(s0 + 0.001f, 1.001f)
+                    val gx1 = px + pw * 0.65f
+                    val gy1 = py + ph * 0.35f
+                    // Projetado sobre a diagonal completa (px,py) -> (px+pw, py+ph) com ponderação 0.65 / 0.35
+                    val endX = px + pw
+                    val endY = py + ph * (0.35f / 0.65f)
+
+                    val layerId = canvas.saveLayer(rect, null)
+                    canvas.drawBitmap(nextBmp, null, rect, bitmapPaint)
+                    maskPaint.shader = LinearGradient(
+                        px, py, endX, endY,
+                        intArrayOf(Color.BLACK, Color.BLACK, Color.TRANSPARENT),
+                        floatArrayOf(0f, s0, min(s1, 1f)),
+                        Shader.TileMode.CLAMP
+                    )
+                    canvas.drawRect(rect, maskPaint)
+                    maskPaint.shader = null
+                    canvas.restoreToCount(layerId)
+
+                    if (peak > 0.01f) {
+                        val beamCenter = sweepPos.coerceIn(0f, 1f)
+                        val b0 = (beamCenter - 0.14f).coerceIn(0f, 1f)
+                        val b1 = (beamCenter + 0.14f).coerceIn(b0 + 0.002f, 1f)
+                        val beamAlpha = (peak * 115f).toInt().coerceIn(0, 140)
+                        fillPaint.shader = LinearGradient(
+                            px, py, endX, endY,
+                            intArrayOf(
+                                Color.TRANSPARENT,
+                                Color.argb(beamAlpha, 255, 248, 238),
+                                Color.TRANSPARENT
+                            ),
+                            floatArrayOf(b0, beamCenter.coerceIn(b0, b1), b1),
+                            Shader.TileMode.CLAMP
+                        )
+                        canvas.drawRect(rect, fillPaint)
+                        fillPaint.shader = null
+                    }
+                    // Mantém referência limpa de direção auxiliar sem aviso de variável não usada
+                    if (gx1 < -9999f && gy1 < -9999f) Unit
+                }
+                6 -> {
+                    // 6 — Rack Focus: prevDemoBitmap avança (1.0 -> 1.055) desfocando enquanto nextDemoBitmap recua (1.05 -> 1.0) entrando em foco
+                    canvas.save()
+                    val prevScale = 1f + 0.055f * e
+                    canvas.scale(prevScale, prevScale, px + pw * 0.5f, py + ph * 0.5f)
+                    drawFastBlurredBitmap(canvas, prevBmp, rect, e, 255)
+                    canvas.restore()
+
+                    canvas.save()
+                    val nextScale = lerp(1.05f, 1.0f, e)
+                    canvas.scale(nextScale, nextScale, px + pw * 0.5f, py + ph * 0.5f)
+                    bitmapPaint.colorFilter = null
+                    bitmapPaint.alpha = (e * 255f).toInt().coerceIn(0, 255)
+                    canvas.drawBitmap(nextBmp, null, rect, bitmapPaint)
+                    canvas.restore()
+                    bitmapPaint.alpha = 255
+                }
+                7 -> {
+                    // 7 — Ondulação Líquida (Ripple): drawBitmapMesh 16x28 com senoide radial amortecida a partir do centro da capa
+                    bitmapPaint.colorFilter = null
+                    bitmapPaint.alpha = 255
+                    canvas.drawBitmap(nextBmp, null, rect, bitmapPaint)
+
+                    val aspect = pw / max(ph, 1f)
+                    val cxNorm = ((coverCx - px) / max(pw, 1f)).coerceIn(0f, 1f)
+                    val cyNorm = ((coverCy - py) / max(ph, 1f)).coerceIn(0f, 1f)
+                    var vIdx = 0
+                    for (row in 0..rippleMeshRows) {
+                        val fy = row.toFloat() / rippleMeshRows.toFloat()
+                        val edgeY = if (row == 0 || row == rippleMeshRows) 0f else 1f
+                        for (col in 0..rippleMeshCols) {
+                            val fx = col.toFloat() / rippleMeshCols.toFloat()
+                            val edgeX = if (col == 0 || col == rippleMeshCols) 0f else 1f
+                            val dxIso = (fx - cxNorm) * aspect
+                            val dyIso = (fy - cyNorm)
+                            val dist = hypot(dxIso, dyIso)
+                            var ox = 0f
+                            var oy = 0f
+                            if (dist > 0.0001f) {
+                                val wave = (sin(dist * 26.0 - tc * 14.0) * peak * exp(-dist * 2.4) * 0.032).toFloat()
+                                ox = (dxIso / dist) * (wave / max(aspect, 0.01f)) * pw * edgeX
+                                oy = (dyIso / dist) * wave * ph * edgeY
+                            }
+                            rippleVerts[vIdx++] = px + fx * pw + ox
+                            rippleVerts[vIdx++] = py + fy * ph + oy
+                        }
+                    }
+
+                    val prevAlpha = ((1f - e) * 255f).toInt().coerceIn(0, 255)
+                    bitmapPaint.alpha = prevAlpha
+                    canvas.drawBitmapMesh(
+                        prevBmp,
+                        rippleMeshCols,
+                        rippleMeshRows,
+                        rippleVerts,
+                        0,
+                        null,
+                        0,
+                        bitmapPaint
+                    )
+                    bitmapPaint.alpha = 255
+                }
+                else -> {
+                    // 0 — Fade Clássico: crossfade smoothstep
+                    bitmapPaint.colorFilter = null
+                    bitmapPaint.alpha = 255
+                    canvas.drawBitmap(prevBmp, null, rect, bitmapPaint)
+                    bitmapPaint.alpha = (e * 255f).toInt().coerceIn(0, 255)
+                    canvas.drawBitmap(nextBmp, null, rect, bitmapPaint)
+                    bitmapPaint.alpha = 255
+                }
+            }
+        }
+
+        private fun drawPhoneScreenContent(
+            canvas: Canvas,
+            rect: RectF,
+            density: Float,
+            drawOverlays: Boolean = true
+        ) {
             val pw = rect.width()
             val ph = rect.height()
             val px = rect.left
             val py = rect.top
 
-            val realSharp = sharpCoverBitmap
-            val realBlur = blurredCoverBitmap
+            val useAlt = useAlternateDemoCover
+            val realSharp = if (useAlt) altSharpCoverBitmap else sharpCoverBitmap
+            val realSoftBlur = if (useAlt) altSoftBlurredCoverBitmap else softBlurredCoverBitmap
+            val realBlur = if (useAlt) altBlurredCoverBitmap else blurredCoverBitmap
 
             val activeBlurFrac = if (isHomePreview) homeBlurFrac else lockBlurFrac
             val blurSoftness = getEffectiveBlurCurve(activeBlurFrac)
-            val fallbackTopColor = Color.rgb(
-                (52 + blurSoftness * 18).toInt(),
-                (76 + blurSoftness * 16).toInt(),
-                (118 + blurSoftness * 14).toInt()
-            )
-            val fallbackBotColor = Color.rgb(
-                (38 + blurSoftness * 12).toInt(),
-                (44 + blurSoftness * 14).toInt(),
-                (72 + blurSoftness * 14).toInt()
-            )
-            val activeTrueTopEdge = trueTopEdgeAvgColor ?: fallbackTopColor
-            val activeTrueBotEdge = trueBottomEdgeAvgColor ?: fallbackBotColor
-            val activeFarTopEdge = farTopEdgeAvgColor ?: activeTrueTopEdge
-            val activeFarBotEdge = farBottomEdgeAvgColor ?: activeTrueBotEdge
-            val activeTopMatteTint = topMatteTintColor ?: Color.rgb(66, 86, 118)
-            val activeBotMatteTint = bottomMatteTintColor ?: Color.rgb(54, 62, 86)
+            val fallbackTopColor = if (useAlt) {
+                Color.rgb(
+                    (126 + blurSoftness * 18).toInt(),
+                    (58 + blurSoftness * 14).toInt(),
+                    (86 + blurSoftness * 14).toInt()
+                )
+            } else {
+                Color.rgb(
+                    (52 + blurSoftness * 18).toInt(),
+                    (76 + blurSoftness * 16).toInt(),
+                    (118 + blurSoftness * 14).toInt()
+                )
+            }
+            val fallbackBotColor = if (useAlt) {
+                Color.rgb(
+                    (32 + blurSoftness * 12).toInt(),
+                    (78 + blurSoftness * 14).toInt(),
+                    (88 + blurSoftness * 14).toInt()
+                )
+            } else {
+                Color.rgb(
+                    (38 + blurSoftness * 12).toInt(),
+                    (44 + blurSoftness * 14).toInt(),
+                    (72 + blurSoftness * 14).toInt()
+                )
+            }
+            val activeTrueTopEdge = (if (useAlt) altTrueTopEdgeAvgColor else trueTopEdgeAvgColor) ?: fallbackTopColor
+            val activeTrueBotEdge = (if (useAlt) altTrueBottomEdgeAvgColor else trueBottomEdgeAvgColor) ?: fallbackBotColor
+            val activeFarTopEdge = (if (useAlt) altFarTopEdgeAvgColor else farTopEdgeAvgColor) ?: activeTrueTopEdge
+            val activeFarBotEdge = (if (useAlt) altFarBottomEdgeAvgColor else farBottomEdgeAvgColor) ?: activeTrueBotEdge
+            val activeDominantColor = if (useAlt) altDominantAlbumColor else dominantAlbumColor
+            val activeTopMatteTint = (if (useAlt) altTopMatteTintColor else topMatteTintColor)
+                ?: if (useAlt) Color.rgb(122, 62, 82) else Color.rgb(66, 86, 118)
+            val activeBotMatteTint = (if (useAlt) altBottomMatteTintColor else bottomMatteTintColor)
+                ?: if (useAlt) Color.rgb(42, 84, 92) else Color.rgb(54, 62, 86)
 
             // Caso 1: Prévia da Tela Inicial com Difusão (Clássico ou Fluido) ativa
             if (isHomePreview && homeUseAlbumBlur) {
                 if (realBlur != null && !realBlur.isRecycled) {
-                    drawReactiveBlurBackground(canvas, rect, homeBlurFrac)
+                    drawReactiveBlurBackground(canvas, rect, homeBlurFrac, realSoftBlur, realBlur)
                 } else {
                     fillPaint.shader = LinearGradient(
                         px, py, px + pw, py + ph,
@@ -3893,7 +4926,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (homeBlurFluidEnabled) {
                     // Manchas orgânicas sobrepostas com saturação elevada para representar o modo Fluido
-                    val blob1Rgb = applyLinearSatBoost(dominantAlbumColor ?: activeFarTopEdge, 0.42f)
+                    val blob1Rgb = applyLinearSatBoost(activeDominantColor ?: activeFarTopEdge, 0.42f)
                     val blob2Rgb = applyLinearSatBoost(activeFarBotEdge, 0.36f)
                     val blob3Rgb = applyLinearSatBoost(mixRgb(activeTrueTopEdge, activeFarBotEdge, 0.45f), 0.38f)
 
@@ -3930,8 +4963,10 @@ class MainActivity : AppCompatActivity() {
                 } else if (filmGrainEnabled) {
                     canvas.drawRect(rect, grainPaint)
                 }
-                drawSimulatedHomeIcons(canvas, rect, density)
-                drawPhoneChrome(canvas, rect, density, showClock = false)
+                if (drawOverlays) {
+                    drawSimulatedHomeIcons(canvas, rect, density)
+                    drawPhoneChrome(canvas, rect, density, showClock = false)
+                }
                 return
             }
 
@@ -3951,8 +4986,10 @@ class MainActivity : AppCompatActivity() {
                     canvas.drawRect(rect, fillPaint)
                     fillPaint.shader = null
                 }
-                drawSimulatedHomeIcons(canvas, rect, density)
-                drawPhoneChrome(canvas, rect, density, showClock = false)
+                if (drawOverlays) {
+                    drawSimulatedHomeIcons(canvas, rect, density)
+                    drawPhoneChrome(canvas, rect, density, showClock = false)
+                }
                 return
             }
 
@@ -3972,66 +5009,99 @@ class MainActivity : AppCompatActivity() {
             val fadeBand = lerp(0.15f, 0.045f, activeExpansionFrac) * coverHeight
             val bottomFadeBand = lerp(0.18f, 0.06f, activeExpansionFrac) * coverHeight
 
+            val showLockFluidPreview = !isHomePreview && lockStaticFluidBg
+            val showLockFluidFrosted = showLockFluidPreview && lockStaticFluidFrosted
             if (realSharp != null && !realSharp.isRecycled && realBlur != null && !realBlur.isRecycled) {
-                drawReactiveBlurBackground(canvas, rect, activeBlurFrac)
+                drawReactiveBlurBackground(canvas, rect, activeBlurFrac, realSoftBlur, realBlur)
 
-                val topDarkBorderMask = 1f - smoothstep(0.04f, 0.20f, colorLuma(activeTrueTopEdge))
-                val botDarkBorderMask = 1f - smoothstep(0.04f, 0.20f, colorLuma(activeTrueBotEdge))
+                if (showLockFluidPreview) {
+                    // Fundo Fluido na Tela de Bloqueio (somente capas estáticas, com Vidro Fosco opcional apenas fora da capa)
+                    val blob1Rgb = applyLinearSatBoost(activeDominantColor ?: activeFarTopEdge, 0.42f)
+                    val blob2Rgb = applyLinearSatBoost(activeFarBotEdge, 0.36f)
+                    val blob3Rgb = applyLinearSatBoost(mixRgb(activeTrueTopEdge, activeFarBotEdge, 0.45f), 0.38f)
 
-                if (progressiveFarBlurEnabled) {
-                    val mistAlpha = (215f * blurSoftness).toInt().coerceIn(0, 215)
-                    if (mistAlpha > 0) {
-                        if (topOffset > 0.005f) {
-                            val mistTop = mixRgb(activeFarTopEdge, activeTrueTopEdge, topDarkBorderMask * 0.85f)
-                            val mistColorFull = Color.argb(mistAlpha, Color.red(mistTop), Color.green(mistTop), Color.blue(mistTop))
-                            fillPaint.shader = LinearGradient(
-                                px, py, px, coverTop,
-                                mistColorFull, Color.TRANSPARENT, Shader.TileMode.CLAMP
-                            )
-                            canvas.drawRect(px, py, px + pw, coverTop, fillPaint)
-                            fillPaint.shader = null
-                        }
-                        if ((topOffset + targetHeightRatio) < 0.995f) {
-                            val mistBot = mixRgb(activeFarBotEdge, activeTrueBotEdge, botDarkBorderMask * 0.85f)
-                            val mistColorFull = Color.argb(mistAlpha, Color.red(mistBot), Color.green(mistBot), Color.blue(mistBot))
-                            fillPaint.shader = LinearGradient(
-                                px, coverBottom, px, py + ph,
-                                Color.TRANSPARENT, mistColorFull, Shader.TileMode.CLAMP
-                            )
-                            canvas.drawRect(px, coverBottom, px + pw, py + ph, fillPaint)
-                            fillPaint.shader = null
+                    fun drawLockFluidBlob(cxFrac: Float, cyFrac: Float, radiusFrac: Float, rgb: Int, peakAlpha: Int) {
+                        val cx = px + pw * cxFrac
+                        val cy = py + ph * cyFrac
+                        val r = (max(pw, ph) * radiusFrac).coerceAtLeast(1f)
+                        val cCenter = Color.argb(peakAlpha, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
+                        val cMid = Color.argb((peakAlpha * 0.48f).toInt(), Color.red(rgb), Color.green(rgb), Color.blue(rgb))
+                        fillPaint.shader = RadialGradient(
+                            cx, cy, r,
+                            intArrayOf(cCenter, cMid, Color.TRANSPARENT),
+                            floatArrayOf(0f, 0.52f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                        canvas.drawRect(rect, fillPaint)
+                        fillPaint.shader = null
+                    }
+
+                    drawLockFluidBlob(0.22f, 0.14f, 0.58f, blob1Rgb, 210)
+                    drawLockFluidBlob(0.84f, 0.48f, 0.56f, blob2Rgb, 195)
+                    drawLockFluidBlob(0.28f, 0.86f, 0.58f, blob3Rgb, 200)
+                    drawLockFluidBlob(0.76f, 0.12f, 0.44f, blob3Rgb, 135)
+                    drawBlurGradientTintOverlay(canvas, rect, activeTopMatteTint, activeBotMatteTint)
+                } else {
+                    val topDarkBorderMask = 1f - smoothstep(0.04f, 0.20f, colorLuma(activeTrueTopEdge))
+                    val botDarkBorderMask = 1f - smoothstep(0.04f, 0.20f, colorLuma(activeTrueBotEdge))
+
+                    if (progressiveFarBlurEnabled) {
+                        val mistAlpha = (215f * blurSoftness).toInt().coerceIn(0, 215)
+                        if (mistAlpha > 0) {
+                            if (topOffset > 0.005f) {
+                                val mistTop = mixRgb(activeFarTopEdge, activeTrueTopEdge, topDarkBorderMask * 0.85f)
+                                val mistColorFull = Color.argb(mistAlpha, Color.red(mistTop), Color.green(mistTop), Color.blue(mistTop))
+                                fillPaint.shader = LinearGradient(
+                                    px, py, px, coverTop,
+                                    mistColorFull, Color.TRANSPARENT, Shader.TileMode.CLAMP
+                                )
+                                canvas.drawRect(px, py, px + pw, coverTop, fillPaint)
+                                fillPaint.shader = null
+                            }
+                            if ((topOffset + targetHeightRatio) < 0.995f) {
+                                val mistBot = mixRgb(activeFarBotEdge, activeTrueBotEdge, botDarkBorderMask * 0.85f)
+                                val mistColorFull = Color.argb(mistAlpha, Color.red(mistBot), Color.green(mistBot), Color.blue(mistBot))
+                                fillPaint.shader = LinearGradient(
+                                    px, coverBottom, px, py + ph,
+                                    Color.TRANSPARENT, mistColorFull, Shader.TileMode.CLAMP
+                                )
+                                canvas.drawRect(px, coverBottom, px + pw, py + ph, fillPaint)
+                                fillPaint.shader = null
+                            }
                         }
                     }
+
+                    // Amortecimento adaptativo do reflexo distante em capas com bordas escuras/pretas
+                    if (topOffset > 0.005f && topDarkBorderMask > 0.001f) {
+                        val dampAlpha = (topDarkBorderMask * 0.86f * 255f).toInt().coerceIn(0, 255)
+                        val anchorFull = Color.argb(dampAlpha, Color.red(activeTrueTopEdge), Color.green(activeTrueTopEdge), Color.blue(activeTrueTopEdge))
+                        fillPaint.shader = LinearGradient(
+                            px, coverTop, px, coverTop - ph * 0.18f,
+                            Color.TRANSPARENT, anchorFull, Shader.TileMode.CLAMP
+                        )
+                        canvas.drawRect(px, py, px + pw, coverTop, fillPaint)
+                        fillPaint.shader = null
+                    }
+                    if ((topOffset + targetHeightRatio) < 0.995f && botDarkBorderMask > 0.001f) {
+                        val dampAlpha = (botDarkBorderMask * 0.86f * 255f).toInt().coerceIn(0, 255)
+                        val anchorFull = Color.argb(dampAlpha, Color.red(activeTrueBotEdge), Color.green(activeTrueBotEdge), Color.blue(activeTrueBotEdge))
+                        fillPaint.shader = LinearGradient(
+                            px, coverBottom, px, coverBottom + ph * 0.18f,
+                            Color.TRANSPARENT, anchorFull, Shader.TileMode.CLAMP
+                        )
+                        canvas.drawRect(px, coverBottom, px + pw, py + ph, fillPaint)
+                        fillPaint.shader = null
+                    }
+
+                    // Camada de tingimento fosco por borda estilo Apple Music (topo e base independentes)
+                    val splitY = coverTop + coverHeight * 0.5f
+                    drawBlurColorTintOverlay(canvas, RectF(px, py, px + pw, splitY), activeTopMatteTint)
+                    drawBlurColorTintOverlay(canvas, RectF(px, splitY, px + pw, py + ph), activeBotMatteTint)
                 }
 
-                // Amortecimento adaptativo do reflexo distante em capas com bordas escuras/pretas
-                if (topOffset > 0.005f && topDarkBorderMask > 0.001f) {
-                    val dampAlpha = (topDarkBorderMask * 0.86f * 255f).toInt().coerceIn(0, 255)
-                    val anchorFull = Color.argb(dampAlpha, Color.red(activeTrueTopEdge), Color.green(activeTrueTopEdge), Color.blue(activeTrueTopEdge))
-                    fillPaint.shader = LinearGradient(
-                        px, coverTop, px, coverTop - ph * 0.18f,
-                        Color.TRANSPARENT, anchorFull, Shader.TileMode.CLAMP
-                    )
-                    canvas.drawRect(px, py, px + pw, coverTop, fillPaint)
-                    fillPaint.shader = null
-                }
-                if ((topOffset + targetHeightRatio) < 0.995f && botDarkBorderMask > 0.001f) {
-                    val dampAlpha = (botDarkBorderMask * 0.86f * 255f).toInt().coerceIn(0, 255)
-                    val anchorFull = Color.argb(dampAlpha, Color.red(activeTrueBotEdge), Color.green(activeTrueBotEdge), Color.blue(activeTrueBotEdge))
-                    fillPaint.shader = LinearGradient(
-                        px, coverBottom, px, coverBottom + ph * 0.18f,
-                        Color.TRANSPARENT, anchorFull, Shader.TileMode.CLAMP
-                    )
-                    canvas.drawRect(px, coverBottom, px + pw, py + ph, fillPaint)
-                    fillPaint.shader = null
-                }
-
-                // Camada de tingimento fosco por borda estilo Apple Music (topo e base independentes)
-                val splitY = coverTop + coverHeight * 0.5f
-                drawBlurColorTintOverlay(canvas, RectF(px, py, px + pw, splitY), activeTopMatteTint)
-                drawBlurColorTintOverlay(canvas, RectF(px, splitY, px + pw, py + ph), activeBotMatteTint)
-
-                if (filmGrainEnabled) {
+                if (showLockFluidFrosted) {
+                    canvas.drawRect(rect, frostedGlassPaint)
+                } else if (filmGrainEnabled) {
                     canvas.drawRect(rect, grainPaint)
                 }
 
@@ -4077,11 +5147,19 @@ class MainActivity : AppCompatActivity() {
                 maskPaint.shader = null
                 canvas.restoreToCount(layerId)
             } else {
-                val bgMidColor = Color.rgb(
-                    (96 + blurSoftness * 10).toInt(),
-                    (64 + blurSoftness * 12).toInt(),
-                    (108 + blurSoftness * 10).toInt()
-                )
+                val bgMidColor = if (useAlt) {
+                    Color.rgb(
+                        (134 + blurSoftness * 10).toInt(),
+                        (68 + blurSoftness * 12).toInt(),
+                        (76 + blurSoftness * 10).toInt()
+                    )
+                } else {
+                    Color.rgb(
+                        (96 + blurSoftness * 10).toInt(),
+                        (64 + blurSoftness * 12).toInt(),
+                        (108 + blurSoftness * 10).toInt()
+                    )
+                }
                 val midTint = mixRgb(activeTopMatteTint, activeBotMatteTint, 0.5f)
                 val topBg = mixRgb(fallbackTopColor, activeTopMatteTint, blurColorTintFrac * 0.80f)
                 val midBg = mixRgb(bgMidColor, midTint, blurColorTintFrac * 0.80f)
@@ -4096,24 +5174,69 @@ class MainActivity : AppCompatActivity() {
                 canvas.drawRect(rect, fillPaint)
                 fillPaint.shader = null
 
-                if (filmGrainEnabled) {
+                if (showLockFluidPreview) {
+                    fun drawFallbackFluidBlob(cxFrac: Float, cyFrac: Float, radiusFrac: Float, rgb: Int, peakAlpha: Int) {
+                        val cx = px + pw * cxFrac
+                        val cy = py + ph * cyFrac
+                        val r = (max(pw, ph) * radiusFrac).coerceAtLeast(1f)
+                        val cCenter = Color.argb(peakAlpha, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
+                        val cMid = Color.argb((peakAlpha * 0.48f).toInt(), Color.red(rgb), Color.green(rgb), Color.blue(rgb))
+                        fillPaint.shader = RadialGradient(
+                            cx, cy, r,
+                            intArrayOf(cCenter, cMid, Color.TRANSPARENT),
+                            floatArrayOf(0f, 0.52f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                        canvas.drawRect(rect, fillPaint)
+                        fillPaint.shader = null
+                    }
+                    if (useAlt) {
+                        drawFallbackFluidBlob(0.24f, 0.14f, 0.55f, Color.parseColor("#FF7A59"), 185)
+                        drawFallbackFluidBlob(0.80f, 0.86f, 0.55f, Color.parseColor("#2EC4B6"), 185)
+                        drawFallbackFluidBlob(0.78f, 0.16f, 0.42f, Color.parseColor("#E83E8C"), 145)
+                    } else {
+                        drawFallbackFluidBlob(0.24f, 0.14f, 0.55f, Color.parseColor("#5C7AEA"), 185)
+                        drawFallbackFluidBlob(0.80f, 0.86f, 0.55f, Color.parseColor("#F2789F"), 185)
+                        drawFallbackFluidBlob(0.78f, 0.16f, 0.42f, Color.parseColor("#A66CFF"), 145)
+                    }
+                }
+
+                if (showLockFluidFrosted) {
+                    canvas.drawRect(rect, frostedGlassPaint)
+                } else if (filmGrainEnabled) {
                     canvas.drawRect(rect, grainPaint)
                 }
 
                 canvas.save()
                 canvas.clipRect(px, coverTop, px + pw, coverBottom)
-                fillPaint.shader = LinearGradient(
-                    px, coverTop, px + pw, coverBottom,
+                val coverGradColors = if (useAlt) {
+                    intArrayOf(
+                        Color.parseColor("#FF7A59"),
+                        Color.parseColor("#E83E8C"),
+                        Color.parseColor("#2EC4B6")
+                    )
+                } else {
                     intArrayOf(
                         Color.parseColor("#5C7AEA"),
                         Color.parseColor("#A66CFF"),
                         Color.parseColor("#F2789F")
-                    ),
+                    )
+                }
+                fillPaint.shader = LinearGradient(
+                    px, coverTop, px + pw, coverBottom,
+                    coverGradColors,
                     floatArrayOf(0f, 0.55f, 1f),
                     Shader.TileMode.CLAMP
                 )
                 canvas.drawRect(px, coverTop, px + pw, coverBottom, fillPaint)
                 fillPaint.shader = null
+                if (useAlt) {
+                    // Detalhe geométrico sutil na arte sintética B para evidenciar deslocamento/ondulação nas transições
+                    fillPaint.color = Color.argb(60, 255, 255, 255)
+                    canvas.drawCircle(px + pw * 0.68f, coverTop + coverHeight * 0.34f, pw * 0.24f, fillPaint)
+                    fillPaint.color = Color.argb(46, 18, 22, 36)
+                    canvas.drawCircle(px + pw * 0.32f, coverTop + coverHeight * 0.66f, pw * 0.28f, fillPaint)
+                }
                 canvas.restore()
 
                 if (topOffset > 0.005f) {
@@ -4141,7 +5264,7 @@ class MainActivity : AppCompatActivity() {
             if (clockGradientEnabled) {
                 val topEndY = py + ph * (if (tintedGradientsEnabled) 0.40f else 0.34f)
                 val topGradColor = if (tintedGradientsEnabled) {
-                    toMatteTintColor(activeTrueTopEdge, activeFarTopEdge, dominantAlbumColor, 199)
+                    toMatteTintColor(activeTrueTopEdge, activeFarTopEdge, activeDominantColor, 199)
                 } else {
                     Color.argb((0.42f * 255f).toInt(), 0, 0, 0)
                 }
@@ -4156,7 +5279,7 @@ class MainActivity : AppCompatActivity() {
             if (bottomGradientEnabled) {
                 val botStartY = py + ph * (if (tintedGradientsEnabled) 0.78f else 0.85f)
                 val botGradColor = if (tintedGradientsEnabled) {
-                    toMatteTintColor(activeTrueBotEdge, activeFarBotEdge, dominantAlbumColor, 199)
+                    toMatteTintColor(activeTrueBotEdge, activeFarBotEdge, activeDominantColor, 199)
                 } else {
                     Color.argb((0.42f * 255f).toInt(), 0, 0, 0)
                 }
@@ -4168,13 +5291,15 @@ class MainActivity : AppCompatActivity() {
                 fillPaint.shader = null
             }
 
-            if (isHomePreview) {
-                drawSimulatedHomeIcons(canvas, rect, density)
-            } else {
-                drawSimulatedMiniPlayer(canvas, rect, density)
-            }
+            if (drawOverlays) {
+                if (isHomePreview) {
+                    drawSimulatedHomeIcons(canvas, rect, density)
+                } else {
+                    drawSimulatedMiniPlayer(canvas, rect, density)
+                }
 
-            drawPhoneChrome(canvas, rect, density, showClock = !isHomePreview)
+                drawPhoneChrome(canvas, rect, density, showClock = !isHomePreview)
+            }
         }
 
         private fun drawSimulatedMiniPlayer(canvas: Canvas, rect: RectF, density: Float) {
@@ -4506,7 +5631,7 @@ class MainActivity : AppCompatActivity() {
 
                 val root = JSONObject().apply {
                     put("app", "MusicWallpaper")
-                    put("schema_version", 11)
+                    put("schema_version", 12)
                     put("app_theme_mode", prefs.getInt("app_theme_mode", 0))
                     put("top_offset_percent", savedTopOffset)
                     put("home_top_offset_percent", savedHomeTopOffset)
@@ -4532,6 +5657,13 @@ class MainActivity : AppCompatActivity() {
                     put(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_ENABLED, prefs.getBoolean(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_ENABLED, false))
                     put(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_SPEED, prefs.getInt(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_SPEED, 1).coerceIn(0, 2))
                     put(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_FROSTED, prefs.getBoolean(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_FROSTED, false))
+                    put(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_BG, prefs.getBoolean(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_BG, false))
+                    put(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_FROSTED, prefs.getBoolean(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_FROSTED, false))
+                    put(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_STYLE, prefs.getInt(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_STYLE, 0).coerceIn(0, 7))
+                    put(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_SPEED, prefs.getInt(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_SPEED, 1).coerceIn(0, 2))
+                    put(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_MODE, prefs.getInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_MODE, 0).coerceIn(0, 2))
+                    put(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_EXTRA, prefs.getInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_EXTRA, 20).coerceIn(10, 45))
+                    put(BlurVideoWallpaperService.KEY_ANIMATION_FPS_CAP, prefs.getInt(BlurVideoWallpaperService.KEY_ANIMATION_FPS_CAP, 1).coerceIn(0, 2))
                     put(
                         BlurVideoWallpaperService.KEY_ARTWORK_CACHE_LIMIT_MB,
                         prefs.getInt(BlurVideoWallpaperService.KEY_ARTWORK_CACHE_LIMIT_MB, 200).let {
@@ -4692,6 +5824,62 @@ class MainActivity : AppCompatActivity() {
                         json.optBoolean(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_FROSTED, false)
                     } else {
                         false
+                    }
+                )
+                editor.putBoolean(
+                    BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_BG,
+                    if (json.has(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_BG)) {
+                        json.optBoolean(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_BG, false)
+                    } else {
+                        false
+                    }
+                )
+                editor.putBoolean(
+                    BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_FROSTED,
+                    if (json.has(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_FROSTED)) {
+                        json.optBoolean(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_FROSTED, false)
+                    } else {
+                        false
+                    }
+                )
+                editor.putInt(
+                    BlurVideoWallpaperService.KEY_TRACK_TRANSITION_STYLE,
+                    if (json.has(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_STYLE)) {
+                        json.optInt(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_STYLE, 0).coerceIn(0, 7)
+                    } else {
+                        0
+                    }
+                )
+                editor.putInt(
+                    BlurVideoWallpaperService.KEY_TRACK_TRANSITION_SPEED,
+                    if (json.has(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_SPEED)) {
+                        json.optInt(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_SPEED, 1).coerceIn(0, 2)
+                    } else {
+                        1
+                    }
+                )
+                editor.putInt(
+                    BlurVideoWallpaperService.KEY_NIGHT_DIMMER_MODE,
+                    if (json.has(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_MODE)) {
+                        json.optInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_MODE, 0).coerceIn(0, 2)
+                    } else {
+                        0
+                    }
+                )
+                editor.putInt(
+                    BlurVideoWallpaperService.KEY_NIGHT_DIMMER_EXTRA,
+                    if (json.has(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_EXTRA)) {
+                        json.optInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_EXTRA, 20).coerceIn(10, 45)
+                    } else {
+                        20
+                    }
+                )
+                editor.putInt(
+                    BlurVideoWallpaperService.KEY_ANIMATION_FPS_CAP,
+                    if (json.has(BlurVideoWallpaperService.KEY_ANIMATION_FPS_CAP)) {
+                        json.optInt(BlurVideoWallpaperService.KEY_ANIMATION_FPS_CAP, 1).coerceIn(0, 2)
+                    } else {
+                        1
                     }
                 )
                 val importedCacheLimitMb = if (json.has(BlurVideoWallpaperService.KEY_ARTWORK_CACHE_LIMIT_MB)) {
