@@ -4,6 +4,7 @@ import android.Manifest
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.TimePickerDialog
 import android.app.WallpaperManager
 import android.content.BroadcastReceiver
 import android.content.ClipData
@@ -624,6 +625,11 @@ class MainActivity : AppCompatActivity() {
             BlurVideoWallpaperService.KEY_TRACK_TRANSITION_STYLE,
             0
         ).coerceIn(0, 7)
+        var currentTrackTransitionRandom = prefs.getBoolean(
+            BlurVideoWallpaperService.KEY_TRACK_TRANSITION_RANDOM,
+            false
+        )
+        var lastPreviewRandomStyle = -1
         var currentTrackTransitionSpeed = prefs.getInt(
             BlurVideoWallpaperService.KEY_TRACK_TRANSITION_SPEED,
             1
@@ -636,9 +642,41 @@ class MainActivity : AppCompatActivity() {
             BlurVideoWallpaperService.KEY_NIGHT_DIMMER_EXTRA,
             20
         ).coerceIn(10, 45)
+        var currentNightDimmerStartMin = prefs.getInt(
+            BlurVideoWallpaperService.KEY_NIGHT_DIMMER_START_MIN,
+            1320
+        ).coerceIn(0, 1439)
+        var currentNightDimmerEndMin = prefs.getInt(
+            BlurVideoWallpaperService.KEY_NIGHT_DIMMER_END_MIN,
+            360
+        ).coerceIn(0, 1439)
         var currentAnimationFpsCap = prefs.getInt(
             BlurVideoWallpaperService.KEY_ANIMATION_FPS_CAP,
             1
+        ).coerceIn(0, 2)
+        var currentShowTrackMetadata = prefs.getBoolean(
+            BlurVideoWallpaperService.KEY_SHOW_TRACK_METADATA,
+            false
+        )
+        var currentMetadataVerticalPercent = prefs.getInt(
+            BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT,
+            78
+        ).coerceIn(0, 100)
+        var currentMetadataAlignment = prefs.getInt(
+            BlurVideoWallpaperService.KEY_METADATA_ALIGNMENT,
+            1
+        ).coerceIn(0, 2)
+        var currentMetadataTextSize = prefs.getInt(
+            BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE,
+            1
+        ).coerceIn(0, 2)
+        var currentMetadataFontStyle = prefs.getInt(
+            BlurVideoWallpaperService.KEY_METADATA_FONT_STYLE,
+            0
+        ).coerceIn(0, 6)
+        var currentMetadataAnimation = prefs.getInt(
+            BlurVideoWallpaperService.KEY_METADATA_ANIMATION,
+            0
         ).coerceIn(0, 2)
         var currentCacheLimitMb = prefs.getInt(
             BlurVideoWallpaperService.KEY_ARTWORK_CACHE_LIMIT_MB,
@@ -749,6 +787,12 @@ class MainActivity : AppCompatActivity() {
                 homeBlurFluidFrosted = currentHomeBlurFluidFrosted,
                 lockStaticFluidBg = currentLockStaticFluidBg,
                 lockStaticFluidFrosted = currentLockStaticFluidFrosted,
+                showTrackMetadata = currentShowTrackMetadata,
+                metadataVerticalPercent = currentMetadataVerticalPercent,
+                metadataAlignment = currentMetadataAlignment,
+                metadataTextSize = currentMetadataTextSize,
+                metadataFontStyle = currentMetadataFontStyle,
+                metadataAnimation = currentMetadataAnimation,
                 homeBlurBrightnessPercent = currentHomeBlurBrightness,
                 lockscreenOnlyMode = currentLockscreenOnly
             )
@@ -897,7 +941,14 @@ class MainActivity : AppCompatActivity() {
                     isPreviewHomeMode = false
                     refreshLivePreview()
                 }
-                playTransitionDemo(currentTrackTransitionStyle, currentTrackTransitionSpeed)
+                val demoStyle = if (currentTrackTransitionRandom) {
+                    val chosen = (0..7).filter { it != lastPreviewRandomStyle }.random()
+                    lastPreviewRandomStyle = chosen
+                    chosen
+                } else {
+                    currentTrackTransitionStyle
+                }
+                playTransitionDemo(demoStyle, currentTrackTransitionSpeed)
             }
         }
         livePreviewStage = previewStage
@@ -1628,6 +1679,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val transitionStyleOptions = listOf(
+            Pair(-1, getString(R.string.transition_style_random)),
             Pair(0, getString(R.string.transition_style_fade)),
             Pair(1, getString(R.string.transition_style_blur)),
             Pair(2, getString(R.string.transition_style_slide)),
@@ -1639,9 +1691,10 @@ class MainActivity : AppCompatActivity() {
         )
         val transitionStyleButtons = mutableListOf<Pair<Int, TextView>>()
 
-        fun styleTransitionStyleButtons(selectedStyle: Int) {
+        fun styleTransitionStyleButtons() {
+            val activePillId = if (currentTrackTransitionRandom) -1 else currentTrackTransitionStyle
             for ((styleId, tv) in transitionStyleButtons) {
-                val isSelected = (styleId == selectedStyle)
+                val isSelected = (styleId == activePillId)
                 tv.setTextColor(if (isSelected) palette.accentOnPrimary else palette.bodyText)
                 tv.typeface = if (isSelected) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.DEFAULT
                 tv.background = GradientDrawable().apply {
@@ -1657,7 +1710,14 @@ class MainActivity : AppCompatActivity() {
                 isPreviewHomeMode = false
                 refreshLivePreview()
             }
-            livePreviewStage?.playTransitionDemo(currentTrackTransitionStyle, currentTrackTransitionSpeed)
+            val demoStyle = if (currentTrackTransitionRandom) {
+                val chosen = (0..7).filter { it != lastPreviewRandomStyle }.random()
+                lastPreviewRandomStyle = chosen
+                chosen
+            } else {
+                currentTrackTransitionStyle
+            }
+            livePreviewStage?.playTransitionDemo(demoStyle, currentTrackTransitionSpeed)
         }
 
         val transitionStyleScroll = HorizontalScrollView(this).apply {
@@ -1684,13 +1744,26 @@ class MainActivity : AppCompatActivity() {
                     if (idx < transitionStyleOptions.lastIndex) marginEnd = dp(8)
                 }
                 setOnClickListener {
-                    if (currentTrackTransitionStyle != styleId) {
-                        currentTrackTransitionStyle = styleId
-                        prefs.edit()
-                            .putInt(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_STYLE, styleId)
-                            .apply()
-                        styleTransitionStyleButtons(styleId)
-                        notifySettingsChanged()
+                    if (styleId == -1) {
+                        if (!currentTrackTransitionRandom) {
+                            currentTrackTransitionRandom = true
+                            prefs.edit()
+                                .putBoolean(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_RANDOM, true)
+                                .apply()
+                            styleTransitionStyleButtons()
+                            notifySettingsChanged()
+                        }
+                    } else {
+                        if (currentTrackTransitionRandom || currentTrackTransitionStyle != styleId) {
+                            currentTrackTransitionRandom = false
+                            currentTrackTransitionStyle = styleId
+                            prefs.edit()
+                                .putBoolean(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_RANDOM, false)
+                                .putInt(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_STYLE, styleId)
+                                .apply()
+                            styleTransitionStyleButtons()
+                            notifySettingsChanged()
+                        }
                     }
                     triggerTransitionPreviewDemo()
                 }
@@ -1698,7 +1771,7 @@ class MainActivity : AppCompatActivity() {
             transitionStyleButtons.add(Pair(styleId, pill))
             transitionStyleRow.addView(pill)
         }
-        styleTransitionStyleButtons(currentTrackTransitionStyle)
+        styleTransitionStyleButtons()
 
         val transitionSpeedTitleTv = TextView(this).apply {
             text = getString(R.string.track_transition_speed_title)
@@ -1763,6 +1836,363 @@ class MainActivity : AppCompatActivity() {
         trackTransitionCard.addView(transitionStyleScroll)
         trackTransitionCard.addView(transitionSpeedTitleTv)
         trackTransitionCard.addView(transitionSpeedRow)
+
+        // Card: Metadados na Tela de Bloqueio (Título, Artista e Álbum)
+        val metadataCard = createCardLayout()
+        metadataCard.addView(createSectionLabel(getString(R.string.section_metadata_title)))
+
+        val metadataOptionsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(12))
+            background = GradientDrawable().apply {
+                setColor(palette.subCardBg)
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), palette.subCardStroke)
+            }
+            visibility = if (currentShowTrackMetadata) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+        }
+
+        val metadataVerticalSlider = createSliderCard(
+            title = getString(R.string.slider_metadata_vertical_title),
+            subtitle = getString(R.string.slider_metadata_vertical_sub),
+            min = 0,
+            max = 100,
+            initialValue = currentMetadataVerticalPercent,
+            useCardBackground = false,
+            onTouchStart = {
+                if (isPreviewHomeMode) {
+                    isPreviewHomeMode = false
+                    refreshLivePreview()
+                }
+            }
+        ) { value, fromUser ->
+            currentMetadataVerticalPercent = value
+            refreshLivePreview()
+            if (fromUser) {
+                prefs.edit()
+                    .putInt(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT, value)
+                    .apply()
+                notifySettingsChanged()
+            }
+        }
+
+        val metadataAlignmentTitleTv = TextView(this).apply {
+            text = getString(R.string.metadata_alignment_title)
+            setTextColor(palette.secondaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(2), dp(10), 0, dp(6))
+        }
+
+        val metadataAlignmentRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val metadataAlignmentOptions = listOf(
+            Pair(0, getString(R.string.metadata_align_left)),
+            Pair(1, getString(R.string.metadata_align_center)),
+            Pair(2, getString(R.string.metadata_align_right))
+        )
+        val metadataAlignmentButtons = mutableListOf<Pair<Int, TextView>>()
+
+        fun styleMetadataAlignmentButtons(selectedAlign: Int) {
+            for ((alignId, tv) in metadataAlignmentButtons) {
+                val isSelected = (alignId == selectedAlign)
+                tv.setTextColor(if (isSelected) palette.accentOnPrimary else palette.bodyText)
+                tv.typeface = if (isSelected) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.DEFAULT
+                tv.background = GradientDrawable().apply {
+                    setColor(if (isSelected) palette.accent else palette.pillUnselectedBg)
+                    cornerRadius = dp(99).toFloat()
+                    if (!isSelected) setStroke(dp(1), palette.pillUnselectedStroke)
+                }
+            }
+        }
+
+        metadataAlignmentOptions.forEachIndexed { idx, (alignId, label) ->
+            val pill = TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(dp(6), dp(8), dp(6), dp(8))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < metadataAlignmentOptions.lastIndex) marginEnd = dp(6)
+                }
+                setOnClickListener {
+                    if (isPreviewHomeMode) {
+                        isPreviewHomeMode = false
+                    }
+                    if (currentMetadataAlignment != alignId) {
+                        currentMetadataAlignment = alignId
+                        prefs.edit()
+                            .putInt(BlurVideoWallpaperService.KEY_METADATA_ALIGNMENT, alignId)
+                            .apply()
+                        styleMetadataAlignmentButtons(alignId)
+                        notifySettingsChanged()
+                    }
+                    refreshLivePreview()
+                }
+            }
+            metadataAlignmentButtons.add(Pair(alignId, pill))
+            metadataAlignmentRow.addView(pill)
+        }
+        styleMetadataAlignmentButtons(currentMetadataAlignment)
+
+        val metadataSizeTitleTv = TextView(this).apply {
+            text = getString(R.string.metadata_size_title)
+            setTextColor(palette.secondaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(2), dp(12), 0, dp(6))
+        }
+
+        val metadataSizeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val metadataSizeOptions = listOf(
+            Pair(0, getString(R.string.metadata_size_small)),
+            Pair(1, getString(R.string.metadata_size_medium)),
+            Pair(2, getString(R.string.metadata_size_large))
+        )
+        val metadataSizeButtons = mutableListOf<Pair<Int, TextView>>()
+
+        fun styleMetadataSizeButtons(selectedSize: Int) {
+            for ((sizeId, tv) in metadataSizeButtons) {
+                val isSelected = (sizeId == selectedSize)
+                tv.setTextColor(if (isSelected) palette.accentOnPrimary else palette.bodyText)
+                tv.typeface = if (isSelected) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.DEFAULT
+                tv.background = GradientDrawable().apply {
+                    setColor(if (isSelected) palette.accent else palette.pillUnselectedBg)
+                    cornerRadius = dp(99).toFloat()
+                    if (!isSelected) setStroke(dp(1), palette.pillUnselectedStroke)
+                }
+            }
+        }
+
+        metadataSizeOptions.forEachIndexed { idx, (sizeId, label) ->
+            val pill = TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(dp(6), dp(8), dp(6), dp(8))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < metadataSizeOptions.lastIndex) marginEnd = dp(6)
+                }
+                setOnClickListener {
+                    if (isPreviewHomeMode) {
+                        isPreviewHomeMode = false
+                    }
+                    if (currentMetadataTextSize != sizeId) {
+                        currentMetadataTextSize = sizeId
+                        prefs.edit()
+                            .putInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE, sizeId)
+                            .apply()
+                        styleMetadataSizeButtons(sizeId)
+                        notifySettingsChanged()
+                    }
+                    refreshLivePreview()
+                }
+            }
+            metadataSizeButtons.add(Pair(sizeId, pill))
+            metadataSizeRow.addView(pill)
+        }
+        styleMetadataSizeButtons(currentMetadataTextSize)
+
+        val metadataFontTitleTv = TextView(this).apply {
+            text = getString(R.string.metadata_font_title)
+            setTextColor(palette.secondaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(2), dp(12), 0, dp(6))
+        }
+
+        val metadataFontScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        val metadataFontRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        metadataFontScroll.addView(metadataFontRow)
+
+        val metadataFontOptions = listOf(
+            Pair(0, getString(R.string.metadata_font_sans)),
+            Pair(1, getString(R.string.metadata_font_light)),
+            Pair(2, getString(R.string.metadata_font_serif)),
+            Pair(3, getString(R.string.metadata_font_serif_italic)),
+            Pair(4, getString(R.string.metadata_font_condensed)),
+            Pair(5, getString(R.string.metadata_font_mono)),
+            Pair(6, getString(R.string.metadata_font_vinyl))
+        )
+        val metadataFontButtons = mutableListOf<Pair<Int, TextView>>()
+
+        fun styleMetadataFontButtons(selectedFont: Int) {
+            for ((fontId, tv) in metadataFontButtons) {
+                val isSelected = (fontId == selectedFont)
+                tv.setTextColor(if (isSelected) palette.accentOnPrimary else palette.bodyText)
+                tv.typeface = when (fontId) {
+                    1 -> Typeface.create("sans-serif-light", Typeface.NORMAL)
+                    2 -> Typeface.create(Typeface.SERIF, if (isSelected) Typeface.BOLD else Typeface.NORMAL)
+                    3 -> Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+                    4 -> Typeface.create("sans-serif-condensed", if (isSelected) Typeface.BOLD else Typeface.NORMAL)
+                    5 -> Typeface.create(Typeface.MONOSPACE, if (isSelected) Typeface.BOLD else Typeface.NORMAL)
+                    6 -> Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    else -> Typeface.create(Typeface.SANS_SERIF, if (isSelected) Typeface.BOLD else Typeface.NORMAL)
+                }
+                tv.letterSpacing = when (fontId) {
+                    1 -> 0.03f
+                    6 -> 0.12f
+                    else -> 0f
+                }
+                tv.background = GradientDrawable().apply {
+                    setColor(if (isSelected) palette.accent else palette.pillUnselectedBg)
+                    cornerRadius = dp(99).toFloat()
+                    if (!isSelected) setStroke(dp(1), palette.pillUnselectedStroke)
+                }
+            }
+        }
+
+        metadataFontOptions.forEachIndexed { idx, (fontId, label) ->
+            val pill = TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(dp(13), dp(8), dp(13), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (idx < metadataFontOptions.lastIndex) marginEnd = dp(6)
+                }
+                setOnClickListener {
+                    if (isPreviewHomeMode) {
+                        isPreviewHomeMode = false
+                    }
+                    if (currentMetadataFontStyle != fontId) {
+                        currentMetadataFontStyle = fontId
+                        prefs.edit()
+                            .putInt(BlurVideoWallpaperService.KEY_METADATA_FONT_STYLE, fontId)
+                            .apply()
+                        styleMetadataFontButtons(fontId)
+                        notifySettingsChanged()
+                    }
+                    refreshLivePreview()
+                }
+            }
+            metadataFontButtons.add(Pair(fontId, pill))
+            metadataFontRow.addView(pill)
+        }
+        styleMetadataFontButtons(currentMetadataFontStyle)
+
+        val metadataAnimTitleTv = TextView(this).apply {
+            text = getString(R.string.metadata_anim_title)
+            setTextColor(palette.secondaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(2), dp(12), 0, dp(6))
+        }
+
+        val metadataAnimScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        val metadataAnimRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        metadataAnimScroll.addView(metadataAnimRow)
+
+        val metadataAnimOptions = listOf(
+            Pair(0, getString(R.string.metadata_anim_with_cover)),
+            Pair(1, getString(R.string.metadata_anim_slide_up)),
+            Pair(2, getString(R.string.metadata_anim_soft_fade))
+        )
+        val metadataAnimButtons = mutableListOf<Pair<Int, TextView>>()
+
+        fun styleMetadataAnimButtons(selectedAnim: Int) {
+            for ((animId, tv) in metadataAnimButtons) {
+                val isSelected = (animId == selectedAnim)
+                tv.setTextColor(if (isSelected) palette.accentOnPrimary else palette.bodyText)
+                tv.typeface = if (isSelected) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.DEFAULT
+                tv.background = GradientDrawable().apply {
+                    setColor(if (isSelected) palette.accent else palette.pillUnselectedBg)
+                    cornerRadius = dp(99).toFloat()
+                    if (!isSelected) setStroke(dp(1), palette.pillUnselectedStroke)
+                }
+            }
+        }
+
+        metadataAnimOptions.forEachIndexed { idx, (animId, label) ->
+            val pill = TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(dp(13), dp(8), dp(13), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (idx < metadataAnimOptions.lastIndex) marginEnd = dp(6)
+                }
+                setOnClickListener {
+                    if (isPreviewHomeMode) {
+                        isPreviewHomeMode = false
+                    }
+                    if (currentMetadataAnimation != animId) {
+                        currentMetadataAnimation = animId
+                        prefs.edit()
+                            .putInt(BlurVideoWallpaperService.KEY_METADATA_ANIMATION, animId)
+                            .apply()
+                        styleMetadataAnimButtons(animId)
+                        notifySettingsChanged()
+                    }
+                    refreshLivePreview()
+                    triggerTransitionPreviewDemo()
+                }
+            }
+            metadataAnimButtons.add(Pair(animId, pill))
+            metadataAnimRow.addView(pill)
+        }
+        styleMetadataAnimButtons(currentMetadataAnimation)
+
+        metadataOptionsContainer.addView(metadataVerticalSlider.container)
+        metadataOptionsContainer.addView(metadataAlignmentTitleTv)
+        metadataOptionsContainer.addView(metadataAlignmentRow)
+        metadataOptionsContainer.addView(metadataSizeTitleTv)
+        metadataOptionsContainer.addView(metadataSizeRow)
+        metadataOptionsContainer.addView(metadataFontTitleTv)
+        metadataOptionsContainer.addView(metadataFontScroll)
+        metadataOptionsContainer.addView(metadataAnimTitleTv)
+        metadataOptionsContainer.addView(metadataAnimScroll)
+
+        val showMetadataRow = createSwitchRow(
+            title = getString(R.string.chk_show_metadata_title),
+            desc = getString(R.string.chk_show_metadata_desc),
+            initialChecked = currentShowTrackMetadata
+        ) { newState ->
+            currentShowTrackMetadata = newState
+            metadataOptionsContainer.visibility = if (newState) View.VISIBLE else View.GONE
+            if (isPreviewHomeMode) {
+                isPreviewHomeMode = false
+            }
+            prefs.edit()
+                .putBoolean(BlurVideoWallpaperService.KEY_SHOW_TRACK_METADATA, newState)
+                .apply()
+            refreshLivePreview()
+            notifySettingsChanged()
+        }
+
+        metadataCard.addView(showMetadataRow.container)
+        metadataCard.addView(metadataOptionsContainer)
 
         // Card: Modo 1:1 (Capas Quadradas)
         val forceSquareCard = createCardLayout()
@@ -1876,6 +2306,92 @@ class MainActivity : AppCompatActivity() {
                 notifySettingsChanged()
             }
         }
+        fun formatScheduleMin(totalMin: Int): String {
+            val safe = totalMin.coerceIn(0, 1439)
+            return String.format(Locale.US, "%02d:%02d", safe / 60, safe % 60)
+        }
+
+        val nightDimmerScheduleContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = if (currentNightDimmerMode == 2) View.VISIBLE else View.GONE
+            setPadding(0, dp(10), 0, dp(2))
+        }
+
+        val btnNightStartPill = TextView(this).apply {
+            text = getString(R.string.night_dimmer_start_label, formatScheduleMin(currentNightDimmerStartMin))
+            gravity = Gravity.CENTER
+            setTextColor(palette.primaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            background = GradientDrawable().apply {
+                setColor(palette.subCardBg)
+                cornerRadius = dp(99).toFloat()
+                setStroke(dp(1), palette.subCardStroke)
+            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+            setOnClickListener {
+                val initH = (currentNightDimmerStartMin / 60).coerceIn(0, 23)
+                val initM = (currentNightDimmerStartMin % 60).coerceIn(0, 59)
+                val picker = TimePickerDialog(
+                    this@MainActivity,
+                    { _, hourOfDay, minute ->
+                        currentNightDimmerStartMin = (hourOfDay * 60 + minute).coerceIn(0, 1439)
+                        text = getString(R.string.night_dimmer_start_label, formatScheduleMin(currentNightDimmerStartMin))
+                        prefs.edit()
+                            .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_START_MIN, currentNightDimmerStartMin)
+                            .apply()
+                        notifySettingsChanged()
+                    },
+                    initH,
+                    initM,
+                    true
+                )
+                picker.show()
+            }
+        }
+
+        val btnNightEndPill = TextView(this).apply {
+            text = getString(R.string.night_dimmer_end_label, formatScheduleMin(currentNightDimmerEndMin))
+            gravity = Gravity.CENTER
+            setTextColor(palette.primaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            background = GradientDrawable().apply {
+                setColor(palette.subCardBg)
+                cornerRadius = dp(99).toFloat()
+                setStroke(dp(1), palette.subCardStroke)
+            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6)
+            }
+            setOnClickListener {
+                val initH = (currentNightDimmerEndMin / 60).coerceIn(0, 23)
+                val initM = (currentNightDimmerEndMin % 60).coerceIn(0, 59)
+                val picker = TimePickerDialog(
+                    this@MainActivity,
+                    { _, hourOfDay, minute ->
+                        currentNightDimmerEndMin = (hourOfDay * 60 + minute).coerceIn(0, 1439)
+                        text = getString(R.string.night_dimmer_end_label, formatScheduleMin(currentNightDimmerEndMin))
+                        prefs.edit()
+                            .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_END_MIN, currentNightDimmerEndMin)
+                            .apply()
+                        notifySettingsChanged()
+                    },
+                    initH,
+                    initM,
+                    true
+                )
+                picker.show()
+            }
+        }
+
+        nightDimmerScheduleContainer.addView(btnNightStartPill)
+        nightDimmerScheduleContainer.addView(btnNightEndPill)
         nightDimmerExtraContainer.addView(nightDimmerExtraSlider.container)
 
         val nightDimmerRow = LinearLayout(this).apply {
@@ -1919,6 +2435,7 @@ class MainActivity : AppCompatActivity() {
                             .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_MODE, modeId)
                             .apply()
                         styleNightDimmerButtons(modeId)
+                        nightDimmerScheduleContainer.visibility = if (modeId == 2) View.VISIBLE else View.GONE
                         nightDimmerExtraContainer.visibility = if (modeId != 0) View.VISIBLE else View.GONE
                         notifySettingsChanged()
                     }
@@ -1931,6 +2448,7 @@ class MainActivity : AppCompatActivity() {
 
         nightDimmerCard.addView(nightDimmerDescTv)
         nightDimmerCard.addView(nightDimmerRow)
+        nightDimmerCard.addView(nightDimmerScheduleContainer)
         nightDimmerCard.addView(nightDimmerExtraContainer)
 
         val landscapePosCard = createSliderCard(
@@ -2068,9 +2586,18 @@ class MainActivity : AppCompatActivity() {
                 currentLockStaticFluidBg = false
                 currentLockStaticFluidFrosted = false
                 currentTrackTransitionStyle = 0
+                currentTrackTransitionRandom = false
                 currentTrackTransitionSpeed = 1
                 currentNightDimmerMode = 0
                 currentNightDimmerExtra = 20
+                currentNightDimmerStartMin = 1320
+                currentNightDimmerEndMin = 360
+                currentShowTrackMetadata = false
+                currentMetadataVerticalPercent = 78
+                currentMetadataAlignment = 1
+                currentMetadataTextSize = 1
+                currentMetadataFontStyle = 0
+                currentMetadataAnimation = 0
 
                 lockOffsetCard.seekBar.progress = 20
                 lockOffsetCard.valueTv.text = "20%"
@@ -2111,12 +2638,23 @@ class MainActivity : AppCompatActivity() {
                 staticZoomSpeedContainer?.visibility = View.GONE
                 styleZoomSpeedButtons(12)
                 styleZoomIntensityButtons(6)
-                styleTransitionStyleButtons(0)
+                styleTransitionStyleButtons()
                 styleTransitionSpeedButtons(1)
                 styleNightDimmerButtons(0)
+                nightDimmerScheduleContainer.visibility = View.GONE
+                btnNightStartPill.text = getString(R.string.night_dimmer_start_label, formatScheduleMin(1320))
+                btnNightEndPill.text = getString(R.string.night_dimmer_end_label, formatScheduleMin(360))
                 nightDimmerExtraContainer.visibility = View.GONE
                 nightDimmerExtraSlider.seekBar.progress = 10
                 nightDimmerExtraSlider.valueTv.text = "20%"
+                showMetadataRow.switchView.setChecked(false, animate = true)
+                metadataOptionsContainer.visibility = View.GONE
+                metadataVerticalSlider.seekBar.progress = 78
+                metadataVerticalSlider.valueTv.text = "78%"
+                styleMetadataAlignmentButtons(1)
+                styleMetadataSizeButtons(1)
+                styleMetadataFontButtons(0)
+                styleMetadataAnimButtons(0)
                 updatePresetButtonsHighlight()
                 refreshLivePreview()
 
@@ -2145,9 +2683,18 @@ class MainActivity : AppCompatActivity() {
                     .putBoolean(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_BG, false)
                     .putBoolean(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_FROSTED, false)
                     .putInt(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_STYLE, 0)
+                    .putBoolean(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_RANDOM, false)
                     .putInt(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_SPEED, 1)
                     .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_MODE, 0)
                     .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_EXTRA, 20)
+                    .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_START_MIN, 1320)
+                    .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_END_MIN, 360)
+                    .putBoolean(BlurVideoWallpaperService.KEY_SHOW_TRACK_METADATA, false)
+                    .putInt(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT, 78)
+                    .putInt(BlurVideoWallpaperService.KEY_METADATA_ALIGNMENT, 1)
+                    .putInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE, 1)
+                    .putInt(BlurVideoWallpaperService.KEY_METADATA_FONT_STYLE, 0)
+                    .putInt(BlurVideoWallpaperService.KEY_METADATA_ANIMATION, 0)
                     .apply()
                 notifySettingsChanged()
             }
@@ -2170,6 +2717,8 @@ class MainActivity : AppCompatActivity() {
         tabAppearanceContainer.addView(diffusionAnimCard)
         tabAppearanceContainer.addView(createSpacer(10))
         tabAppearanceContainer.addView(trackTransitionCard)
+        tabAppearanceContainer.addView(createSpacer(10))
+        tabAppearanceContainer.addView(metadataCard)
         tabAppearanceContainer.addView(createSpacer(10))
         tabAppearanceContainer.addView(forceSquareCard)
         tabAppearanceContainer.addView(createSpacer(10))
@@ -3924,6 +4473,12 @@ class MainActivity : AppCompatActivity() {
         private var homeBlurFluidFrosted = false
         private var lockStaticFluidBg = false
         private var lockStaticFluidFrosted = false
+        private var showTrackMetadata = false
+        private var metadataVerticalFrac = 0.78f
+        private var metadataAlignment = 1
+        private var metadataTextSize = 1
+        private var metadataFontStyle = 0
+        private var metadataAnimation = 0
         private var homeBlurBrightnessFrac = 0.82f
         private var lockscreenOnlyMode = false
 
@@ -4036,6 +4591,18 @@ class MainActivity : AppCompatActivity() {
             color = Color.WHITE
             textAlign = Paint.Align.CENTER
             typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+        }
+        private val metaTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        }
+        private val metaArtistPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(217, 255, 255, 255)
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+        }
+        private val metaAlbumPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(166, 255, 255, 255)
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
         }
         private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#AAFFFFFF")
@@ -4228,18 +4795,19 @@ class MainActivity : AppCompatActivity() {
                 Bitmap.createBitmap(capW, capH, Bitmap.Config.ARGB_8888).also { nextDemoBitmap = it }
             }
 
-            // Captura quadro anterior
+            // Captura quadro anterior (com metadados atuais)
             val prevCanvas = Canvas(prevBmp)
             prevCanvas.drawColor(Color.BLACK)
-            drawPhoneScreenContent(prevCanvas, localRect, density, drawOverlays = false)
+            drawPhoneScreenContent(prevCanvas, localRect, density, drawOverlays = false, includeMetadata = true)
 
             // Alterna entre Capa A e Capa B (ou paleta complementar sintética)
             useAlternateDemoCover = !useAlternateDemoCover
 
-            // Captura quadro de destino
+            // Captura quadro de destino (se animação independente estiver ativa, desenha os metadados por cima durante o demo)
+            val bakeNextMetadata = (metadataAnimation == 0)
             val nextCanvas = Canvas(nextBmp)
             nextCanvas.drawColor(Color.BLACK)
-            drawPhoneScreenContent(nextCanvas, localRect, density, drawOverlays = false)
+            drawPhoneScreenContent(nextCanvas, localRect, density, drawOverlays = false, includeMetadata = bakeNextMetadata)
 
             val safeStyle = style.coerceIn(0, 7)
             if (safeStyle == 3) {
@@ -4286,6 +4854,12 @@ class MainActivity : AppCompatActivity() {
             homeBlurFluidFrosted: Boolean,
             lockStaticFluidBg: Boolean,
             lockStaticFluidFrosted: Boolean,
+            showTrackMetadata: Boolean,
+            metadataVerticalPercent: Int,
+            metadataAlignment: Int,
+            metadataTextSize: Int,
+            metadataFontStyle: Int,
+            metadataAnimation: Int,
             homeBlurBrightnessPercent: Int,
             lockscreenOnlyMode: Boolean
         ) {
@@ -4309,6 +4883,12 @@ class MainActivity : AppCompatActivity() {
             this.homeBlurFluidFrosted = homeBlurFluidFrosted
             this.lockStaticFluidBg = lockStaticFluidBg
             this.lockStaticFluidFrosted = lockStaticFluidFrosted
+            this.showTrackMetadata = showTrackMetadata
+            this.metadataVerticalFrac = metadataVerticalPercent.coerceIn(0, 100) / 100f
+            this.metadataAlignment = metadataAlignment.coerceIn(0, 2)
+            this.metadataTextSize = metadataTextSize.coerceIn(0, 2)
+            this.metadataFontStyle = metadataFontStyle.coerceIn(0, 6)
+            this.metadataAnimation = metadataAnimation.coerceIn(0, 2)
             homeBlurBrightnessFrac = homeBlurBrightnessPercent.coerceIn(40, 100) / 100f
             this.lockscreenOnlyMode = lockscreenOnlyMode
             if (isDemoTransitionRunning) {
@@ -4547,6 +5127,22 @@ class MainActivity : AppCompatActivity() {
                 nextBmp != null && !nextBmp.isRecycled
             ) {
                 drawTransitionDemo(canvas, phoneRect, prevBmp, nextBmp, demoTransitionStyle, demoProgress)
+                if (!isHomePreview && showTrackMetadata && metadataAnimation != 0) {
+                    val ft = demoProgress.coerceIn(0f, 1f)
+                    val (animAlpha, animOffsetFrac) = when (metadataAnimation) {
+                        1 -> {
+                            val inv = 1f - ft
+                            val easeOut = 1f - inv * inv * inv
+                            val aLin = ((ft - 0.12f) / 0.72f).coerceIn(0f, 1f)
+                            Pair(aLin * aLin * (3f - 2f * aLin), (1f - easeOut) * 0.042f)
+                        }
+                        else -> {
+                            val aLin = ((ft - 0.18f) / 0.80f).coerceIn(0f, 1f)
+                            Pair(aLin * aLin * (3f - 2f * aLin), 0f)
+                        }
+                    }
+                    drawPreviewTrackMetadata(canvas, phoneRect, density, useAlternateDemoCover, animAlpha, animOffsetFrac)
+                }
                 if (isHomePreview) {
                     drawSimulatedHomeIcons(canvas, phoneRect, density)
                 } else {
@@ -4861,7 +5457,8 @@ class MainActivity : AppCompatActivity() {
             canvas: Canvas,
             rect: RectF,
             density: Float,
-            drawOverlays: Boolean = true
+            drawOverlays: Boolean = true,
+            includeMetadata: Boolean = true
         ) {
             val pw = rect.width()
             val ph = rect.height()
@@ -5291,6 +5888,10 @@ class MainActivity : AppCompatActivity() {
                 fillPaint.shader = null
             }
 
+            if (includeMetadata && !isHomePreview && showTrackMetadata) {
+                drawPreviewTrackMetadata(canvas, rect, density, useAlt)
+            }
+
             if (drawOverlays) {
                 if (isHomePreview) {
                     drawSimulatedHomeIcons(canvas, rect, density)
@@ -5300,6 +5901,149 @@ class MainActivity : AppCompatActivity() {
 
                 drawPhoneChrome(canvas, rect, density, showClock = !isHomePreview)
             }
+        }
+
+        private fun drawPreviewTrackMetadata(
+            canvas: Canvas,
+            rect: RectF,
+            density: Float,
+            useAlt: Boolean,
+            alphaScale: Float = 1f,
+            offsetYFrac: Float = 0f
+        ) {
+            val safeAlpha = alphaScale.coerceIn(0f, 1f)
+            if (safeAlpha <= 0.005f) return
+
+            val pw = rect.width()
+            val ph = rect.height()
+            val px = rect.left
+            val py = rect.top
+
+            val rawTitle = if (useAlt) "Midnight Echo" else "Super Shy"
+            val rawArtist = if (useAlt) "Aurora Wave" else "NewJeans"
+            val rawAlbum = if (useAlt) "Neon Nights" else "Get Up"
+
+            val (titleSp, artistSp, albumSp) = when (metadataTextSize) {
+                0 -> Triple(15f, 12f, 10.5f)
+                2 -> Triple(20f, 15.5f, 13.5f)
+                else -> Triple(17.5f, 13.5f, 12f)
+            }
+            val resolvedTitleTf: Typeface
+            val resolvedBodyTf: Typeface
+            val resolvedSpacing: Float
+            val resolvedUpper: Boolean
+            when (metadataFontStyle) {
+                1 -> {
+                    resolvedTitleTf = Typeface.create("sans-serif-light", Typeface.NORMAL)
+                    resolvedBodyTf = Typeface.create("sans-serif-light", Typeface.NORMAL)
+                    resolvedSpacing = 0.03f
+                    resolvedUpper = false
+                }
+                2 -> {
+                    resolvedTitleTf = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                    resolvedBodyTf = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+                    resolvedSpacing = 0f
+                    resolvedUpper = false
+                }
+                3 -> {
+                    resolvedTitleTf = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+                    resolvedBodyTf = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+                    resolvedSpacing = 0f
+                    resolvedUpper = false
+                }
+                4 -> {
+                    resolvedTitleTf = Typeface.create("sans-serif-condensed", Typeface.BOLD)
+                    resolvedBodyTf = Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+                    resolvedSpacing = 0f
+                    resolvedUpper = false
+                }
+                5 -> {
+                    resolvedTitleTf = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                    resolvedBodyTf = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+                    resolvedSpacing = 0f
+                    resolvedUpper = false
+                }
+                6 -> {
+                    resolvedTitleTf = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    resolvedBodyTf = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    resolvedSpacing = 0.12f
+                    resolvedUpper = true
+                }
+                else -> {
+                    resolvedTitleTf = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    resolvedBodyTf = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+                    resolvedSpacing = 0f
+                    resolvedUpper = false
+                }
+            }
+
+            val locale = Locale.getDefault()
+            val titleText = if (resolvedUpper) rawTitle.uppercase(locale) else rawTitle
+            val artistText = if (resolvedUpper) rawArtist.uppercase(locale) else rawArtist
+            val albumText = if (resolvedUpper) rawAlbum.uppercase(locale) else rawAlbum
+
+            val baseMediumTitle = (ph * 0.044f).coerceIn(4.5f * density, 9.5f * density)
+            val titleSize = baseMediumTitle * (titleSp / 17.5f)
+            val artistSize = baseMediumTitle * (artistSp / 17.5f)
+            val albumSize = baseMediumTitle * (albumSp / 17.5f)
+            val lineGap1 = titleSize * 0.28f
+            val lineGap2 = titleSize * 0.22f
+            val totalBlockH = titleSize + lineGap1 + artistSize + lineGap2 + albumSize
+
+            val minTop = ph * 0.06f
+            val maxTop = (ph * 0.94f - totalBlockH).coerceAtLeast(minTop)
+            val blockTopY = py + minTop + (maxTop - minTop) * metadataVerticalFrac + ph * offsetYFrac
+
+            val sideMargin = pw * 0.095f
+            val align: Paint.Align
+            val anchorX: Float
+            when (metadataAlignment) {
+                0 -> {
+                    align = Paint.Align.LEFT
+                    anchorX = px + sideMargin
+                }
+                2 -> {
+                    align = Paint.Align.RIGHT
+                    anchorX = px + pw - sideMargin
+                }
+                else -> {
+                    align = Paint.Align.CENTER
+                    anchorX = px + pw * 0.5f
+                }
+            }
+
+            val shadowR = 1.6f * density
+            val shadowDy = 0.6f * density
+            val shadowCol = Color.argb((195f * safeAlpha).toInt().coerceIn(0, 255), 0, 0, 0)
+
+            metaTitlePaint.typeface = resolvedTitleTf
+            metaTitlePaint.letterSpacing = resolvedSpacing
+            metaTitlePaint.textSize = titleSize
+            metaTitlePaint.textAlign = align
+            metaTitlePaint.color = Color.argb((255f * safeAlpha).toInt().coerceIn(0, 255), 255, 255, 255)
+            metaTitlePaint.setShadowLayer(shadowR, 0f, shadowDy, shadowCol)
+
+            metaArtistPaint.typeface = resolvedBodyTf
+            metaArtistPaint.letterSpacing = resolvedSpacing
+            metaArtistPaint.textSize = artistSize
+            metaArtistPaint.textAlign = align
+            metaArtistPaint.color = Color.argb((217f * safeAlpha).toInt().coerceIn(0, 255), 255, 255, 255)
+            metaArtistPaint.setShadowLayer(shadowR, 0f, shadowDy, shadowCol)
+
+            metaAlbumPaint.typeface = resolvedBodyTf
+            metaAlbumPaint.letterSpacing = resolvedSpacing
+            metaAlbumPaint.textSize = albumSize
+            metaAlbumPaint.textAlign = align
+            metaAlbumPaint.color = Color.argb((166f * safeAlpha).toInt().coerceIn(0, 255), 255, 255, 255)
+            metaAlbumPaint.setShadowLayer(shadowR, 0f, shadowDy, shadowCol)
+
+            val y1 = blockTopY + titleSize * 0.88f
+            val y2 = y1 + lineGap1 + artistSize * 0.88f
+            val y3 = y2 + lineGap2 + albumSize * 0.88f
+
+            canvas.drawText(titleText, anchorX, y1, metaTitlePaint)
+            canvas.drawText(artistText, anchorX, y2, metaArtistPaint)
+            canvas.drawText(albumText, anchorX, y3, metaAlbumPaint)
         }
 
         private fun drawSimulatedMiniPlayer(canvas: Canvas, rect: RectF, density: Float) {
@@ -5631,7 +6375,7 @@ class MainActivity : AppCompatActivity() {
 
                 val root = JSONObject().apply {
                     put("app", "MusicWallpaper")
-                    put("schema_version", 12)
+                    put("schema_version", 13)
                     put("app_theme_mode", prefs.getInt("app_theme_mode", 0))
                     put("top_offset_percent", savedTopOffset)
                     put("home_top_offset_percent", savedHomeTopOffset)
@@ -5660,10 +6404,19 @@ class MainActivity : AppCompatActivity() {
                     put(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_BG, prefs.getBoolean(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_BG, false))
                     put(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_FROSTED, prefs.getBoolean(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_FROSTED, false))
                     put(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_STYLE, prefs.getInt(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_STYLE, 0).coerceIn(0, 7))
+                    put(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_RANDOM, prefs.getBoolean(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_RANDOM, false))
                     put(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_SPEED, prefs.getInt(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_SPEED, 1).coerceIn(0, 2))
                     put(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_MODE, prefs.getInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_MODE, 0).coerceIn(0, 2))
                     put(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_EXTRA, prefs.getInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_EXTRA, 20).coerceIn(10, 45))
+                    put(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_START_MIN, prefs.getInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_START_MIN, 1320).coerceIn(0, 1439))
+                    put(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_END_MIN, prefs.getInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_END_MIN, 360).coerceIn(0, 1439))
                     put(BlurVideoWallpaperService.KEY_ANIMATION_FPS_CAP, prefs.getInt(BlurVideoWallpaperService.KEY_ANIMATION_FPS_CAP, 1).coerceIn(0, 2))
+                    put(BlurVideoWallpaperService.KEY_SHOW_TRACK_METADATA, prefs.getBoolean(BlurVideoWallpaperService.KEY_SHOW_TRACK_METADATA, false))
+                    put(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT, prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT, 78).coerceIn(0, 100))
+                    put(BlurVideoWallpaperService.KEY_METADATA_ALIGNMENT, prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_ALIGNMENT, 1).coerceIn(0, 2))
+                    put(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE, prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE, 1).coerceIn(0, 2))
+                    put(BlurVideoWallpaperService.KEY_METADATA_FONT_STYLE, prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_FONT_STYLE, 0).coerceIn(0, 6))
+                    put(BlurVideoWallpaperService.KEY_METADATA_ANIMATION, prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_ANIMATION, 0).coerceIn(0, 2))
                     put(
                         BlurVideoWallpaperService.KEY_ARTWORK_CACHE_LIMIT_MB,
                         prefs.getInt(BlurVideoWallpaperService.KEY_ARTWORK_CACHE_LIMIT_MB, 200).let {
@@ -5850,6 +6603,14 @@ class MainActivity : AppCompatActivity() {
                         0
                     }
                 )
+                editor.putBoolean(
+                    BlurVideoWallpaperService.KEY_TRACK_TRANSITION_RANDOM,
+                    if (json.has(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_RANDOM)) {
+                        json.optBoolean(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_RANDOM, false)
+                    } else {
+                        false
+                    }
+                )
                 editor.putInt(
                     BlurVideoWallpaperService.KEY_TRACK_TRANSITION_SPEED,
                     if (json.has(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_SPEED)) {
@@ -5875,11 +6636,75 @@ class MainActivity : AppCompatActivity() {
                     }
                 )
                 editor.putInt(
+                    BlurVideoWallpaperService.KEY_NIGHT_DIMMER_START_MIN,
+                    if (json.has(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_START_MIN)) {
+                        json.optInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_START_MIN, 1320).coerceIn(0, 1439)
+                    } else {
+                        1320
+                    }
+                )
+                editor.putInt(
+                    BlurVideoWallpaperService.KEY_NIGHT_DIMMER_END_MIN,
+                    if (json.has(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_END_MIN)) {
+                        json.optInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_END_MIN, 360).coerceIn(0, 1439)
+                    } else {
+                        360
+                    }
+                )
+                editor.putInt(
                     BlurVideoWallpaperService.KEY_ANIMATION_FPS_CAP,
                     if (json.has(BlurVideoWallpaperService.KEY_ANIMATION_FPS_CAP)) {
                         json.optInt(BlurVideoWallpaperService.KEY_ANIMATION_FPS_CAP, 1).coerceIn(0, 2)
                     } else {
                         1
+                    }
+                )
+                editor.putBoolean(
+                    BlurVideoWallpaperService.KEY_SHOW_TRACK_METADATA,
+                    if (json.has(BlurVideoWallpaperService.KEY_SHOW_TRACK_METADATA)) {
+                        json.optBoolean(BlurVideoWallpaperService.KEY_SHOW_TRACK_METADATA, false)
+                    } else {
+                        false
+                    }
+                )
+                editor.putInt(
+                    BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT,
+                    if (json.has(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT)) {
+                        json.optInt(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT, 78).coerceIn(0, 100)
+                    } else {
+                        78
+                    }
+                )
+                editor.putInt(
+                    BlurVideoWallpaperService.KEY_METADATA_ALIGNMENT,
+                    if (json.has(BlurVideoWallpaperService.KEY_METADATA_ALIGNMENT)) {
+                        json.optInt(BlurVideoWallpaperService.KEY_METADATA_ALIGNMENT, 1).coerceIn(0, 2)
+                    } else {
+                        1
+                    }
+                )
+                editor.putInt(
+                    BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE,
+                    if (json.has(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE)) {
+                        json.optInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE, 1).coerceIn(0, 2)
+                    } else {
+                        1
+                    }
+                )
+                editor.putInt(
+                    BlurVideoWallpaperService.KEY_METADATA_FONT_STYLE,
+                    if (json.has(BlurVideoWallpaperService.KEY_METADATA_FONT_STYLE)) {
+                        json.optInt(BlurVideoWallpaperService.KEY_METADATA_FONT_STYLE, 0).coerceIn(0, 6)
+                    } else {
+                        0
+                    }
+                )
+                editor.putInt(
+                    BlurVideoWallpaperService.KEY_METADATA_ANIMATION,
+                    if (json.has(BlurVideoWallpaperService.KEY_METADATA_ANIMATION)) {
+                        json.optInt(BlurVideoWallpaperService.KEY_METADATA_ANIMATION, 0).coerceIn(0, 2)
+                    } else {
+                        0
                     }
                 )
                 val importedCacheLimitMb = if (json.has(BlurVideoWallpaperService.KEY_ARTWORK_CACHE_LIMIT_MB)) {

@@ -19,7 +19,10 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.SurfaceTexture
+import android.graphics.Typeface
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -45,7 +48,12 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
 import android.util.Log
+import android.util.TypedValue
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.animation.DecelerateInterpolator
@@ -581,6 +589,18 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var oesTextureId: Int = 0
         private var staticTextureId: Int = 0
         private var homeTextureId: Int = 0
+        private var metadataTextureId: Int = 0
+        private var hasMetadataTexture = false
+        private var metadataTextureDirty = false
+        private var metadataTexWidth = 0
+        private var metadataTexHeight = 0
+        private var metadataRenderedHeightPx = 0f
+        private var currentTrackTitle: String = ""
+        private var currentTrackArtist: String = ""
+        private var currentTrackAlbum: String = ""
+        private var pendingMetaTitle: String = ""
+        private var pendingMetaArtist: String = ""
+        private var pendingMetaAlbum: String = ""
 
         // Framebuffers em resolução 256x340 para Blur Gaussiano Puro (suave + pesado - congelado v2.1)
         private var fboPass1Id: Int = 0
@@ -662,11 +682,22 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var userLockStaticFluidBg = false
         private var userLockStaticFluidFrosted = false
         private var trackTransitionStyle = 0
+        private var activeTrackTransitionStyle = 0
+        private var userTrackTransitionRandom = false
+        private var lastRandomTransitionStyle = -1
         private var trackTransitionSpeed = 1
         private var nightDimmerMode = 0
         private var nightDimmerExtra = 0.20f
+        private var nightDimmerStartMin = 1320
+        private var nightDimmerEndMin = 360
         private var lastAppliedNightDimmerFraction = -1f
         private var animationFpsCap = 1
+        private var userShowTrackMetadata = false
+        private var userMetadataVerticalPercent = 78
+        private var userMetadataAlignment = 1
+        private var userMetadataTextSize = 1
+        private var userMetadataFontStyle = 0
+        private var userMetadataAnimation = 0
         private var pauseDelayMs = 5000L
         private var staticCoverZoomEnabled = false
         private var staticCoverZoomCycleMs = 12_000L
@@ -883,6 +914,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var isUsingOnlineCover = false
         private var isSearchInProgress = false
         private var hasUpdatedCoverForCurrentTrack = false
+        private var hasTransitionedForCurrentTrack = false
 
         // Assinaturas para controle de atualização tardia da capa da notificação (Bitmap e URI)
         private var lastNotificationBitmapSignature: Int = 0
@@ -976,6 +1008,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                                         initPlayer()
                                     }
                                     currentTrackKey = ""
+                                    hasTransitionedForCurrentTrack = false
                                     if (wasInStandby) {
                                         showDefaultWallpaper(forceRestartStandbyVideo = true)
                                     }
@@ -1018,6 +1051,13 @@ class BlurVideoWallpaperService : WallpaperService() {
                             }
                             if (!staticCoverZoomEnabled) {
                                 currentStaticZoom = 1.0f
+                            }
+                            if (userShowTrackMetadata &&
+                                (displayMode == 1 || displayMode == 2) &&
+                                currentTrackTitle.isEmpty() &&
+                                (pendingMetaTitle.isNotEmpty() || pendingMetaArtist.isNotEmpty())
+                            ) {
+                                commitPendingTrackMetadata()
                             }
                             if (cacheLimitChanged) {
                                 recreatePlayerForUpdatedCacheLimit()
@@ -1085,6 +1125,9 @@ class BlurVideoWallpaperService : WallpaperService() {
                 val isLandscapeNow = surfaceWidth > surfaceHeight
 
                 if (prevW != surfaceWidth || prevH != surfaceHeight) {
+                    if (prevW != surfaceWidth) {
+                        metadataTextureDirty = true
+                    }
                     trackFadeAnimator?.cancel()
                     trackTransitionAlpha = 1f
                     hasPrevFrameSnapshot = false
@@ -1378,6 +1421,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             isUsingOnlineCover = false
             isSearchInProgress = false
             hasUpdatedCoverForCurrentTrack = false
+            hasTransitionedForCurrentTrack = false
             lastAttemptedArtUriForTrack = ""
             slowNetworkCircuitUntilMs = 0L
 
@@ -1572,8 +1616,8 @@ class BlurVideoWallpaperService : WallpaperService() {
             else -> 33L
         }
 
-        private fun getTrackTransitionDurationMs(): Long {
-            return when (trackTransitionStyle) {
+        private fun getTrackTransitionDurationMs(style: Int = activeTrackTransitionStyle): Long {
+            return when (style) {
                 3, 7 -> when (trackTransitionSpeed) {
                     0 -> 750L
                     2 -> 1850L
@@ -1599,8 +1643,16 @@ class BlurVideoWallpaperService : WallpaperService() {
                     if (isNight) nightDimmerExtra else 0f
                 }
                 2 -> {
-                    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-                    if (hour >= 22 || hour < 6) nightDimmerExtra else 0f
+                    val cal = Calendar.getInstance()
+                    val nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+                    val startMin = nightDimmerStartMin.coerceIn(0, 1439)
+                    val endMin = nightDimmerEndMin.coerceIn(0, 1439)
+                    val inSchedule = when {
+                        startMin == endMin -> true
+                        startMin > endMin -> nowMin >= startMin || nowMin < endMin
+                        else -> nowMin in startMin until endMin
+                    }
+                    if (inSchedule) nightDimmerExtra else 0f
                 }
                 else -> 0f
             }
@@ -2329,10 +2381,33 @@ class BlurVideoWallpaperService : WallpaperService() {
             userLockStaticFluidBg = prefs.getBoolean(KEY_LOCK_STATIC_FLUID_BG, false)
             userLockStaticFluidFrosted = prefs.getBoolean(KEY_LOCK_STATIC_FLUID_FROSTED, false)
             trackTransitionStyle = prefs.getInt(KEY_TRACK_TRANSITION_STYLE, 0).coerceIn(0, 7)
+            userTrackTransitionRandom = prefs.getBoolean(KEY_TRACK_TRANSITION_RANDOM, false)
+            if (!userTrackTransitionRandom) {
+                activeTrackTransitionStyle = trackTransitionStyle
+            }
             trackTransitionSpeed = prefs.getInt(KEY_TRACK_TRANSITION_SPEED, 1).coerceIn(0, 2)
             nightDimmerMode = prefs.getInt(KEY_NIGHT_DIMMER_MODE, 0).coerceIn(0, 2)
             nightDimmerExtra = prefs.getInt(KEY_NIGHT_DIMMER_EXTRA, 20).coerceIn(10, 45) / 100f
+            nightDimmerStartMin = prefs.getInt(KEY_NIGHT_DIMMER_START_MIN, 1320).coerceIn(0, 1439)
+            nightDimmerEndMin = prefs.getInt(KEY_NIGHT_DIMMER_END_MIN, 360).coerceIn(0, 1439)
             animationFpsCap = prefs.getInt(KEY_ANIMATION_FPS_CAP, 1).coerceIn(0, 2)
+            val prevShowMetadata = userShowTrackMetadata
+            val prevMetadataAlignment = userMetadataAlignment
+            val prevMetadataTextSize = userMetadataTextSize
+            val prevMetadataFontStyle = userMetadataFontStyle
+            userShowTrackMetadata = prefs.getBoolean(KEY_SHOW_TRACK_METADATA, false)
+            userMetadataVerticalPercent = prefs.getInt(KEY_METADATA_VERTICAL_PERCENT, 78).coerceIn(0, 100)
+            userMetadataAlignment = prefs.getInt(KEY_METADATA_ALIGNMENT, 1).coerceIn(0, 2)
+            userMetadataTextSize = prefs.getInt(KEY_METADATA_TEXT_SIZE, 1).coerceIn(0, 2)
+            userMetadataFontStyle = prefs.getInt(KEY_METADATA_FONT_STYLE, 0).coerceIn(0, 6)
+            userMetadataAnimation = prefs.getInt(KEY_METADATA_ANIMATION, 0).coerceIn(0, 2)
+            if (prevShowMetadata != userShowTrackMetadata ||
+                prevMetadataAlignment != userMetadataAlignment ||
+                prevMetadataTextSize != userMetadataTextSize ||
+                prevMetadataFontStyle != userMetadataFontStyle
+            ) {
+                metadataTextureDirty = true
+            }
             applyCacheQuotaFromLimitMb(prefs.getInt(KEY_ARTWORK_CACHE_LIMIT_MB, 200))
 
             val delaySec = prefs.getInt("pause_delay_seconds", 5).coerceIn(1, 60)
@@ -2830,10 +2905,14 @@ class BlurVideoWallpaperService : WallpaperService() {
                 if (newKey != currentTrackKey) {
                     val previousTrackKey = currentTrackKey
                     currentTrackKey = newKey
+                    pendingMetaTitle = title
+                    pendingMetaArtist = artist
+                    pendingMetaAlbum = album
                     searchGeneration++
                     val currentGen = searchGeneration
                     isUsingOnlineCover = false
                     hasUpdatedCoverForCurrentTrack = false
+                    hasTransitionedForCurrentTrack = false
                     lastAttemptedArtUriForTrack = ""
                     clearPendingDeferredPlayback()
                     cancelDelayedVerifications()
@@ -2841,7 +2920,9 @@ class BlurVideoWallpaperService : WallpaperService() {
                     if (previousTrackKey.isNotEmpty() && lastNotificationBitmapSignature != 0) {
                         stalePreviousTrackSignature = lastNotificationBitmapSignature
                     }
-                    lastNotificationBitmapSignature = currentBmpSignature
+                    if (currentBmpSignature != 0) {
+                        lastNotificationBitmapSignature = currentBmpSignature
+                    }
 
                     val isFreshNotificationBitmap = safeFallbackBitmap != null &&
                             (stalePreviousTrackSignature == 0 || currentBmpSignature != stalePreviousTrackSignature)
@@ -2996,6 +3077,22 @@ class BlurVideoWallpaperService : WallpaperService() {
                     fetchCoverForTrack(newKey, artist, album, title, rawArtUri, currentGen, retryStage = 0)
                     scheduleDelayedVerifications(newKey, artist, album, title, rawArtUri, currentGen)
                 } else {
+                    pendingMetaTitle = title
+                    pendingMetaArtist = artist
+                    pendingMetaAlbum = album
+                    if (hasUpdatedCoverForCurrentTrack) {
+                        if (currentTrackTitle != title || currentTrackArtist != artist || currentTrackAlbum != album) {
+                            commitPendingTrackMetadata()
+                            if (userShowTrackMetadata && isEngineVisible) {
+                                drawFrame(updateTex = false)
+                            }
+                        } else if (userShowTrackMetadata && !hasMetadataTexture && (title.isNotBlank() || artist.isNotBlank())) {
+                            metadataTextureDirty = true
+                            if (isEngineVisible) {
+                                drawFrame(updateTex = false)
+                            }
+                        }
+                    }
                     val allowLocalDuringSearch = (searchMode == 1) || !isEngineVisible
                     if (safeFallbackBitmap != null && !isUsingOnlineCover && (!isSearchInProgress || allowLocalDuringSearch)) {
                         val isNoLongerStale = (stalePreviousTrackSignature == 0 || currentBmpSignature != stalePreviousTrackSignature)
@@ -3044,13 +3141,19 @@ class BlurVideoWallpaperService : WallpaperService() {
                 return
             }
             if (currentPlayingM3u8Url == m3u8Url && activeVideoRole == VIDEO_ROLE_MUSIC && (displayMode == 2 || awaitingFirstVideoFrame)) return
-            if (allowCrossfade && hasRenderedAtLeastOneFrame && !(lockscreenOnlyMode && homeTransitionAlpha >= 0.999f)) {
+            val canStartVideoFade = allowCrossfade &&
+                    !hasTransitionedForCurrentTrack &&
+                    hasRenderedAtLeastOneFrame &&
+                    !(lockscreenOnlyMode && homeTransitionAlpha >= 0.999f)
+            if (canStartVideoFade) {
                 capturePreviousFrameSnapshot()
                 pendingVideoCrossfade = hasPrevFrameSnapshot
             } else {
                 pendingVideoCrossfade = false
-                hasPrevFrameSnapshot = false
-                trackTransitionAlpha = 1f
+                if (trackFadeAnimator?.isRunning != true) {
+                    hasPrevFrameSnapshot = false
+                    trackTransitionAlpha = 1f
+                }
             }
             stopAnimationLoop()
             currentStaticZoom = 1.0f
@@ -3108,10 +3211,18 @@ class BlurVideoWallpaperService : WallpaperService() {
                 cancelDelayedVerifications()
                 clearPendingDeferredPlayback()
                 currentTrackKey = ""
+                currentTrackTitle = ""
+                currentTrackArtist = ""
+                currentTrackAlbum = ""
+                pendingMetaTitle = ""
+                pendingMetaArtist = ""
+                pendingMetaAlbum = ""
+                metadataTextureDirty = true
                 currentPlayingM3u8Url = null
                 isUsingOnlineCover = false
                 isSearchInProgress = false
                 hasUpdatedCoverForCurrentTrack = false
+                hasTransitionedForCurrentTrack = false
                 lastNotificationBitmapSignature = 0
                 stalePreviousTrackSignature = 0
                 lastAttemptedArtUriForTrack = ""
@@ -3324,6 +3435,21 @@ class BlurVideoWallpaperService : WallpaperService() {
                 return
             }
 
+            // Captura o snapshot da capa atual ANTES de sobrescrever staticTextureId com a miniatura do vídeo de espera
+            val shouldFade = hasRenderedAtLeastOneFrame &&
+                    !(lockscreenOnlyMode && homeTransitionAlpha >= 0.999f)
+            if (shouldFade) {
+                capturePreviousFrameSnapshot()
+                pendingVideoCrossfade = hasPrevFrameSnapshot
+                if (pendingVideoCrossfade) {
+                    trackTransitionAlpha = 0f
+                }
+            } else {
+                pendingVideoCrossfade = false
+                hasPrevFrameSnapshot = false
+                trackTransitionAlpha = 1f
+            }
+
             // Carrega a miniatura do 1º frame na textura estática para evitar frame preto durante startup do codec
             val thumbBmp = loadStandbyThumbnailIntoStaticTexture()
             if (thumbBmp != null && eglDisplay != EGL14.EGL_NO_DISPLAY && eglSurface != EGL14.EGL_NO_SURFACE) {
@@ -3336,17 +3462,6 @@ class BlurVideoWallpaperService : WallpaperService() {
                         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, thumbBmp, 0)
                     }
                 } catch (_: Throwable) {}
-            }
-
-            val shouldFade = hasRenderedAtLeastOneFrame &&
-                    !(lockscreenOnlyMode && homeTransitionAlpha >= 0.999f)
-            if (shouldFade) {
-                capturePreviousFrameSnapshot()
-                pendingVideoCrossfade = hasPrevFrameSnapshot
-            } else {
-                pendingVideoCrossfade = false
-                hasPrevFrameSnapshot = false
-                trackTransitionAlpha = 1f
             }
 
             stopAnimationLoop()
@@ -3410,10 +3525,12 @@ class BlurVideoWallpaperService : WallpaperService() {
                         shouldShowHomeStaticOverride() &&
                         (lockscreenOnlyMode || (isDefaultFullWallpaper && resolveActiveHomeVideo() != null))
 
+                val allowFadeForThisUpload = isDefaultFullWallpaper || !hasTransitionedForCurrentTrack
                 val shouldFade = isEngineVisible &&
                         hasRenderedAtLeastOneFrame &&
                         !preserveHomeVideo &&
-                        !(lockscreenOnlyMode && homeTransitionAlpha >= 0.999f)
+                        !(lockscreenOnlyMode && homeTransitionAlpha >= 0.999f) &&
+                        allowFadeForThisUpload
                 if (shouldFade) {
                     capturePreviousFrameSnapshot()
                 }
@@ -3435,6 +3552,9 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                 displayMode = if (isDefaultFullWallpaper) 0 else 1
                 hasStaticTexture = true
+                if (!isDefaultFullWallpaper) {
+                    commitPendingTrackMetadata()
+                }
                 if (isDefaultFullWallpaper || preserveHomeVideo) {
                     hasValidBlurTexture = false
                     hasValidHomeBlurTexture = false
@@ -3455,11 +3575,21 @@ class BlurVideoWallpaperService : WallpaperService() {
                 }
 
                 if (shouldFade && hasPrevFrameSnapshot) {
+                    if (!isDefaultFullWallpaper) {
+                        hasTransitionedForCurrentTrack = true
+                    }
                     trackTransitionAlpha = 0f
                     drawFrame(updateTex = false, forceBlurPass = !isDefaultFullWallpaper)
                     startTrackCrossfade()
                 } else {
-                    trackTransitionAlpha = 1f
+                    if (!isDefaultFullWallpaper && isEngineVisible) {
+                        hasTransitionedForCurrentTrack = true
+                    }
+                    // Se já há uma transição em andamento para a mesma faixa, preserva trackTransitionAlpha
+                    // e fboPrevFrameId para atualizar a textura silenciosamente sem piscar ou reiniciar.
+                    if (trackFadeAnimator?.isRunning != true) {
+                        trackTransitionAlpha = 1f
+                    }
                     drawFrame(updateTex = false, forceBlurPass = !isDefaultFullWallpaper)
                 }
                 updateAnimationLoopState(resetZoomPhase = true)
@@ -3475,11 +3605,18 @@ class BlurVideoWallpaperService : WallpaperService() {
                 drawFrame(updateTex = false)
                 return
             }
+            activeTrackTransitionStyle = if (userTrackTransitionRandom) {
+                val chosen = (0..7).filter { it != lastRandomTransitionStyle }.random()
+                lastRandomTransitionStyle = chosen
+                chosen
+            } else {
+                trackTransitionStyle
+            }
             trackFadeAnimator?.cancel()
             trackTransitionAlpha = 0f
             var lastTrackFadeDrawMs = 0L
             trackFadeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = getTrackTransitionDurationMs()
+                duration = getTrackTransitionDurationMs(activeTrackTransitionStyle)
                 interpolator = DecelerateInterpolator()
                 addUpdateListener { anim ->
                     trackTransitionAlpha = anim.animatedValue as Float
@@ -3578,13 +3715,20 @@ class BlurVideoWallpaperService : WallpaperService() {
                             hasVideoFrame = true
                             if (!standbyMode) {
                                 hasUpdatedCoverForCurrentTrack = true
+                                commitPendingTrackMetadata()
                             }
                             stopAnimationLoop()
                             currentStaticZoom = 1.0f
                             updateGyroRegistration()
                             syncLockAndHomeState()
-                            val triggerFade = isEngineVisible && pendingVideoCrossfade && hasPrevFrameSnapshot
+                            val triggerFade = isEngineVisible &&
+                                    pendingVideoCrossfade &&
+                                    hasPrevFrameSnapshot &&
+                                    (standbyMode || !hasTransitionedForCurrentTrack)
                             pendingVideoCrossfade = false
+                            if (!standbyMode && isEngineVisible) {
+                                hasTransitionedForCurrentTrack = true
+                            }
                             if (triggerFade) {
                                 trackTransitionAlpha = 0f
                             }
@@ -3742,6 +3886,24 @@ class BlurVideoWallpaperService : WallpaperService() {
             )
             if (markers.any { lower.contains(it) }) return true
             return Regex("""\b(live|mix|cover)\b""").containsMatchIn(lower)
+        }
+
+        private fun matchesEditionQualifier(normalizedCandidate: String, normalizedQualifier: String): Boolean {
+            if (normalizedQualifier == "bonusedition" ||
+                normalizedQualifier == "bonustrackversion" ||
+                normalizedQualifier == "bonustracks"
+            ) {
+                val bonusAliases = listOf(
+                    "bonusedition",
+                    "bonustrackversion",
+                    "deluxeedition",
+                    "deluxeversion",
+                    "deluxe",
+                    "expandededition"
+                )
+                return bonusAliases.any { normalizedCandidate.contains(it) }
+            }
+            return normalizedCandidate.contains(normalizedQualifier)
         }
 
         private fun isStrongVariantQualifier(normalizedQualifier: String): Boolean {
@@ -3909,7 +4071,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                                     "https://artwork.m8tec.top/api/v1/artwork/search?artist=$encArtist&album=$encItunesAlbum",
                                     primaryArtist,
                                     officialAlbumName,
-                                    editionQualifiers
+                                    extractEditionQualifiers(officialAlbumName, title)
                                 )
                             }
                         }
@@ -4348,7 +4510,7 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                     if (editionQualifiers.isNotEmpty()) {
                         for (qual in editionQualifiers) {
-                            if (foundCombinedFull.contains(qual)) {
+                            if (matchesEditionQualifier(foundCombinedFull, qual)) {
                                 score += 75
                             } else {
                                 score -= 70
@@ -4356,6 +4518,12 @@ class BlurVideoWallpaperService : WallpaperService() {
                         }
                     } else if (!expectedHasVariant && hasStrongVariantMarker("$foundAlbum $foundTrack")) {
                         score -= 55
+                    }
+
+                    if (editionQualifiers.none { it.contains("anniversary") } &&
+                        foundCombinedFull.contains("anniversary")
+                    ) {
+                        score -= 25
                     }
 
                     if (secondaryArtists.isNotEmpty()) {
@@ -4498,7 +4666,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                     if (expectedAlbumOrTitle.isNotEmpty() && !isTextMatch(expectedAlbumOrTitle, returnedAlbum)) return null
                     if (expectedEditionQualifiers.isNotEmpty()) {
                         val normRetAlbum = normalizeFull(returnedAlbum)
-                        val editionMatched = expectedEditionQualifiers.any { normRetAlbum.contains(it) }
+                        val editionMatched = expectedEditionQualifiers.any { matchesEditionQualifier(normRetAlbum, it) }
                         if (!editionMatched) return null
                     }
                 }
@@ -4636,9 +4804,14 @@ class BlurVideoWallpaperService : WallpaperService() {
                 stopAnimationLoop()
                 currentStaticZoom = 1.0f
             }
-            val triggerFade = pendingVideoCrossfade && hasPrevFrameSnapshot
+            val triggerFade = pendingVideoCrossfade &&
+                    hasPrevFrameSnapshot &&
+                    (standbyMode || !hasTransitionedForCurrentTrack)
             if (triggerFade) {
                 pendingVideoCrossfade = false
+                if (!standbyMode) {
+                    hasTransitionedForCurrentTrack = true
+                }
                 trackTransitionAlpha = 0f
             }
             if (homeTransitionAlpha >= 1f) {
@@ -4699,8 +4872,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                 surfaceHeight = initH[0]
             }
 
-            val textures = IntArray(10)
-            GLES20.glGenTextures(10, textures, 0)
+            val textures = IntArray(11)
+            GLES20.glGenTextures(11, textures, 0)
 
             oesTextureId = textures[0]
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
@@ -4724,8 +4897,15 @@ class BlurVideoWallpaperService : WallpaperService() {
             texFarPass1Id = textures[7]
             texFarBlurId = textures[8]
             texHomeBlurId = textures[9]
+            metadataTextureId = textures[10]
 
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, homeTextureId)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, metadataTextureId)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
@@ -4867,6 +5047,231 @@ class BlurVideoWallpaperService : WallpaperService() {
             GLES20.glVertexAttribPointer(texHandle, 2, GLES20.GL_FLOAT, false, 16, vertexBuffer)
         }
 
+        private fun buildMetadataStaticLayout(
+            text: String,
+            paint: TextPaint,
+            widthPx: Int,
+            alignment: Layout.Alignment,
+            maxLines: Int
+        ): StaticLayout {
+            return StaticLayout.Builder.obtain(text, 0, text.length, paint, widthPx)
+                .setAlignment(alignment)
+                .setIncludePad(false)
+                .setMaxLines(maxLines)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .build()
+        }
+
+        private fun commitPendingTrackMetadata() {
+            val changed = currentTrackTitle != pendingMetaTitle ||
+                    currentTrackArtist != pendingMetaArtist ||
+                    currentTrackAlbum != pendingMetaAlbum
+            currentTrackTitle = pendingMetaTitle
+            currentTrackArtist = pendingMetaArtist
+            currentTrackAlbum = pendingMetaAlbum
+            if (changed || (userShowTrackMetadata && !hasMetadataTexture && (currentTrackTitle.isNotBlank() || currentTrackArtist.isNotBlank()))) {
+                metadataTextureDirty = true
+            }
+        }
+
+        private fun resolveMetadataFontSpec(): Triple<Pair<Typeface, Typeface>, Float, Boolean> {
+            return when (userMetadataFontStyle) {
+                1 -> Triple(
+                    Pair(
+                        Typeface.create("sans-serif-light", Typeface.NORMAL),
+                        Typeface.create("sans-serif-light", Typeface.NORMAL)
+                    ),
+                    0.03f,
+                    false
+                )
+                2 -> Triple(
+                    Pair(
+                        Typeface.create(Typeface.SERIF, Typeface.BOLD),
+                        Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+                    ),
+                    0.0f,
+                    false
+                )
+                3 -> Triple(
+                    Pair(
+                        Typeface.create(Typeface.SERIF, Typeface.ITALIC),
+                        Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+                    ),
+                    0.0f,
+                    false
+                )
+                4 -> Triple(
+                    Pair(
+                        Typeface.create("sans-serif-condensed", Typeface.BOLD),
+                        Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+                    ),
+                    0.0f,
+                    false
+                )
+                5 -> Triple(
+                    Pair(
+                        Typeface.create(Typeface.MONOSPACE, Typeface.BOLD),
+                        Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+                    ),
+                    0.0f,
+                    false
+                )
+                6 -> Triple(
+                    Pair(
+                        Typeface.create("sans-serif-medium", Typeface.BOLD),
+                        Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    ),
+                    0.12f,
+                    true
+                )
+                else -> Triple(
+                    Pair(
+                        Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD),
+                        Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+                    ),
+                    0.0f,
+                    false
+                )
+            }
+        }
+
+        private fun refreshMetadataTextureIfDirty() {
+            if (metadataTextureId == 0) {
+                hasMetadataTexture = false
+                return
+            }
+            if (!userShowTrackMetadata) {
+                hasMetadataTexture = false
+                metadataTextureDirty = false
+                return
+            }
+            val targetW = surfaceWidth.coerceIn(320, 2048)
+            if (!metadataTextureDirty && hasMetadataTexture && metadataTexWidth == targetW) {
+                return
+            }
+            metadataTextureDirty = false
+
+            val (typefaces, fontLetterSpacing, useUppercase) = resolveMetadataFontSpec()
+            val (titleTypeface, bodyTypeface) = typefaces
+            val rawTitle = currentTrackTitle.trim()
+            val rawArtist = currentTrackArtist.trim()
+            val rawAlbum = currentTrackAlbum.trim()
+            val filteredAlbum = if (rawAlbum.isNotEmpty() && !rawAlbum.equals(rawTitle, ignoreCase = true)) rawAlbum else ""
+
+            val locale = Locale.getDefault()
+            val title = if (useUppercase) rawTitle.uppercase(locale) else rawTitle
+            val artist = if (useUppercase) rawArtist.uppercase(locale) else rawArtist
+            val album = if (useUppercase) filteredAlbum.uppercase(locale) else filteredAlbum
+
+            if (title.isEmpty() && artist.isEmpty() && album.isEmpty()) {
+                hasMetadataTexture = false
+                return
+            }
+
+            try {
+                val texScale = targetW.toFloat() / surfaceWidth.coerceAtLeast(1).toFloat()
+                val dm = resources.displayMetrics
+                val density = dm.density * texScale
+                val (titleSp, artistSp, albumSp) = when (userMetadataTextSize) {
+                    0 -> Triple(15f, 12f, 10.5f)
+                    2 -> Triple(20f, 15.5f, 13.5f)
+                    else -> Triple(17.5f, 13.5f, 12f)
+                }
+                val gapScale = titleSp / 17.5f
+                val sideMarginPx = (24f * density).toInt().coerceAtLeast(8)
+                val textWidthPx = (targetW - sideMarginPx * 2).coerceAtLeast(64)
+                val padVPx = (8f * density).toInt().coerceAtLeast(4)
+                val gapTitleArtistPx = (3f * density * gapScale).toInt().coerceAtLeast(2)
+                val gapArtistAlbumPx = (2f * density * gapScale).toInt().coerceAtLeast(1)
+
+                val alignment = when (userMetadataAlignment) {
+                    0 -> Layout.Alignment.ALIGN_NORMAL
+                    2 -> Layout.Alignment.ALIGN_OPPOSITE
+                    else -> Layout.Alignment.ALIGN_CENTER
+                }
+
+                val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                    color = Color.WHITE
+                    textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, titleSp, dm) * texScale
+                    typeface = titleTypeface
+                    letterSpacing = fontLetterSpacing
+                    setShadowLayer(4.5f * density, 0f, 1.5f * density, Color.argb(190, 0, 0, 0))
+                }
+                val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                    color = Color.argb(217, 255, 255, 255)
+                    textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, artistSp, dm) * texScale
+                    typeface = bodyTypeface
+                    letterSpacing = fontLetterSpacing
+                    setShadowLayer(4f * density, 0f, 1.2f * density, Color.argb(180, 0, 0, 0))
+                }
+                val albumPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                    color = Color.argb(166, 255, 255, 255)
+                    textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, albumSp, dm) * texScale
+                    typeface = bodyTypeface
+                    letterSpacing = fontLetterSpacing
+                    setShadowLayer(3.5f * density, 0f, 1f * density, Color.argb(165, 0, 0, 0))
+                }
+
+                val titleLayout = if (title.isNotEmpty()) buildMetadataStaticLayout(title, titlePaint, textWidthPx, alignment, 2) else null
+                val artistLayout = if (artist.isNotEmpty()) buildMetadataStaticLayout(artist, artistPaint, textWidthPx, alignment, 1) else null
+                val albumLayout = if (album.isNotEmpty()) buildMetadataStaticLayout(album, albumPaint, textWidthPx, alignment, 1) else null
+
+                var contentH = 0
+                if (titleLayout != null) contentH += titleLayout.height
+                if (artistLayout != null) {
+                    if (contentH > 0) contentH += gapTitleArtistPx
+                    contentH += artistLayout.height
+                }
+                if (albumLayout != null) {
+                    if (contentH > 0) contentH += gapArtistAlbumPx
+                    contentH += albumLayout.height
+                }
+
+                if (contentH <= 0) {
+                    hasMetadataTexture = false
+                    return
+                }
+
+                val texH = (contentH + padVPx * 2).coerceIn(16, 1024)
+                val bmp = Bitmap.createBitmap(targetW, texH, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bmp)
+                var drawY = padVPx.toFloat()
+
+                if (titleLayout != null) {
+                    canvas.save()
+                    canvas.translate(sideMarginPx.toFloat(), drawY)
+                    titleLayout.draw(canvas)
+                    canvas.restore()
+                    drawY += titleLayout.height + gapTitleArtistPx
+                }
+                if (artistLayout != null) {
+                    canvas.save()
+                    canvas.translate(sideMarginPx.toFloat(), drawY)
+                    artistLayout.draw(canvas)
+                    canvas.restore()
+                    drawY += artistLayout.height + gapArtistAlbumPx
+                }
+                if (albumLayout != null) {
+                    canvas.save()
+                    canvas.translate(sideMarginPx.toFloat(), drawY)
+                    albumLayout.draw(canvas)
+                    canvas.restore()
+                }
+
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, metadataTextureId)
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+                bmp.recycle()
+
+                metadataTexWidth = targetW
+                metadataTexHeight = texH
+                metadataRenderedHeightPx = texH.toFloat() / texScale
+                hasMetadataTexture = true
+            } catch (e: Throwable) {
+                Log.e("BlurWallpaper", "Erro ao renderizar textura de metadados", e)
+                hasMetadataTexture = false
+            }
+        }
+
         private fun renderCompositePass(
             effectiveHomeAlpha: Float,
             canUseAlbumBlurOnHome: Boolean,
@@ -4935,11 +5340,40 @@ class BlurVideoWallpaperService : WallpaperService() {
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uFluidTime"), fluidPhaseSec)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uHomeUseVideo"), if (useHomeVideoOnHome) 1 else 0)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uTrackFadeAlpha"), fadeAlpha)
-            GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uTrackTransitionStyle"), trackTransitionStyle)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uTrackTransitionStyle"), activeTrackTransitionStyle)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uFilmGrainEnabled"), if (userFilmGrainEnabled) 1 else 0)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uGyroParallax"), if (userGyroParallaxEnabled && isEngineVisible) 1 else 0)
             GLES20.glUniform2f(GLES20.glGetUniformLocation(compositeProgram, "uParallaxOffset"), parallaxCurrentX, parallaxCurrentY)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uParallaxStrength"), getParallaxShaderStrength())
+
+            val effectiveShowMetadata = if (userShowTrackMetadata && hasMetadataTexture && (effectiveMode == 1 || effectiveMode == 2)) 1 else 0
+            val metaHeightFrac = (metadataRenderedHeightPx / surfaceHeight.coerceAtLeast(1).toFloat()).coerceIn(0.01f, 0.88f)
+            val metaMinTop = 0.06f
+            val metaMaxTop = (0.94f - metaHeightFrac).coerceAtLeast(metaMinTop)
+            val metaYTop = metaMinTop + (metaMaxTop - metaMinTop) * (userMetadataVerticalPercent.coerceIn(0, 100) / 100f)
+            val metaYBottom = (metaYTop + metaHeightFrac).coerceAtMost(0.94f)
+            var metaAlpha = 1.0f
+            var metaOffsetY = 0.0f
+            if (bindPrevSnapshotTex && fadeAlpha < 0.999f) {
+                val ft = fadeAlpha.coerceIn(0f, 1f)
+                when (userMetadataAnimation) {
+                    1 -> {
+                        val inv = 1f - ft
+                        val easeOut = 1f - inv * inv * inv
+                        metaOffsetY = (1f - easeOut) * 0.045f
+                        val aLin = ((ft - 0.05f) / 0.80f).coerceIn(0f, 1f)
+                        metaAlpha = aLin * aLin * (3f - 2f * aLin)
+                    }
+                    2 -> {
+                        val aLin = ((ft - 0.15f) / 0.80f).coerceIn(0f, 1f)
+                        metaAlpha = aLin * aLin * (3f - 2f * aLin)
+                    }
+                }
+            }
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uShowMetadata"), effectiveShowMetadata)
+            GLES20.glUniform2f(GLES20.glGetUniformLocation(compositeProgram, "uMetadataUvBounds"), metaYTop, metaYBottom)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uMetadataAlpha"), metaAlpha)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uMetadataOffsetY"), metaOffsetY)
 
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
@@ -4972,6 +5406,10 @@ class BlurVideoWallpaperService : WallpaperService() {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE7)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, homeBlurTexToBind)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "sHomeBlurTexture"), 7)
+
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE8)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (effectiveShowMetadata == 1) metadataTextureId else 0)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "sMetadataTexture"), 8)
 
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         }
@@ -5219,6 +5657,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
             stepParallaxForFrame()
+            refreshMetadataTextureIfDirty()
             val effectiveFadeAlpha = if (hasPrevFrameSnapshot) trackTransitionAlpha else 1f
             renderCompositePass(
                 effectiveHomeAlpha = effectiveHomeAlpha,
@@ -5247,6 +5686,11 @@ class BlurVideoWallpaperService : WallpaperService() {
             hasValidBlurTexture = false
             hasValidHomeBlurTexture = false
             hasValidFarBlurTexture = false
+            hasMetadataTexture = false
+            metadataTextureDirty = true
+            metadataTexWidth = 0
+            metadataTexHeight = 0
+            metadataRenderedHeightPx = 0f
             hasPrevFrameSnapshot = false
             hasRenderedAtLeastOneFrame = false
             snapshotWidth = 0
@@ -5284,10 +5728,19 @@ class BlurVideoWallpaperService : WallpaperService() {
         const val KEY_LOCK_STATIC_FLUID_BG = "lock_static_fluid_bg"
         const val KEY_LOCK_STATIC_FLUID_FROSTED = "lock_static_fluid_frosted"
         const val KEY_TRACK_TRANSITION_STYLE = "track_transition_style"
+        const val KEY_TRACK_TRANSITION_RANDOM = "track_transition_random"
         const val KEY_TRACK_TRANSITION_SPEED = "track_transition_speed"
         const val KEY_NIGHT_DIMMER_MODE = "night_dimmer_mode"
         const val KEY_NIGHT_DIMMER_EXTRA = "night_dimmer_extra_percent"
+        const val KEY_NIGHT_DIMMER_START_MIN = "night_dimmer_start_min"
+        const val KEY_NIGHT_DIMMER_END_MIN = "night_dimmer_end_min"
         const val KEY_ANIMATION_FPS_CAP = "animation_fps_cap"
+        const val KEY_SHOW_TRACK_METADATA = "show_track_metadata"
+        const val KEY_METADATA_VERTICAL_PERCENT = "metadata_vertical_percent"
+        const val KEY_METADATA_ALIGNMENT = "metadata_alignment"
+        const val KEY_METADATA_TEXT_SIZE = "metadata_text_size"
+        const val KEY_METADATA_FONT_STYLE = "metadata_font_style"
+        const val KEY_METADATA_ANIMATION = "metadata_animation"
         const val KEY_DEFAULT_WALLPAPER_IS_VIDEO = "default_wallpaper_is_video"
         const val DEFAULT_WALLPAPER_VIDEO_NAME = "default_wallpaper_video.mp4"
         const val DEFAULT_WALLPAPER_VIDEO_THUMB_NAME = "default_wallpaper_video_thumb.jpg"
@@ -5419,6 +5872,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             uniform sampler2D sHomeTexture;
             uniform sampler2D sPrevFrameTexture;
             uniform sampler2D sHomeBlurTexture;
+            uniform sampler2D sMetadataTexture;
             uniform vec2 uResolution;
             uniform vec2 uVideoSize;
             uniform vec2 uHomeSize;
@@ -5452,6 +5906,10 @@ class BlurVideoWallpaperService : WallpaperService() {
             uniform int uGyroParallax;
             uniform vec2 uParallaxOffset;
             uniform float uParallaxStrength;
+            uniform int uShowMetadata;
+            uniform vec2 uMetadataUvBounds;
+            uniform float uMetadataAlpha;
+            uniform float uMetadataOffsetY;
 
             const bool STRETCH_1X1_VERTICALLY = false;
 
@@ -6408,6 +6866,17 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                         lockColor.rgb *= (1.0 - uCoverDim);
                         lockColor.rgb = applyEdgeGradients(lockColor.rgb, screenY);
+                    }
+
+                    if (uShowMetadata == 1 && (uMode == 1 || uMode == 2) && uMetadataAlpha > 0.001) {
+                        float metaTop = uMetadataUvBounds.x + uMetadataOffsetY;
+                        float metaBot = uMetadataUvBounds.y + uMetadataOffsetY;
+                        if (screenY >= metaTop && screenY <= metaBot) {
+                            float metaV = (screenY - metaTop) / max(metaBot - metaTop, 0.0001);
+                            vec4 metaColor = texture2D(sMetadataTexture, vec2(vTexCoord.x, clamp(metaV, 0.0, 1.0)));
+                            float mAlpha = clamp(metaColor.a * uMetadataAlpha, 0.0, 1.0);
+                            lockColor.rgb = clamp(metaColor.rgb * uMetadataAlpha + lockColor.rgb * (1.0 - mAlpha), 0.0, 1.0);
+                        }
                     }
 
                     if (uHomeAlpha > 0.001) {
