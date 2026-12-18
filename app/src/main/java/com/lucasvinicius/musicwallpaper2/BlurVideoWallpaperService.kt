@@ -20,7 +20,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Shader
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.hardware.Sensor
@@ -77,7 +79,6 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -86,7 +87,6 @@ import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
-import java.security.MessageDigest
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -97,23 +97,10 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
+import kotlin.math.min
 
 @OptIn(UnstableApi::class)
 class BlurVideoWallpaperService : WallpaperService() {
-
-    private data class ItunesCandidate(
-        val albumName: String,
-        val collectionViewUrl: String,
-        val artworkUrl: String,
-        val score: Int
-    )
-
-    private data class M3u8Variants(
-        val tallUrl: String?,
-        val squareUrl: String?
-    ) {
-        fun isValid(): Boolean = !tallUrl.isNullOrEmpty() || !squareUrl.isNullOrEmpty()
-    }
 
     private data class CachedLocalVideo(
         val file: File,
@@ -129,11 +116,16 @@ class BlurVideoWallpaperService : WallpaperService() {
         val m3u8Entries: Int
     )
 
+
     private val activeEngines = CopyOnWriteArraySet<BlurVideoEngine>()
     private val m3u8Cache = ConcurrentHashMap<String, M3u8Variants>()
     private val m3u8Timestamps = ConcurrentHashMap<String, Long>()
     private val staticCoverCache = ConcurrentHashMap<String, Bitmap>()
     private val diskCacheLock = Any()
+    private val lyricsEngine = LyricsEngine(
+        artworkCacheDirProvider = { getArtworkCacheDir() },
+        diskCacheLock = diskCacheLock
+    )
 
     // Limite dinâmico em cacheDir/artwork_cache/ (200 MB padrão | 1 GB | 5 GB)
     @Volatile private var artworkCacheLimitMb = 200
@@ -218,6 +210,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         return dir
     }
 
+
     @OptIn(UnstableApi::class)
     private fun getOrCreateVideoCache(): SimpleCache? {
         synchronized(videoCacheLock) {
@@ -259,10 +252,6 @@ class BlurVideoWallpaperService : WallpaperService() {
         }
     }
 
-    private fun hashTrackKey(trackKey: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(trackKey.toByteArray(Charsets.UTF_8))
-        return digest.take(12).joinToString("") { "%02x".format(it) }
-    }
 
     private fun loadM3u8DiskIndex() {
         synchronized(diskCacheLock) {
@@ -333,65 +322,6 @@ class BlurVideoWallpaperService : WallpaperService() {
         staticCoverCache[trackKey] = bitmap
     }
 
-    private fun isCompleteImageBytes(bytes: ByteArray): Boolean {
-        val len = bytes.size
-        if (len < 16) return false
-
-        // JPEG: SOI (FF D8) ... EOI (FF D9) perto do final (tolerando padding 0x00)
-        if ((bytes[0].toInt() and 0xFF) == 0xFF && (bytes[1].toInt() and 0xFF) == 0xD8) {
-            var end = len - 1
-            while (end > 2 && bytes[end].toInt() == 0) end--
-            val scanStart = max(2, end - 16)
-            for (i in end downTo scanStart) {
-                if ((bytes[i - 1].toInt() and 0xFF) == 0xFF && (bytes[i].toInt() and 0xFF) == 0xD9) {
-                    return true
-                }
-            }
-            return false
-        }
-
-        // PNG: assinatura 89 50 4E 47 ... chunk final IEND + CRC (49 45 4E 44 AE 42 60 82)
-        if ((bytes[0].toInt() and 0xFF) == 0x89 &&
-            bytes[1].toInt() == 0x50 &&
-            bytes[2].toInt() == 0x4E &&
-            bytes[3].toInt() == 0x47
-        ) {
-            val scanStart = max(8, len - 24)
-            for (i in (len - 8) downTo scanStart) {
-                if (bytes[i].toInt() == 0x49 &&
-                    bytes[i + 1].toInt() == 0x45 &&
-                    bytes[i + 2].toInt() == 0x4E &&
-                    bytes[i + 3].toInt() == 0x44 &&
-                    (bytes[i + 4].toInt() and 0xFF) == 0xAE &&
-                    (bytes[i + 5].toInt() and 0xFF) == 0x42 &&
-                    (bytes[i + 6].toInt() and 0xFF) == 0x60 &&
-                    (bytes[i + 7].toInt() and 0xFF) == 0x82
-                ) {
-                    return true
-                }
-            }
-            return false
-        }
-
-        // WebP: RIFF + tamanho little-endian + WEBP
-        if (bytes[0].toInt() == 'R'.code &&
-            bytes[1].toInt() == 'I'.code &&
-            bytes[2].toInt() == 'F'.code &&
-            bytes[3].toInt() == 'F'.code &&
-            bytes[8].toInt() == 'W'.code &&
-            bytes[9].toInt() == 'E'.code &&
-            bytes[10].toInt() == 'B'.code &&
-            bytes[11].toInt() == 'P'.code
-        ) {
-            val riffPayload = (bytes[4].toLong() and 0xFFL) or
-                    ((bytes[5].toLong() and 0xFFL) shl 8) or
-                    ((bytes[6].toLong() and 0xFFL) shl 16) or
-                    ((bytes[7].toLong() and 0xFFL) shl 24)
-            return len.toLong() >= (8L + riffPayload)
-        }
-
-        return true
-    }
 
     private fun saveStaticCoverToDisk(trackKey: String, bitmap: Bitmap, verifiedStatic: Boolean) {
         putStaticCoverInRam(trackKey, bitmap)
@@ -400,7 +330,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 var tmpFile: File? = null
                 try {
                     val dir = getCoversCacheDir()
-                    val hash = hashTrackKey(trackKey)
+                    val hash = ArtworkFetcher.hashTrackKey(trackKey)
                     val prefix = if (verifiedStatic) "s_" else "c_"
                     val target = File(dir, "$prefix$hash.jpg")
                     tmpFile = File(dir, "$prefix$hash.jpg.tmp")
@@ -438,7 +368,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         synchronized(diskCacheLock) {
             return try {
                 val dir = getCoversCacheDir()
-                val hash = hashTrackKey(trackKey)
+                val hash = ArtworkFetcher.hashTrackKey(trackKey)
                 val verifiedFile = File(dir, "s_$hash.jpg")
                 val cellularFile = File(dir, "c_$hash.jpg")
                 val file = when {
@@ -448,7 +378,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 } ?: return null
 
                 val bytes = file.readBytes()
-                if (!isCompleteImageBytes(bytes)) {
+                if (!ArtworkFetcher.isCompleteImageBytes(bytes)) {
                     file.delete()
                     return null
                 }
@@ -490,6 +420,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         m3u8Cache.clear()
         m3u8Timestamps.clear()
         staticCoverCache.clear()
+        lyricsEngine.clearRam()
         thread {
             synchronized(diskCacheLock) {
                 try {
@@ -511,6 +442,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         val removedVariants = m3u8Cache.remove(trackKey) ?: cachedVariants
         m3u8Timestamps.remove(trackKey)
         staticCoverCache.remove(trackKey)
+        lyricsEngine.removeFromRam(trackKey)
 
         thread {
             synchronized(diskCacheLock) {
@@ -527,9 +459,10 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                 try {
                     val coversDir = getCoversCacheDir()
-                    val hash = hashTrackKey(trackKey)
+                    val hash = ArtworkFetcher.hashTrackKey(trackKey)
                     File(coversDir, "s_$hash.jpg").delete()
                     File(coversDir, "c_$hash.jpg").delete()
+                    lyricsEngine.deleteDiskEntryLocked(trackKey)
                 } catch (_: Throwable) {}
             }
 
@@ -595,12 +528,41 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var metadataTexWidth = 0
         private var metadataTexHeight = 0
         private var metadataRenderedHeightPx = 0f
+
+        private var lyricsTextureId: Int = 0
+        private var hasLyricsTexture = false
+        private var lyricsTextureDirty = false
+        private var lyricsTexWidth = 0
+        private var lyricsTexHeight = 0
+        private var lyricsRenderedHeightPx = 0f
+        private val lyricClock = LyricPlaybackClock()
+        @Volatile private var lyricsGeneration = 0
+        private var currentTrackDurationMs: Long = 0L
+        private var currentLyricsLines: List<LyricLine> = emptyList()
+        private var currentLyricsSourceLabel: String = ""
+        private var currentLyricsWordSynced: Boolean = false
+        private var activeLyricLineIndex: Int = -1
+        private var lastRenderedLyricsPosMs: Long = -1L
+        private var lyricsLineTransitionProgress: Float = 1f
+        private var lyricsLineFadeAnimator: ValueAnimator? = null
+        private var pendingLyricsTrackKey: String = ""
+        private var pendingLyricsArtist: String = ""
+        private var pendingLyricsAlbum: String = ""
+        private var pendingLyricsTitle: String = ""
+        private var pendingLyricsDurationMs: Long = 0L
+        private var activeUnlockedHomeBlend: Float = 0f
         private var currentTrackTitle: String = ""
         private var currentTrackArtist: String = ""
         private var currentTrackAlbum: String = ""
         private var pendingMetaTitle: String = ""
         private var pendingMetaArtist: String = ""
         private var pendingMetaAlbum: String = ""
+        private var currentDynamicMetadataColor: Int = Color.WHITE
+        private var pendingDynamicMetadataColor: Int? = null
+        private var hasDynamicMetadataColorForCurrentTrack: Boolean = false
+        private var currentOrbColors: IntArray = ArtworkFetcher.defaultOrbColorsCopy()
+        private var pendingOrbColors: IntArray? = null
+        private var hasOrbPaletteForCurrentTrack: Boolean = false
 
         // Framebuffers em resolução 256x340 para Blur Gaussiano Puro (suave + pesado - congelado v2.1)
         private var fboPass1Id: Int = 0
@@ -676,10 +638,15 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var userGyroParallaxIntensity = 0
         private var userHomeBlurBrightness = 0.82f
         private var userHomeBlurFluidEnabled = false
-        // 0 = Lento (0.6x) | 1 = Médio (1.0x) | 2 = Dinâmico (1.5x)
+        // 0 = Clássico | 1 = Fluido | 2 = Giro Suave | 3 = Aurora | 4 = Orbes
+        private var userHomeBlurStyle = 0
+        // 0 = Lento (0.55x) | 1 = Médio (1.0x) | 2 = Dinâmico (1.75x)
         private var userHomeBlurFluidSpeed = 1
         private var userHomeBlurFluidFrosted = false
         private var userLockStaticFluidBg = false
+        private var userLockStaticBgStyle = 0
+        // 0 = Lento (0.55x) | 1 = Médio (1.0x) | 2 = Dinâmico (1.75x)
+        private var userLockStaticFluidSpeed = 1
         private var userLockStaticFluidFrosted = false
         private var trackTransitionStyle = 0
         private var activeTrackTransitionStyle = 0
@@ -698,6 +665,21 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var userMetadataTextSize = 1
         private var userMetadataFontStyle = 0
         private var userMetadataAnimation = 0
+        private var userMetadataColorMode = 0
+        private var userMetadataCustomColor = Color.WHITE
+        private var userShowSyncedLyrics = false
+        private var userLyricsScreenTarget = 0
+        private var userLyricsLayoutLines = 2
+        private var userLyricsSyncMode = 0
+        private var userLyricsOffsetMs = 0
+        private var userLyricsLockVerticalPercent = 76
+        private var userLyricsHomeVerticalPercent = 22
+        private var userLyricsHideMetadata = true
+        private var userLyricsAlignment = 1
+        private var userLyricsTextSize = 1
+        private var userLyricsFontStyle = 0
+        private var userLyricsColorMode = 0
+        private var userLyricsCustomColor = Color.WHITE
         private var pauseDelayMs = 5000L
         private var staticCoverZoomEnabled = false
         private var staticCoverZoomCycleMs = 12_000L
@@ -800,6 +782,14 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var slowNetworkCircuitUntilMs: Long = 0L
         @Volatile
         private var lastAnyHttpResponseRealtimeMs: Long = 0L
+
+        private val networkPolicy = object : ArtworkNetworkPolicy {
+            override fun isDeviceOffline(): Boolean = this@BlurVideoEngine.isDeviceOffline()
+            override fun getNetworkTimeoutMs(defaultMs: Int): Int = this@BlurVideoEngine.getNetworkTimeoutMs(defaultMs)
+            override fun onHttpResponse() {
+                lastAnyHttpResponseRealtimeMs = SystemClock.elapsedRealtime()
+            }
+        }
         private val slowNetworkCooldownMs = 30_000L
 
         private var wifiOnlyAnimatedMode: Boolean = false
@@ -821,16 +811,28 @@ class BlurVideoWallpaperService : WallpaperService() {
         // Loop unificado de animações contínuas (Zoom estático + Fundo Fluido Bloqueio/Home) com teto de FPS configurável
         private var currentStaticZoom = 1.0f
         private var staticZoomStartMs = 0L
-        private var fluidPhaseSec = 0f
+        private var homeFluidPhaseSec = 0f
+        private var lockFluidPhaseSec = 0f
         private var lastFluidTickMs = 0L
         private var isAnimationLoopRunning = false
         private val fluidPhaseWrapRad = 628.3185f
 
+        private val nextLineLyricsRunnable = Runnable {
+            if (!isEngineVisible || isMusicPlaybackPaused || !userShowSyncedLyrics || currentLyricsLines.isEmpty()) {
+                return@Runnable
+            }
+            if (!isLyricsVisibleOnCurrentScreen()) return@Runnable
+            advanceLyricsStateAndSchedule(triggerDraw = true)
+        }
+
         private val animationLoopRunnable = object : Runnable {
             override fun run() {
                 val runZoom = shouldRunStaticZoom()
-                val runFluid = shouldRunAnyFluid()
-                if (!runZoom && !runFluid) {
+                val runHomeFluid = shouldRunHomeFluid()
+                val runLockFluid = shouldRunLockStaticFluid()
+                val runFluid = runHomeFluid || runLockFluid
+                val runWordLyrics = shouldRunWordSyncedLyricsLoop()
+                if (!runZoom && !runFluid && !runWordLyrics) {
                     isAnimationLoopRunning = false
                     lastFluidTickMs = 0L
                     return
@@ -849,10 +851,18 @@ class BlurVideoWallpaperService : WallpaperService() {
                     } else {
                         val dtSec = ((now - lastFluidTickMs) / 1000f).coerceIn(0f, 0.1f)
                         lastFluidTickMs = now
-                        fluidPhaseSec = (fluidPhaseSec + dtSec * getActiveFluidSpeedMultiplier()) % fluidPhaseWrapRad
+                        if (runHomeFluid) {
+                            homeFluidPhaseSec = (homeFluidPhaseSec + dtSec * getFluidSpeedMultiplier(userHomeBlurFluidSpeed)) % fluidPhaseWrapRad
+                        }
+                        if (runLockFluid) {
+                            lockFluidPhaseSec = (lockFluidPhaseSec + dtSec * getFluidSpeedMultiplier(userLockStaticFluidSpeed)) % fluidPhaseWrapRad
+                        }
                     }
                 } else {
                     lastFluidTickMs = 0L
+                }
+                if (runWordLyrics) {
+                    advanceLyricsStateAndSchedule(triggerDraw = false)
                 }
 
                 if (trackFadeAnimator?.isRunning != true &&
@@ -861,7 +871,12 @@ class BlurVideoWallpaperService : WallpaperService() {
                 ) {
                     drawFrame(updateTex = false, forceBlurPass = false)
                 }
-                mainHandler.postDelayed(this, getAnimationFrameIntervalMs())
+                if (shouldRunStaticZoom() || shouldRunAnyFluid() || shouldRunWordSyncedLyricsLoop()) {
+                    mainHandler.postDelayed(this, getAnimationFrameIntervalMs())
+                } else {
+                    isAnimationLoopRunning = false
+                    lastFluidTickMs = 0L
+                }
             }
         }
 
@@ -896,8 +911,15 @@ class BlurVideoWallpaperService : WallpaperService() {
 
         private val stMatrix = FloatArray(16)
         private var hasVideoFrame = false
+        private var hasPendingSurfaceFrame = false
         private var isEngineVisible = false
         private var currentPlayingM3u8Url: String? = null
+
+        // Watchdog passivo de stall em vídeos (roda apenas no activePollRunnable quando visível)
+        private var exoBufferingSinceMs = 0L
+        private var lastVideoStallRecoveryMs = 0L
+        private var consecutiveStallRecoveries = 0
+        private var lastVideoHealthySinceMs = 0L
 
         // Controle de economia de dados com a tela apagada (adiamento seguro de vídeo e buscas online)
         private var pendingM3u8Url: String? = null
@@ -910,7 +932,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var forceOnlineReloadWhileAppOpen: Boolean = false
 
         private var currentTrackKey: String = ""
-        private var searchGeneration = 0
+        @Volatile private var searchGeneration = 0
         private var isUsingOnlineCover = false
         private var isSearchInProgress = false
         private var hasUpdatedCoverForCurrentTrack = false
@@ -958,6 +980,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 if (isEngineVisible) {
                     checkCurrentMusic()
                     syncLockAndHomeState()
+                    checkAndRecoverVideoStallIfNeeded()
                     if (nightDimmerMode != 0 && abs(computeNightDimmerFraction() - lastAppliedNightDimmerFraction) > 0.001f) {
                         drawFrame(updateTex = false)
                     }
@@ -999,7 +1022,11 @@ class BlurVideoWallpaperService : WallpaperService() {
                             val wasInStandby = (displayMode == 0 || displayMode == 3) && currentTrackKey.isEmpty()
                             mainHandler.removeCallbacks(pauseCoverFreezeRunnable)
                             isMusicPlaybackPaused = false
+                            searchGeneration++
+                            isSearchInProgress = false
+                            cancelDelayedVerifications()
                             clearPendingDeferredPlayback()
+                            resetLyricsState(clearDebug = true)
                             stopActiveVideoPlayback(clearHomeFrame = true)
                             currentPlayingM3u8Url = null
                             clearAllArtworkCaches {
@@ -1024,6 +1051,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                             val prevWifiOnly = wifiOnlyAnimatedMode
                             val prevForceSquare = userForceSquareCover
                             val prevCacheLimitMb = artworkCacheLimitMb
+                            val prevShowSyncedLyrics = userShowSyncedLyrics
                             loadUserPreferences()
                             loadHomeWallpaperToOpenGL()
                             val cacheLimitChanged = (prevCacheLimitMb != artworkCacheLimitMb)
@@ -1058,6 +1086,21 @@ class BlurVideoWallpaperService : WallpaperService() {
                                 (pendingMetaTitle.isNotEmpty() || pendingMetaArtist.isNotEmpty())
                             ) {
                                 commitPendingTrackMetadata()
+                            }
+                            if (!userShowSyncedLyrics) {
+                                cancelLyricsSchedulers()
+                                hasLyricsTexture = false
+                                lyricsTextureDirty = false
+                                if (prevShowSyncedLyrics) {
+                                    saveAndBroadcastDebugMetadata(lyricsStatus = "")
+                                }
+                            } else if (currentTrackKey.isNotEmpty()) {
+                                if (!prevShowSyncedLyrics || currentLyricsLines.isEmpty()) {
+                                    startOrRestoreLyricsForCurrentTrack()
+                                } else {
+                                    lyricsTextureDirty = true
+                                    advanceLyricsStateAndSchedule(triggerDraw = false)
+                                }
                             }
                             if (cacheLimitChanged) {
                                 recreatePlayerForUpdatedCacheLimit()
@@ -1127,6 +1170,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 if (prevW != surfaceWidth || prevH != surfaceHeight) {
                     if (prevW != surfaceWidth) {
                         metadataTextureDirty = true
+                        lyricsTextureDirty = true
                     }
                     trackFadeAnimator?.cancel()
                     trackTransitionAlpha = 1f
@@ -1171,6 +1215,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 if (visible) {
                     loadUserPreferences()
                     checkForBackgroundUpdateIfNeeded()
+                    drainPendingSurfaceFrameIfNeeded()
                     checkCurrentMusic()
                     resumeDeferredPlaybackIfNeeded()
                     syncLockAndHomeState()
@@ -1178,9 +1223,14 @@ class BlurVideoWallpaperService : WallpaperService() {
                     mainHandler.postDelayed(activePollRunnable, 1000L)
                     val needFarOnResume = (homeUseAlbumBlur && !hasReadyHomeBlur()) ||
                             (userLockStaticFluidBg && displayMode == 1 && !hasValidFarBlurTexture)
+                    if (userShowSyncedLyrics && currentLyricsLines.isNotEmpty() && !isMusicPlaybackPaused) {
+                        lyricsTextureDirty = true
+                        advanceLyricsStateAndSchedule(triggerDraw = false)
+                    }
                     drawFrame(updateTex = false, forceBlurPass = !hasValidBlurTexture || needFarOnResume)
                     updateAnimationLoopState()
                 } else {
+                    cancelLyricsSchedulers()
                     stopAnimationLoop()
                     stopParallaxLoop()
                     unregisterGyro()
@@ -1194,6 +1244,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                     val lockedNow = keyguardManager?.isKeyguardLocked ?: false
                     if (lockedNow) {
                         wasUnlockedForOffset = false
+                        activeUnlockedHomeBlend = 0f
                         activeTopOffset = userTopOffset
                         activeCoverExpansion = userCoverExpansion
                         if (abs(activeBlurScale - userBlurScale) > 0.0005f) {
@@ -1217,6 +1268,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             activeEngines.remove(this)
             isEngineVisible = false
             mainHandler.post {
+                cancelLyricsSchedulers()
                 stopAnimationLoop()
                 stopParallaxLoop()
                 unregisterGyro()
@@ -1416,8 +1468,10 @@ class BlurVideoWallpaperService : WallpaperService() {
             isMusicPlaybackPaused = false
             clearPendingDeferredPlayback()
             cancelDelayedVerifications()
+            resetLyricsState(clearDebug = true)
             stopActiveVideoPlayback(clearHomeFrame = true)
             currentPlayingM3u8Url = null
+            searchGeneration++
             isUsingOnlineCover = false
             isSearchInProgress = false
             hasUpdatedCoverForCurrentTrack = false
@@ -1517,6 +1571,11 @@ class BlurVideoWallpaperService : WallpaperService() {
             pendingOnlineFetchAlbum = ""
             pendingOnlineFetchTitle = ""
             pendingOnlineFetchArtUri = ""
+            pendingLyricsTrackKey = ""
+            pendingLyricsArtist = ""
+            pendingLyricsAlbum = ""
+            pendingLyricsTitle = ""
+            pendingLyricsDurationMs = 0L
         }
 
         private fun resumeDeferredPlaybackIfNeeded() {
@@ -1533,6 +1592,20 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
 
             if (offlineOnlyMode) return
+
+            if (userShowSyncedLyrics &&
+                pendingLyricsTrackKey.isNotEmpty() &&
+                pendingLyricsTrackKey == currentTrackKey &&
+                !isDeviceOffline()
+            ) {
+                val ltk = pendingLyricsTrackKey
+                val lar = pendingLyricsArtist
+                val lal = pendingLyricsAlbum
+                val lti = pendingLyricsTitle
+                val ldur = pendingLyricsDurationMs
+                pendingLyricsTrackKey = ""
+                fetchLyricsForTrack(ltk, lar, lal, lti, ldur)
+            }
 
             // Se estamos na Tela Inicial em "Apenas Tela de Bloqueio", mantém o stream .m3u8 adiado até voltar ao Bloqueio
             if (lockscreenOnlyMode && onHomeStatic) return
@@ -1594,7 +1667,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         private fun hasReadyHomeBlur(): Boolean {
             if (!hasValidBlurTexture) return false
             if (needsSeparateHomeBlurFbo() && !hasValidHomeBlurTexture) return false
-            if (userHomeBlurFluidEnabled && !hasValidFarBlurTexture) return false
+            if (userHomeBlurStyle != 0 && !hasValidFarBlurTexture) return false
             return true
         }
 
@@ -1667,16 +1740,16 @@ class BlurVideoWallpaperService : WallpaperService() {
                     !isBatterySaverActive()
         }
 
-        private fun getHomeFluidSpeedMultiplier(): Float = when (userHomeBlurFluidSpeed) {
-            0 -> 0.6f
-            2 -> 1.5f
+        private fun getFluidSpeedMultiplier(speedLevel: Int): Float = when (speedLevel) {
+            0 -> 0.55f
+            2 -> 1.75f
             else -> 1.0f
         }
 
         private fun shouldRunHomeFluid(): Boolean {
             return isEngineVisible &&
                     homeUseAlbumBlur &&
-                    userHomeBlurFluidEnabled &&
+                    userHomeBlurStyle != 0 &&
                     (displayMode == 1 || displayMode == 2) &&
                     homeTransitionAlpha > 0.001f &&
                     !isBatterySaverActive() &&
@@ -1697,10 +1770,6 @@ class BlurVideoWallpaperService : WallpaperService() {
             return shouldRunHomeFluid() || shouldRunLockStaticFluid()
         }
 
-        private fun getActiveFluidSpeedMultiplier(): Float {
-            return if (shouldRunHomeFluid()) getHomeFluidSpeedMultiplier() else 1.0f
-        }
-
         private fun updateAnimationLoopState(
             resetZoomPhase: Boolean = false,
             forceReschedule: Boolean = false
@@ -1711,13 +1780,14 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
             val runZoom = shouldRunStaticZoom()
             val runFluid = shouldRunAnyFluid()
+            val runWordLyrics = shouldRunWordSyncedLyricsLoop()
             if (!runZoom && (!staticCoverZoomEnabled || displayMode != 1)) {
                 currentStaticZoom = 1.0f
             }
             if (!runFluid) {
                 lastFluidTickMs = 0L
             }
-            if (runZoom || runFluid) {
+            if (runZoom || runFluid || runWordLyrics) {
                 val now = SystemClock.elapsedRealtime()
                 if (runZoom && staticZoomStartMs == 0L) {
                     staticZoomStartMs = now
@@ -1852,7 +1922,92 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
         }
 
+        private fun resetVideoStallWatchdog() {
+            exoBufferingSinceMs = 0L
+            lastVideoStallRecoveryMs = 0L
+            consecutiveStallRecoveries = 0
+            lastVideoHealthySinceMs = 0L
+        }
+
+        private fun drainPendingSurfaceFrameIfNeeded() {
+            if (!hasPendingSurfaceFrame) return
+            if (eglDisplay == EGL14.EGL_NO_DISPLAY || eglSurface == EGL14.EGL_NO_SURFACE) return
+            try {
+                if (EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                    videoSurfaceTexture?.updateTexImage()
+                    videoSurfaceTexture?.getTransformMatrix(stMatrix)
+                    hasPendingSurfaceFrame = false
+                }
+            } catch (_: Throwable) {}
+        }
+
+        private fun checkAndRecoverVideoStallIfNeeded() {
+            if (!isEngineVisible ||
+                isBatterySaverActive() ||
+                awaitingFirstVideoFrame ||
+                homeFadeAnimator?.isRunning == true
+            ) {
+                return
+            }
+            val player = exoPlayer ?: return
+            val shouldVideoBePlaying = when (activeVideoRole) {
+                VIDEO_ROLE_HOME -> hasHomeVideoFrame && homeTransitionAlpha >= 0.999f
+                VIDEO_ROLE_STANDBY -> displayMode == 3 && hasVideoFrame && homeTransitionAlpha < 0.001f
+                VIDEO_ROLE_MUSIC -> displayMode == 2 && hasVideoFrame && homeTransitionAlpha < 0.001f && !shouldFreezeMusicVideoForPause()
+                else -> false
+            }
+            if (!shouldVideoBePlaying) {
+                lastVideoHealthySinceMs = 0L
+                return
+            }
+
+            val now = SystemClock.elapsedRealtime()
+            val state = player.playbackState
+            val frameAgeMs = if (lastVideoFrameDrawMs > 0L) now - lastVideoFrameDrawMs else 0L
+
+            if (lastVideoFrameDrawMs > 0L && frameAgeMs < 2_500L && state == Player.STATE_READY) {
+                if (lastVideoHealthySinceMs == 0L) {
+                    lastVideoHealthySinceMs = now
+                } else if ((now - lastVideoHealthySinceMs) >= 4_000L) {
+                    consecutiveStallRecoveries = 0
+                }
+                return
+            }
+
+            lastVideoHealthySinceMs = 0L
+
+            val isStalled = (state == Player.STATE_IDLE || state == Player.STATE_ENDED) ||
+                    (state == Player.STATE_BUFFERING && exoBufferingSinceMs > 0L && (now - exoBufferingSinceMs) >= 3_500L) ||
+                    (player.isPlaying && lastVideoFrameDrawMs > 0L && frameAgeMs >= 3_500L)
+
+            if (!isStalled) return
+
+            // Trava rigorosa de bateria: cooldown mínimo de 12s e no máximo 2 recuperações consecutivas
+            if (consecutiveStallRecoveries >= 2) return
+            if (lastVideoStallRecoveryMs > 0L && (now - lastVideoStallRecoveryMs) < 12_000L) return
+
+            drainPendingSurfaceFrameIfNeeded()
+            lastVideoStallRecoveryMs = now
+            consecutiveStallRecoveries++
+            exoBufferingSinceMs = 0L
+            lastVideoFrameDrawMs = now
+
+            try {
+                if (state == Player.STATE_IDLE || state == Player.STATE_ENDED) {
+                    player.seekTo(0L)
+                    player.prepare()
+                    player.play()
+                } else {
+                    player.seekTo(player.currentPosition.coerceAtLeast(0L))
+                    player.play()
+                }
+            } catch (e: Throwable) {
+                Log.e("BlurWallpaper", "Erro na recuperação leve de stall de vídeo", e)
+            }
+        }
+
         private fun stopActiveVideoPlayback(clearHomeFrame: Boolean = true) {
+            resetVideoStallWatchdog()
             activeVideoRole = VIDEO_ROLE_NONE
             awaitingFirstVideoFrame = false
             hasVideoFrame = false
@@ -1866,6 +2021,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 exoPlayer?.stop()
                 exoPlayer?.clearMediaItems()
             } catch (_: Throwable) {}
+            drainPendingSurfaceFrameIfNeeded()
         }
 
         private fun inspectLocalVideo(
@@ -1963,6 +2119,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 pendingVideoAllowCrossfade = false
             }
 
+            resetVideoStallWatchdog()
             stopAnimationLoop()
             currentStaticZoom = 1.0f
             currentPlayingM3u8Url = null
@@ -2037,6 +2194,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                         abs(activeCoverExpansion - targetExpansion) > 0.0005f ||
                         blurChanged
                 wasUnlockedForOffset = useHomeParamsNow
+                activeUnlockedHomeBlend = if (useHomeParamsNow) 1f else 0f
                 activeTopOffset = targetOffset
                 activeCoverExpansion = targetExpansion
                 activeBlurScale = targetBlur
@@ -2068,6 +2226,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                         addUpdateListener { anim ->
                             val t = anim.animatedValue as Float
                             val isBoundary = t >= 0.999f || t <= 0.001f
+                            activeUnlockedHomeBlend = t
                             activeTopOffset = startOffset + (targetOffset - startOffset) * t
                             activeCoverExpansion = startExpansion + (targetExpansion - startExpansion) * t
                             activeBlurScale = startBlur + (targetBlur - startBlur) * t
@@ -2081,6 +2240,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                         start()
                     }
                 } else {
+                    activeUnlockedHomeBlend = if (useHomeParamsNow) 1f else 0f
                     activeTopOffset = targetOffset
                     activeCoverExpansion = targetExpansion
                     activeBlurScale = targetBlur
@@ -2169,6 +2329,9 @@ class BlurVideoWallpaperService : WallpaperService() {
                     updateGyroRegistration()
                     val needFar = (onHomeNow && homeUseAlbumBlur && !hasReadyHomeBlur()) ||
                             (!onHomeNow && userLockStaticFluidBg && displayMode == 1 && !hasValidFarBlurTexture)
+                    if (userShowSyncedLyrics && currentLyricsLines.isNotEmpty() && isEngineVisible && !isMusicPlaybackPaused) {
+                        advanceLyricsStateAndSchedule(triggerDraw = false)
+                    }
                     drawFrame(updateTex = false, forceBlurPass = needFar)
                     updateAnimationLoopState()
                     return
@@ -2220,10 +2383,16 @@ class BlurVideoWallpaperService : WallpaperService() {
                                 } else if (exoPlayer?.isPlaying == true) {
                                     exoPlayer?.pause()
                                 }
+                                if (userShowSyncedLyrics && currentLyricsLines.isNotEmpty() && isEngineVisible && !isMusicPlaybackPaused) {
+                                    advanceLyricsStateAndSchedule(triggerDraw = false)
+                                }
                                 updateAnimationLoopState()
                                 updateGyroRegistration()
                             } else if (homeTransitionAlpha <= 0.001f) {
                                 homeTransitionAlpha = 0f
+                                if (userShowSyncedLyrics && currentLyricsLines.isNotEmpty() && isEngineVisible && !isMusicPlaybackPaused) {
+                                    advanceLyricsStateAndSchedule(triggerDraw = false)
+                                }
                                 updateAnimationLoopState()
                                 updateGyroRegistration()
                             }
@@ -2375,10 +2544,17 @@ class BlurVideoWallpaperService : WallpaperService() {
             val homeBrightPercent = prefs.getInt("home_blur_brightness_percent", 82).coerceIn(40, 100)
             userHomeBlurBrightness = homeBrightPercent / 100f
 
-            userHomeBlurFluidEnabled = prefs.getBoolean(KEY_HOME_BLUR_FLUID_ENABLED, false)
+            userHomeBlurStyle = if (prefs.contains(KEY_HOME_BLUR_STYLE)) {
+                prefs.getInt(KEY_HOME_BLUR_STYLE, 0).coerceIn(0, 4)
+            } else {
+                if (prefs.getBoolean(KEY_HOME_BLUR_FLUID_ENABLED, false)) 1 else 0
+            }
+            userHomeBlurFluidEnabled = (userHomeBlurStyle != 0)
             userHomeBlurFluidSpeed = prefs.getInt(KEY_HOME_BLUR_FLUID_SPEED, 1).coerceIn(0, 2)
             userHomeBlurFluidFrosted = prefs.getBoolean(KEY_HOME_BLUR_FLUID_FROSTED, false)
             userLockStaticFluidBg = prefs.getBoolean(KEY_LOCK_STATIC_FLUID_BG, false)
+            userLockStaticBgStyle = prefs.getInt(KEY_LOCK_STATIC_BG_STYLE, 0).coerceIn(0, 3)
+            userLockStaticFluidSpeed = prefs.getInt(KEY_LOCK_STATIC_FLUID_SPEED, 1).coerceIn(0, 2)
             userLockStaticFluidFrosted = prefs.getBoolean(KEY_LOCK_STATIC_FLUID_FROSTED, false)
             trackTransitionStyle = prefs.getInt(KEY_TRACK_TRANSITION_STYLE, 0).coerceIn(0, 7)
             userTrackTransitionRandom = prefs.getBoolean(KEY_TRACK_TRANSITION_RANDOM, false)
@@ -2395,18 +2571,58 @@ class BlurVideoWallpaperService : WallpaperService() {
             val prevMetadataAlignment = userMetadataAlignment
             val prevMetadataTextSize = userMetadataTextSize
             val prevMetadataFontStyle = userMetadataFontStyle
+            val prevMetadataColorMode = userMetadataColorMode
+            val prevMetadataCustomColor = userMetadataCustomColor
             userShowTrackMetadata = prefs.getBoolean(KEY_SHOW_TRACK_METADATA, false)
             userMetadataVerticalPercent = prefs.getInt(KEY_METADATA_VERTICAL_PERCENT, 78).coerceIn(0, 100)
             userMetadataAlignment = prefs.getInt(KEY_METADATA_ALIGNMENT, 1).coerceIn(0, 2)
             userMetadataTextSize = prefs.getInt(KEY_METADATA_TEXT_SIZE, 1).coerceIn(0, 2)
             userMetadataFontStyle = prefs.getInt(KEY_METADATA_FONT_STYLE, 0).coerceIn(0, 6)
             userMetadataAnimation = prefs.getInt(KEY_METADATA_ANIMATION, 0).coerceIn(0, 2)
+            userMetadataColorMode = prefs.getInt(KEY_METADATA_COLOR_MODE, 0).coerceIn(0, 2)
+            userMetadataCustomColor = prefs.getInt(KEY_METADATA_CUSTOM_COLOR, Color.WHITE)
             if (prevShowMetadata != userShowTrackMetadata ||
                 prevMetadataAlignment != userMetadataAlignment ||
                 prevMetadataTextSize != userMetadataTextSize ||
-                prevMetadataFontStyle != userMetadataFontStyle
+                prevMetadataFontStyle != userMetadataFontStyle ||
+                prevMetadataColorMode != userMetadataColorMode ||
+                prevMetadataCustomColor != userMetadataCustomColor
             ) {
                 metadataTextureDirty = true
+            }
+            val prevLyricsLines = userLyricsLayoutLines
+            val prevLyricsSync = userLyricsSyncMode
+            val prevLyricsOffset = userLyricsOffsetMs
+            val prevLyricsShow = userShowSyncedLyrics
+            val prevLyricsAlignment = userLyricsAlignment
+            val prevLyricsTextSize = userLyricsTextSize
+            val prevLyricsFontStyle = userLyricsFontStyle
+            val prevLyricsColorMode = userLyricsColorMode
+            val prevLyricsCustomColor = userLyricsCustomColor
+            userShowSyncedLyrics = prefs.getBoolean(KEY_SHOW_SYNCED_LYRICS, false)
+            userLyricsScreenTarget = prefs.getInt(KEY_LYRICS_SCREEN_TARGET, 0).coerceIn(0, 2)
+            userLyricsLayoutLines = prefs.getInt(KEY_LYRICS_LAYOUT_LINES, 2).let { if (it in 1..3) it else 2 }
+            userLyricsSyncMode = prefs.getInt(KEY_LYRICS_SYNC_MODE, 0).coerceIn(0, 1)
+            userLyricsOffsetMs = prefs.getInt(KEY_LYRICS_OFFSET_MS, 0).coerceIn(-1500, 1500)
+            userLyricsLockVerticalPercent = prefs.getInt(KEY_LYRICS_LOCK_VERTICAL_PERCENT, 76).coerceIn(0, 100)
+            userLyricsHomeVerticalPercent = prefs.getInt(KEY_LYRICS_HOME_VERTICAL_PERCENT, 22).coerceIn(0, 100)
+            userLyricsHideMetadata = prefs.getBoolean(KEY_LYRICS_HIDE_METADATA, true)
+            userLyricsAlignment = prefs.getInt(KEY_LYRICS_ALIGNMENT, 1).coerceIn(0, 2)
+            userLyricsTextSize = prefs.getInt(KEY_LYRICS_TEXT_SIZE, 1).coerceIn(0, 2)
+            userLyricsFontStyle = prefs.getInt(KEY_LYRICS_FONT_STYLE, 0).coerceIn(0, 6)
+            userLyricsColorMode = prefs.getInt(KEY_LYRICS_COLOR_MODE, 0).coerceIn(0, 2)
+            userLyricsCustomColor = prefs.getInt(KEY_LYRICS_CUSTOM_COLOR, Color.WHITE) or (0xFF shl 24)
+            if (prevLyricsShow != userShowSyncedLyrics ||
+                prevLyricsLines != userLyricsLayoutLines ||
+                prevLyricsSync != userLyricsSyncMode ||
+                prevLyricsOffset != userLyricsOffsetMs ||
+                prevLyricsAlignment != userLyricsAlignment ||
+                prevLyricsTextSize != userLyricsTextSize ||
+                prevLyricsFontStyle != userLyricsFontStyle ||
+                prevLyricsColorMode != userLyricsColorMode ||
+                prevLyricsCustomColor != userLyricsCustomColor
+            ) {
+                lyricsTextureDirty = true
             }
             applyCacheQuotaFromLimitMb(prefs.getInt(KEY_ARTWORK_CACHE_LIMIT_MB, 200))
 
@@ -2567,7 +2783,8 @@ class BlurVideoWallpaperService : WallpaperService() {
             parsedArtist: String? = null,
             parsedAlbum: String? = null,
             parsedTitle: String? = null,
-            status: String
+            status: String? = null,
+            lyricsStatus: String? = null
         ) {
             try {
                 val editor = getSharedPreferences("wallpaper_prefs", MODE_PRIVATE).edit()
@@ -2578,7 +2795,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                 if (parsedArtist != null) editor.putString("debug_parsed_artist", parsedArtist)
                 if (parsedAlbum != null) editor.putString("debug_parsed_album", parsedAlbum)
                 if (parsedTitle != null) editor.putString("debug_parsed_title", parsedTitle)
-                editor.putString("debug_result_status", status)
+                if (status != null) editor.putString("debug_result_status", status)
+                if (lyricsStatus != null) editor.putString("debug_lyrics_status", lyricsStatus)
                 editor.apply()
 
                 sendBroadcast(Intent("com.lucasvinicius.musicwallpaper2.ACTION_DEBUG_METADATA_UPDATED").apply {
@@ -2728,9 +2946,9 @@ class BlurVideoWallpaperService : WallpaperService() {
                             artUri.startsWith("https://", ignoreCase = true)) && allowNetwork -> {
                         val upgraded = upgradeArtUriResolution(artUri)
                         if (upgraded != artUri) {
-                            downloadBitmapFromUrl(upgraded) ?: downloadBitmapFromUrl(artUri)
+                            ArtworkFetcher.downloadBitmapFromUrl(upgraded, networkPolicy) ?: ArtworkFetcher.downloadBitmapFromUrl(artUri, networkPolicy)
                         } else {
-                            downloadBitmapFromUrl(artUri)
+                            ArtworkFetcher.downloadBitmapFromUrl(artUri, networkPolicy)
                         }
                     }
                     else -> null
@@ -2895,6 +3113,9 @@ class BlurVideoWallpaperService : WallpaperService() {
                     isWaitingForPauseDelay = false
                 }
 
+                val trackDurationMs = metadata.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0L)
+                val playbackState = playingController.playbackState
+
                 val rawBitmap = metadata.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
                     ?: metadata.getBitmap(MediaMetadata.METADATA_KEY_ART)
                     ?: metadata.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
@@ -2903,11 +3124,18 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                 val newKey = "$artist|$album|$title"
                 if (newKey != currentTrackKey) {
+                    currentTrackDurationMs = trackDurationMs
+                    resetLyricsState(clearDebug = true)
+                    lyricClock.updateFromPlaybackState(playbackState, forceSnap = true)
                     val previousTrackKey = currentTrackKey
                     currentTrackKey = newKey
                     pendingMetaTitle = title
                     pendingMetaArtist = artist
                     pendingMetaAlbum = album
+                    pendingDynamicMetadataColor = null
+                    hasDynamicMetadataColorForCurrentTrack = false
+                    pendingOrbColors = null
+                    hasOrbPaletteForCurrentTrack = false
                     searchGeneration++
                     val currentGen = searchGeneration
                     isUsingOnlineCover = false
@@ -2954,7 +3182,26 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                     currentPlayingM3u8Url = null
 
+                    if (userShowSyncedLyrics && !offlineOnlyMode) {
+                        if (isEngineVisible && !isDeviceOffline()) {
+                            fetchLyricsForTrack(newKey, artist, album, title, trackDurationMs)
+                        } else if (!isEngineVisible) {
+                            pendingLyricsTrackKey = newKey
+                            pendingLyricsArtist = artist
+                            pendingLyricsAlbum = album
+                            pendingLyricsTitle = title
+                            pendingLyricsDurationMs = trackDurationMs
+                            val ramCachedLyrics = lyricsEngine.getFromRam(newKey)
+                            if (ramCachedLyrics != null) {
+                                pendingLyricsTrackKey = ""
+                                applyLoadedLyricsEntry(newKey, ramCachedLyrics)
+                            }
+                        }
+                    }
+
                     if (isFreshNotificationBitmap && safeFallbackBitmap != null) {
+                        pendingDynamicMetadataColor = ArtworkFetcher.extractReadableCoverAccentColor(safeFallbackBitmap)
+                        pendingOrbColors = ArtworkFetcher.extractOrbPaletteFromBitmap(safeFallbackBitmap)
                         updateCoverColorsForPixelLockscreen(safeFallbackBitmap)
                     }
 
@@ -3077,6 +3324,17 @@ class BlurVideoWallpaperService : WallpaperService() {
                     fetchCoverForTrack(newKey, artist, album, title, rawArtUri, currentGen, retryStage = 0)
                     scheduleDelayedVerifications(newKey, artist, album, title, rawArtUri, currentGen)
                 } else {
+                    if (trackDurationMs > 0L) currentTrackDurationMs = trackDurationMs
+                    val prevPosBeforeUpdate = lyricClock.getEffectivePositionMs(userLyricsOffsetMs)
+                    val wasClockPlaying = lyricClock.isActivelyPlaying()
+                    lyricClock.updateFromPlaybackState(playbackState, forceSnap = false)
+                    val newPosAfterUpdate = lyricClock.getEffectivePositionMs(userLyricsOffsetMs)
+                    if (userShowSyncedLyrics && currentLyricsLines.isNotEmpty() && isEngineVisible) {
+                        if (!wasClockPlaying || abs(newPosAfterUpdate - prevPosBeforeUpdate) > 450L) {
+                            advanceLyricsStateAndSchedule(triggerDraw = true)
+                            updateAnimationLoopState()
+                        }
+                    }
                     pendingMetaTitle = title
                     pendingMetaArtist = artist
                     pendingMetaAlbum = album
@@ -3155,6 +3413,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                     trackTransitionAlpha = 1f
                 }
             }
+            resetVideoStallWatchdog()
             stopAnimationLoop()
             currentStaticZoom = 1.0f
             activeVideoRole = VIDEO_ROLE_MUSIC
@@ -3179,6 +3438,8 @@ class BlurVideoWallpaperService : WallpaperService() {
             if (hasActiveMusicCover || currentTrackKey.isNotEmpty()) {
                 val wasAlreadyPaused = isMusicPlaybackPaused
                 isMusicPlaybackPaused = true
+                lyricClock.setPaused()
+                cancelLyricsSchedulers()
                 if (pauseCoverOnMusicPause && activeVideoRole == VIDEO_ROLE_MUSIC && displayMode == 2) {
                     if (!wasAlreadyPaused || exoPlayer?.isPlaying == true) {
                         mainHandler.removeCallbacks(pauseCoverFreezeRunnable)
@@ -3210,6 +3471,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 isMusicPlaybackPaused = false
                 cancelDelayedVerifications()
                 clearPendingDeferredPlayback()
+                resetLyricsState(clearDebug = true)
                 currentTrackKey = ""
                 currentTrackTitle = ""
                 currentTrackArtist = ""
@@ -3217,6 +3479,12 @@ class BlurVideoWallpaperService : WallpaperService() {
                 pendingMetaTitle = ""
                 pendingMetaArtist = ""
                 pendingMetaAlbum = ""
+                currentDynamicMetadataColor = Color.WHITE
+                pendingDynamicMetadataColor = null
+                hasDynamicMetadataColorForCurrentTrack = false
+                currentOrbColors = ArtworkFetcher.defaultOrbColorsCopy()
+                pendingOrbColors = null
+                hasOrbPaletteForCurrentTrack = false
                 metadataTextureDirty = true
                 currentPlayingM3u8Url = null
                 isUsingOnlineCover = false
@@ -3464,6 +3732,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 } catch (_: Throwable) {}
             }
 
+            resetVideoStallWatchdog()
             stopAnimationLoop()
             currentStaticZoom = 1.0f
             hasValidBlurTexture = false
@@ -3553,6 +3822,10 @@ class BlurVideoWallpaperService : WallpaperService() {
                 displayMode = if (isDefaultFullWallpaper) 0 else 1
                 hasStaticTexture = true
                 if (!isDefaultFullWallpaper) {
+                    pendingDynamicMetadataColor = ArtworkFetcher.extractReadableCoverAccentColor(bitmap)
+                    hasDynamicMetadataColorForCurrentTrack = true
+                    pendingOrbColors = ArtworkFetcher.extractOrbPaletteFromBitmap(bitmap)
+                    hasOrbPaletteForCurrentTrack = true
                     commitPendingTrackMetadata()
                 }
                 if (isDefaultFullWallpaper || preserveHomeVideo) {
@@ -3654,9 +3927,9 @@ class BlurVideoWallpaperService : WallpaperService() {
                 )
             }
 
-            // Back-buffer de 30s na RAM mantém o loop inteiro na memória sem rebaixar segmentos
+            // Back-buffer de 30s na RAM mantém o loop inteiro na memória com rebuffer rápido (1s)
             val loadControl = DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15_000, 30_000, 1_500, 3_000)
+                .setBufferDurationsMs(10_000, 20_000, 500, 1_000)
                 .setBackBuffer(30_000, true)
                 .build()
 
@@ -3687,7 +3960,21 @@ class BlurVideoWallpaperService : WallpaperService() {
                 .apply {
                     repeatMode = Player.REPEAT_MODE_ALL
                     volume = 0f
+                    videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
                     addListener(object : Player.Listener {
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            when (playbackState) {
+                                Player.STATE_BUFFERING -> {
+                                    if (exoBufferingSinceMs == 0L) {
+                                        exoBufferingSinceMs = SystemClock.elapsedRealtime()
+                                    }
+                                }
+                                Player.STATE_READY -> {
+                                    exoBufferingSinceMs = 0L
+                                }
+                            }
+                        }
+
                         override fun onVideoSizeChanged(videoSize: VideoSize) {
                             if (videoSize.width > 0 && videoSize.height > 0) {
                                 val pixelRatio = if (videoSize.pixelWidthHeightRatio > 0f) videoSize.pixelWidthHeightRatio else 1f
@@ -3806,149 +4093,6 @@ class BlurVideoWallpaperService : WallpaperService() {
         // MOTOR DE MATCHING E RANKING DE EDIÇÕES / VERSÕES
         // =========================================================================
 
-        private fun normalizeFull(text: String): String {
-            return text.lowercase().replace(Regex("[^a-z0-9가-힣一-龯ぁ-んァ-ン]"), "")
-        }
-
-        private fun normalizeBase(text: String): String {
-            return text.replace(Regex("""\s*[(\[].*?[)\]]"""), "")
-                .lowercase()
-                .replace(Regex("[^a-z0-9가-힣一-龯ぁ-んァ-ン]"), "")
-        }
-
-        private fun isArtistMatch(expectedArtist: String, returnedArtist: String): Boolean {
-            val exp = normalizeFull(expectedArtist)
-            val ret = normalizeFull(returnedArtist)
-            if (exp.isEmpty() || ret.isEmpty()) return true
-            if (ret.contains(exp) || exp.contains(ret)) return true
-            if ((exp.contains("kanyewest") || exp == "ye") && (ret.contains("kanyewest") || ret == "ye")) return true
-            return false
-        }
-
-        private fun isTextMatch(expected: String, returned: String): Boolean {
-            val cleanExp = normalizeBase(expected)
-            val cleanRet = normalizeBase(returned)
-            if (cleanExp.isEmpty() || cleanRet.isEmpty()) return false
-            return cleanRet.contains(cleanExp) || cleanExp.contains(cleanRet)
-        }
-
-        private fun extractSecondaryArtists(rawArtist: String): List<String> {
-            val parts = rawArtist.split(Regex("""\s*(?:,|&|\bfeat\.?|\bft\.?|\bwith\b|/)\s*""", RegexOption.IGNORE_CASE))
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-            if (parts.size <= 1) return emptyList()
-            return parts.drop(1).map { normalizeFull(it) }.filter { it.length >= 2 }
-        }
-
-        private fun extractEditionQualifiers(album: String, title: String): List<String> {
-            val qualifiers = linkedSetOf<String>()
-            val ignoredTokens = setOf(
-                "explicit", "clean", "single", "ep", "album", "explicitversion", "cleanversion",
-                "remaster", "remastered", "audio", "officialaudio", "officialvideo", "lyrics"
-            )
-
-            fun addIfMeaningful(raw: String) {
-                val trimmed = raw.trim()
-                if (trimmed.isEmpty()) return
-                val lower = trimmed.lowercase()
-                if (lower.startsWith("feat") || lower.startsWith("ft.") || lower.startsWith("ft ") || lower.startsWith("with ")) {
-                    return
-                }
-                val norm = normalizeFull(trimmed)
-                if (norm.length >= 3 && norm !in ignoredTokens && !norm.matches(Regex("""^(19|20)\d{2}$"""))) {
-                    qualifiers.add(norm)
-                }
-            }
-
-            if (album.contains(":")) {
-                addIfMeaningful(album.substringAfter(":"))
-            }
-            if (album.contains(" - ")) {
-                addIfMeaningful(album.substringAfter(" - "))
-            }
-
-            val parenRegex = Regex("""[(\[]([^)\]]+)[)\]]""")
-            for (src in listOf(album, title)) {
-                for (match in parenRegex.findAll(src)) {
-                    addIfMeaningful(match.groupValues[1])
-                }
-            }
-
-            return qualifiers.toList()
-        }
-
-        private fun hasStrongVariantMarker(text: String): Boolean {
-            val lower = text.lowercase()
-            val markers = listOf(
-                "remix", "acoustic", "slowed", "sped up", "instrumental",
-                "karaoke", "nightcore", "8d", "mashup", "tribute",
-                "dub mix", "club mix", "extended mix", "radio mix"
-            )
-            if (markers.any { lower.contains(it) }) return true
-            return Regex("""\b(live|mix|cover)\b""").containsMatchIn(lower)
-        }
-
-        private fun matchesEditionQualifier(normalizedCandidate: String, normalizedQualifier: String): Boolean {
-            if (normalizedQualifier == "bonusedition" ||
-                normalizedQualifier == "bonustrackversion" ||
-                normalizedQualifier == "bonustracks"
-            ) {
-                val bonusAliases = listOf(
-                    "bonusedition",
-                    "bonustrackversion",
-                    "deluxeedition",
-                    "deluxeversion",
-                    "deluxe",
-                    "expandededition"
-                )
-                return bonusAliases.any { normalizedCandidate.contains(it) }
-            }
-            return normalizedCandidate.contains(normalizedQualifier)
-        }
-
-        private fun isStrongVariantQualifier(normalizedQualifier: String): Boolean {
-            val normMarkers = listOf(
-                "remix", "acoustic", "slowed", "spedup", "instrumental",
-                "karaoke", "nightcore", "8d", "mashup", "tribute",
-                "dubmix", "clubmix", "extendedmix", "radiomix", "mix"
-            )
-            if (normMarkers.any { normalizedQualifier.contains(it) }) return true
-            return normalizedQualifier == "live" ||
-                    normalizedQualifier.startsWith("liveat") ||
-                    normalizedQualifier.startsWith("livein") ||
-                    normalizedQualifier.startsWith("livefrom") ||
-                    normalizedQualifier.endsWith("live")
-        }
-
-        private fun buildCleanItunesQuery(primaryArtist: String, text: String): String {
-            var cleaned = text
-                .replace(Regex("""\s*-\s*(Single|EP|Album)\b""", RegexOption.IGNORE_CASE), "")
-                .replace(Regex("""\s*[(\[]\s*(?:feat\.?|ft\.?|with)\b[^)\]]*[)\]]""", RegexOption.IGNORE_CASE), "")
-                .replace(Regex("""[()\[\]:]"""), " ")
-                .replace(Regex("""\s+"""), " ")
-                .trim()
-
-            if (cleaned.isEmpty()) cleaned = text.trim()
-            return "$primaryArtist $cleaned".replace(Regex("""\s+"""), " ").trim()
-        }
-
-        private fun getItunesCountryOrder(): List<String> {
-            val deviceCountry = Locale.getDefault().country.lowercase(Locale.US)
-            val order = linkedSetOf<String>()
-            if (deviceCountry.length == 2 && deviceCountry.all { it in 'a'..'z' }) {
-                order.add(deviceCountry)
-            }
-            order.add("us")
-            order.add("jp")
-            return order.toList()
-        }
-
-        private fun mergeVariants(primary: M3u8Variants?, secondary: M3u8Variants?): M3u8Variants? {
-            val tall = primary?.tallUrl ?: secondary?.tallUrl
-            val square = primary?.squareUrl ?: secondary?.squareUrl
-            val merged = M3u8Variants(tallUrl = tall, squareUrl = square)
-            return if (merged.isValid()) merged else null
-        }
 
         private fun fetchCoverForTrack(
             trackKey: String,
@@ -3964,9 +4108,11 @@ class BlurVideoWallpaperService : WallpaperService() {
                 val fetchStartMs = SystemClock.elapsedRealtime()
                 try {
                     val primaryArtist = artist.split(",", "&", "feat.", "ft.", "/").firstOrNull()?.trim() ?: artist
-                    val cleanTitle = title.replace(Regex("""\s*[(\[].*?[)\]]"""), "").trim()
-                    val cleanAlbum = album.replace(Regex("""\s*[(\[].*?[)\]]"""), "").trim()
-                    val editionQualifiers = extractEditionQualifiers(album, title)
+                    val noiseCleanedTitle = ArtworkFetcher.cleanMediaNoise(title)
+                    val noiseCleanedAlbum = ArtworkFetcher.cleanMediaNoise(album)
+                    val cleanTitle = noiseCleanedTitle.replace(Regex("""\s*[(\[].*?[)\]]"""), "").trim()
+                    val cleanAlbum = noiseCleanedAlbum.replace(Regex("""\s*[(\[].*?[)\]]"""), "").trim()
+                    val editionQualifiers = ArtworkFetcher.extractEditionQualifiers(noiseCleanedAlbum, noiseCleanedTitle)
 
                     val blockAnimated = shouldBlockAnimatedForNetwork()
                     val autoSlowOfflineStart = isAutoSlowOfflineActive()
@@ -4036,63 +4182,109 @@ class BlurVideoWallpaperService : WallpaperService() {
                     var m3u8SourceLabel = when (retryStage) {
                         1 -> "Plan A (Retry 2s)"
                         2 -> "Plan A (Retry 4s)"
-                        else -> "Plan A (API)"
+                        else -> "Plan A (Apple AMP API)"
                     }
+                    var ampResult: AmpLookupResult? = null
+                    var ampStorefront: String? = null
+                    var ampFailTag: String? = null
                     var itunesMatch: ItunesCandidate? = null
 
                     if (!blockAnimated && !isDeviceOffline()) {
-                        if (m3u8Found == null && cleanAlbum.isNotEmpty()) {
-                            val encAlbum = URLEncoder.encode(cleanAlbum, "UTF-8")
-                            m3u8Found = requestM3u8FromEndpoint(
-                                "https://artwork.m8tec.top/api/v1/artwork/search?artist=$encArtist&album=$encAlbum",
-                                primaryArtist,
-                                album.ifEmpty { cleanAlbum },
-                                editionQualifiers
-                            )
-                        }
-
-                        if (m3u8Found == null && !isDeviceOffline() && cleanTitle.isNotEmpty() && !cleanTitle.equals(cleanAlbum, ignoreCase = true)) {
-                            val queryTitleForApi = if (editionQualifiers.isNotEmpty()) title else cleanTitle
-                            val encTitle = URLEncoder.encode(queryTitleForApi, "UTF-8")
-                            m3u8Found = requestM3u8FromEndpoint(
-                                "https://artwork.m8tec.top/api/v1/artwork/search?artist=$encArtist&album=$encTitle",
-                                primaryArtist,
-                                title.ifEmpty { cleanTitle },
-                                editionQualifiers
-                            )
-                        }
-
-                        if (m3u8Found == null && !isDeviceOffline()) {
-                            itunesMatch = queryItunesCatalog(artist, primaryArtist, album, title)
-                            val officialAlbumName = itunesMatch?.albumName ?: ""
-                            if (officialAlbumName.isNotEmpty() && !officialAlbumName.equals(cleanAlbum, ignoreCase = true) && !isDeviceOffline()) {
-                                val encItunesAlbum = URLEncoder.encode(officialAlbumName, "UTF-8")
-                                m3u8Found = requestM3u8FromEndpoint(
-                                    "https://artwork.m8tec.top/api/v1/artwork/search?artist=$encArtist&album=$encItunesAlbum",
-                                    primaryArtist,
-                                    officialAlbumName,
-                                    extractEditionQualifiers(officialAlbumName, title)
-                                )
+                        // Novo Plano A: Busca direta na Apple Music AMP API (com extend=editorialVideo)
+                        val needsAmpLookup = (m3u8Found == null) ||
+                                (shouldPreferSquareArtwork() && m3u8Found.squareUrl.isNullOrEmpty())
+                        if (needsAmpLookup && !isDeviceOffline()) {
+                            val ampOutcome = ArtworkFetcher.queryAppleAmpCatalog(artist, primaryArtist, album, title, networkPolicy)
+                            ampResult = ampOutcome.result
+                            ampStorefront = ampOutcome.storefront
+                            ampFailTag = ampOutcome.failTag
+                            val ampVariants = ampResult?.variants
+                            if (ampVariants != null && ampVariants.isValid()) {
+                                val hadNoneBefore = (m3u8Found == null)
+                                m3u8Found = ArtworkFetcher.mergeVariants(m3u8Found, ampVariants)
+                                if (hadNoneBefore || !ampVariants.squareUrl.isNullOrEmpty()) {
+                                    val sfSuffix = if (!ampStorefront.isNullOrEmpty()) " [$ampStorefront]" else ""
+                                    m3u8SourceLabel = when (retryStage) {
+                                        1 -> "Plan A (Retry 2s$sfSuffix)"
+                                        2 -> "Plan A (Retry 4s$sfSuffix)"
+                                        else -> "Plan A (Apple AMP API$sfSuffix)"
+                                    }
+                                }
                             }
                         }
 
-                        // Se ainda não achou, OU se o modo 1:1 / paisagem está ativo e falta o vídeo 1:1, complementa pelo Plano B (Apple Direct)
-                        val needsSquareUpgrade = shouldPreferSquareArtwork() && (m3u8Found?.squareUrl.isNullOrEmpty())
-                        if ((m3u8Found == null || needsSquareUpgrade) && !isDeviceOffline()) {
+                        val ampConfirmedStatic = (ampResult?.confirmedStatic == true)
+                        val ampDiagSuffix = if (!ampFailTag.isNullOrEmpty()) " • AMP: $ampFailTag" else ""
+
+                        // Plano B: artwork.m8tec.top (somente se AMP API falhou ou não encontrou match)
+                        if (m3u8Found == null && ampResult == null && !ampConfirmedStatic && !isDeviceOffline()) {
+                            if (cleanAlbum.isNotEmpty()) {
+                                val encAlbum = URLEncoder.encode(cleanAlbum, "UTF-8")
+                                m3u8Found = ArtworkFetcher.requestM3u8FromEndpoint(
+                                    "https://artwork.m8tec.top/api/v1/artwork/search?artist=$encArtist&album=$encAlbum",
+                                    primaryArtist,
+                                    noiseCleanedAlbum.ifEmpty { cleanAlbum },
+                                    editionQualifiers,
+                                    networkPolicy
+                                )
+                            }
+
+                            val allowTitleAsAlbumQuery = cleanAlbum.isEmpty() || ArtworkFetcher.normalizeBase(noiseCleanedAlbum) == ArtworkFetcher.normalizeBase(noiseCleanedTitle)
+                            if (m3u8Found == null && !isDeviceOffline() && cleanTitle.isNotEmpty() && allowTitleAsAlbumQuery) {
+                                val queryTitleForApi = if (editionQualifiers.isNotEmpty()) noiseCleanedTitle else cleanTitle
+                                if (cleanAlbum.isEmpty() || !queryTitleForApi.equals(cleanAlbum, ignoreCase = true)) {
+                                    val encTitle = URLEncoder.encode(queryTitleForApi, "UTF-8")
+                                    m3u8Found = ArtworkFetcher.requestM3u8FromEndpoint(
+                                        "https://artwork.m8tec.top/api/v1/artwork/search?artist=$encArtist&album=$encTitle",
+                                        primaryArtist,
+                                        noiseCleanedTitle.ifEmpty { cleanTitle },
+                                        editionQualifiers,
+                                        networkPolicy
+                                    )
+                                }
+                            }
+
+                            if (m3u8Found == null && !isDeviceOffline()) {
+                                itunesMatch = ArtworkFetcher.queryItunesCatalog(artist, primaryArtist, album, title, networkPolicy)
+                                val officialAlbumName = itunesMatch?.albumName ?: ""
+                                if (officialAlbumName.isNotEmpty() && !officialAlbumName.equals(cleanAlbum, ignoreCase = true) && !isDeviceOffline()) {
+                                    val encItunesAlbum = URLEncoder.encode(officialAlbumName, "UTF-8")
+                                    m3u8Found = ArtworkFetcher.requestM3u8FromEndpoint(
+                                        "https://artwork.m8tec.top/api/v1/artwork/search?artist=$encArtist&album=$encItunesAlbum",
+                                        primaryArtist,
+                                        officialAlbumName,
+                                        ArtworkFetcher.extractEditionQualifiers(officialAlbumName, noiseCleanedTitle),
+                                        networkPolicy
+                                    )
+                                }
+                            }
+
+                            if (m3u8Found != null && m3u8Found.isValid()) {
+                                m3u8SourceLabel = when (retryStage) {
+                                    1 -> "Plan B (Retry 2s$ampDiagSuffix)"
+                                    2 -> "Plan B (Retry 4s$ampDiagSuffix)"
+                                    else -> "Plan B (API$ampDiagSuffix)"
+                                }
+                            }
+                        }
+
+                        // Plano C: iTunes Search + Recorte estrito do cabeçalho HTML Apple (pula se AMP confirmou estático)
+                        val needsSquareUpgrade = shouldPreferSquareArtwork() && m3u8Found != null && m3u8Found.squareUrl.isNullOrEmpty()
+                        if (((m3u8Found == null && !ampConfirmedStatic) || needsSquareUpgrade) && !isDeviceOffline()) {
                             if (itunesMatch == null) {
-                                itunesMatch = queryItunesCatalog(artist, primaryArtist, album, title)
+                                itunesMatch = ArtworkFetcher.queryItunesCatalog(artist, primaryArtist, album, title, networkPolicy)
                             }
                             val collectionViewUrl = itunesMatch?.collectionViewUrl ?: ""
                             if (collectionViewUrl.isNotEmpty() && !isDeviceOffline()) {
-                                val appleVariants = extractM3u8FromAppleMusicPage(collectionViewUrl)
+                                val appleVariants = ArtworkFetcher.extractM3u8FromAppleMusicPage(collectionViewUrl, networkPolicy)
                                 if (appleVariants != null) {
                                     val hadNoneBefore = (m3u8Found == null)
-                                    m3u8Found = mergeVariants(m3u8Found, appleVariants)
+                                    m3u8Found = ArtworkFetcher.mergeVariants(m3u8Found, appleVariants)
                                     if (hadNoneBefore || !appleVariants.squareUrl.isNullOrEmpty()) {
                                         m3u8SourceLabel = when (retryStage) {
-                                            1 -> "Plan B (Retry 2s)"
-                                            2 -> "Plan B (Retry 4s)"
-                                            else -> "Plan B (Apple Direct .m3u8)"
+                                            1 -> "Plan C (Retry 2s$ampDiagSuffix)"
+                                            2 -> "Plan C (Retry 4s$ampDiagSuffix)"
+                                            else -> "Plan C (Apple Direct .m3u8$ampDiagSuffix)"
                                         }
                                     }
                                 }
@@ -4133,24 +4325,38 @@ class BlurVideoWallpaperService : WallpaperService() {
                             startVideoPlayback(selectedUrl)
                         }
                     } else {
-                        if (itunesMatch == null && !isDeviceOffline()) {
-                            itunesMatch = queryItunesCatalog(artist, primaryArtist, album, title)
-                        }
-                        val highResArtUrl = itunesMatch?.artworkUrl ?: ""
-                        val downloadedStatic = if (highResArtUrl.isNotEmpty() && !isDeviceOffline()) {
-                            downloadBitmapFromUrl(highResArtUrl)
-                        } else {
-                            null
-                        }
-                        var safeOnlineStatic = makeGlSafeBitmap(downloadedStatic)
+                        var safeOnlineStatic: Bitmap? = null
+                        var fromAppleAmpStatic = false
                         var fromDeezer = false
                         var fromPlayerArtUri = false
 
-                        // Plano C (Deezer Public API): executa somente quando iTunes não encontrou ou falhou no download
+                        // 1. Capa estática 1000x1000 direta da Apple AMP API (quando álbum exato confirmado estático)
+                        val ampStaticUrl = ampResult?.staticArtworkUrl ?: ""
+                        if (ampStaticUrl.isNotEmpty() && !isDeviceOffline()) {
+                            val ampStaticBmp = ArtworkFetcher.downloadBitmapFromUrl(ampStaticUrl, networkPolicy)
+                            safeOnlineStatic = makeGlSafeBitmap(ampStaticBmp)
+                            if (safeOnlineStatic != null) {
+                                fromAppleAmpStatic = true
+                            }
+                        }
+
+                        // 2. Fallback estático iTunes 1000x1000
                         if (safeOnlineStatic == null && !isDeviceOffline()) {
-                            val deezerCoverUrl = queryDeezerCoverUrl(primaryArtist, album, title)
+                            if (itunesMatch == null) {
+                                itunesMatch = ArtworkFetcher.queryItunesCatalog(artist, primaryArtist, album, title, networkPolicy)
+                            }
+                            val highResArtUrl = itunesMatch?.artworkUrl ?: ""
+                            if (highResArtUrl.isNotEmpty() && !isDeviceOffline()) {
+                                val downloadedStatic = ArtworkFetcher.downloadBitmapFromUrl(highResArtUrl, networkPolicy)
+                                safeOnlineStatic = makeGlSafeBitmap(downloadedStatic)
+                            }
+                        }
+
+                        // 3. Fallback estático Deezer 1000x1000
+                        if (safeOnlineStatic == null && !isDeviceOffline()) {
+                            val deezerCoverUrl = ArtworkFetcher.queryDeezerCoverUrl(primaryArtist, album, title, networkPolicy)
                             if (deezerCoverUrl.isNotEmpty() && !isDeviceOffline()) {
-                                val deezerBmp = downloadBitmapFromUrl(deezerCoverUrl)
+                                val deezerBmp = ArtworkFetcher.downloadBitmapFromUrl(deezerCoverUrl, networkPolicy)
                                 safeOnlineStatic = makeGlSafeBitmap(deezerBmp)
                                 if (safeOnlineStatic != null) {
                                     fromDeezer = true
@@ -4158,6 +4364,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                             }
                         }
 
+                        // 4. Fallback artUri do player
                         if (safeOnlineStatic == null && artUri.isNotEmpty()) {
                             val allowNetForUri = !offlineOnlyMode && !isDeviceOffline()
                             val uriBmp = loadBitmapFromArtUri(artUri, allowNetwork = allowNetForUri)
@@ -4172,13 +4379,18 @@ class BlurVideoWallpaperService : WallpaperService() {
                             tripSlowNetworkCircuit()
                         }
 
+                        if (generation != searchGeneration || offlineOnlyMode) return@thread
+
                         if (safeOnlineStatic != null) {
                             saveStaticCoverToDisk(trackKey, safeOnlineStatic, verifiedStatic = !blockAnimated && !fromPlayerArtUri)
                         }
 
                         val finalStatic = safeOnlineStatic
+                        val finalFromAmpStatic = fromAppleAmpStatic
                         val finalFromDeezer = fromDeezer
                         val finalFromUri = fromPlayerArtUri
+                        val finalAmpSfSuffix = if (!ampStorefront.isNullOrEmpty()) " [$ampStorefront]" else ""
+                        val finalAmpFailSuffix = if (!ampFailTag.isNullOrEmpty()) " • AMP: $ampFailTag" else ""
                         val trippedAutoOffline = isAutoSlowOfflineActive()
                         mainHandler.post {
                             isSearchInProgress = false
@@ -4188,12 +4400,15 @@ class BlurVideoWallpaperService : WallpaperService() {
                                 hasUpdatedCoverForCurrentTrack = true
                                 cancelDelayedVerifications()
                                 val staticStatus = when {
-                                    finalFromUri -> "🖼️ Static (Player Art URI)"
-                                    finalFromDeezer -> "🖼️ Static (Deezer 1000x1000)"
+                                    finalFromUri -> "🖼️ Static (Player Art URI$finalAmpFailSuffix)"
+                                    finalFromDeezer -> "🖼️ Static (Deezer 1000x1000$finalAmpFailSuffix)"
+                                    finalFromAmpStatic && retryStage == 1 -> "🖼️ Static (Apple AMP 1000x1000$finalAmpSfSuffix - Retry 2s)"
+                                    finalFromAmpStatic && retryStage == 2 -> "🖼️ Static (Apple AMP 1000x1000$finalAmpSfSuffix - Retry 4s)"
+                                    finalFromAmpStatic -> "🖼️ Static (Apple AMP 1000x1000$finalAmpSfSuffix)"
                                     blockAnimated -> "📶 Static (iTunes 1000x1000 - Wi-Fi Only)"
-                                    retryStage == 1 -> "🖼️ Static (iTunes 1000x1000 - Retry 2s)"
-                                    retryStage == 2 -> "🖼️ Static (iTunes 1000x1000 - Retry 4s)"
-                                    else -> "🖼️ Static (iTunes 1000x1000)"
+                                    retryStage == 1 -> "🖼️ Static (iTunes 1000x1000 - Retry 2s$finalAmpFailSuffix)"
+                                    retryStage == 2 -> "🖼️ Static (iTunes 1000x1000 - Retry 4s$finalAmpFailSuffix)"
+                                    else -> "🖼️ Static (iTunes 1000x1000$finalAmpFailSuffix)"
                                 }
                                 saveAndBroadcastDebugMetadata(
                                     parsedArtist = primaryArtist,
@@ -4207,9 +4422,9 @@ class BlurVideoWallpaperService : WallpaperService() {
                                 isUsingOnlineCover = false
                                 val fallbackStatus = when {
                                     trippedAutoOffline -> "📶 Auto Mode (Offline/Cooldown -> Local Cover)"
-                                    retryStage == 1 -> "📱 Static (Notification Fallback - Verified 2s)"
-                                    retryStage == 2 -> "📱 Static (Notification Fallback - Verified 4s)"
-                                    else -> "📱 Static (Notification Fallback - Waiting 2s/4s check)"
+                                    retryStage == 1 -> "📱 Static (Notification Fallback - Verified 2s$finalAmpFailSuffix)"
+                                    retryStage == 2 -> "📱 Static (Notification Fallback - Verified 4s$finalAmpFailSuffix)"
+                                    else -> "📱 Static (Notification Fallback - Waiting 2s/4s check$finalAmpFailSuffix)"
                                 }
                                 saveAndBroadcastDebugMetadata(
                                     parsedArtist = primaryArtist,
@@ -4232,534 +4447,6 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
         }
 
-        private fun queryDeezerCoverUrl(
-            primaryArtist: String,
-            album: String,
-            title: String
-        ): String {
-            if (isDeviceOffline()) return ""
-            val cleanTitle = title.replace(Regex("""\s*[(\[].*?[)\]]"""), "").trim()
-            val cleanAlbum = album.replace(Regex("""\s*[(\[].*?[)\]]"""), "").trim()
-
-            // 1ª tentativa: busca estruturada artist:"..." track:"..."
-            if (primaryArtist.isNotBlank() && cleanTitle.isNotBlank()) {
-                val safeArt = primaryArtist.replace("\"", "")
-                val safeTrk = cleanTitle.replace("\"", "")
-                val structuredQuery = "artist:\"$safeArt\" track:\"$safeTrk\""
-                val firstCover = fetchBestDeezerCoverFromQuery(structuredQuery, primaryArtist, album, title)
-                if (firstCover.isNotEmpty()) return firstCover
-            }
-
-            if (isDeviceOffline()) return ""
-
-            // 2ª tentativa (fallback): busca ampla por artista + álbum/faixa
-            val cleanAlbumOrTitle = cleanAlbum.ifEmpty { cleanTitle }
-            val fallbackQuery = "$primaryArtist $cleanAlbumOrTitle".replace(Regex("""\s+"""), " ").trim()
-            if (fallbackQuery.isNotBlank()) {
-                return fetchBestDeezerCoverFromQuery(fallbackQuery, primaryArtist, album, title)
-            }
-            return ""
-        }
-
-        private fun fetchBestDeezerCoverFromQuery(
-            queryText: String,
-            primaryArtist: String,
-            album: String,
-            title: String
-        ): String {
-            return try {
-                val encodedQ = URLEncoder.encode(queryText, "UTF-8")
-                val url = URL("https://api.deezer.com/search?q=$encodedQ&limit=8")
-                val timeoutMs = getNetworkTimeoutMs(5000)
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = timeoutMs
-                    readTimeout = timeoutMs
-                    setRequestProperty("User-Agent", "Mozilla/5.0")
-                    setRequestProperty("Accept", "application/json")
-                }
-                val code = conn.responseCode
-                lastAnyHttpResponseRealtimeMs = SystemClock.elapsedRealtime()
-                if (code !in 200..299) return ""
-
-                val body = conn.inputStream.bufferedReader().readText()
-                val json = JSONObject(body)
-                val data = json.optJSONArray("data") ?: return ""
-
-                val expectedHasVariant = hasStrongVariantMarker("$album $title")
-                var bestUrl = ""
-                var bestScore = Int.MIN_VALUE
-
-                for (i in 0 until data.length()) {
-                    val item = data.optJSONObject(i) ?: continue
-                    val foundArtist = item.optJSONObject("artist")?.optString("name", "")?.trim() ?: ""
-                    val foundTrack = item.optString("title", "").trim()
-                    val albumObj = item.optJSONObject("album")
-                    val foundAlbum = albumObj?.optString("title", "")?.trim() ?: ""
-
-                    val artistOk = isArtistMatch(primaryArtist, foundArtist)
-                    val contentOk = (album.isNotEmpty() && isTextMatch(album, foundAlbum)) ||
-                            (title.isNotEmpty() && isTextMatch(title, foundTrack)) ||
-                            (title.isNotEmpty() && isTextMatch(title, foundAlbum))
-
-                    if (!artistOk || !contentOk) continue
-
-                    val coverXl = albumObj?.optString("cover_xl", "")?.trim() ?: ""
-                    val coverBig = albumObj?.optString("cover_big", "")?.trim() ?: ""
-                    val coverUrl = coverXl.ifEmpty { coverBig }
-                    if (coverUrl.isEmpty()) continue
-
-                    var score = 0
-                    if (coverXl.isNotEmpty()) score += 20
-                    if (album.isNotEmpty() && isTextMatch(album, foundAlbum)) score += 60
-                    if (title.isNotEmpty() && isTextMatch(title, foundTrack)) score += 50
-                    if (!expectedHasVariant && hasStrongVariantMarker("$foundAlbum $foundTrack")) score -= 45
-
-                    if (score > bestScore) {
-                        bestScore = score
-                        bestUrl = coverUrl
-                    }
-                }
-                bestUrl
-            } catch (_: Throwable) {
-                ""
-            }
-        }
-
-        private fun queryItunesCatalog(
-            rawArtist: String,
-            primaryArtist: String,
-            album: String,
-            title: String
-        ): ItunesCandidate? {
-            if (isDeviceOffline()) return null
-
-            val secondaryArtists = extractSecondaryArtists(rawArtist)
-            val editionQualifiers = extractEditionQualifiers(album, title)
-
-            val firstQuery = buildCleanItunesQuery(primaryArtist, if (album.isNotEmpty()) album else title)
-            var bestCandidate = fetchBestItunesCandidate(
-                queryText = firstQuery,
-                primaryArtist = primaryArtist,
-                secondaryArtists = secondaryArtists,
-                album = album,
-                title = title,
-                editionQualifiers = editionQualifiers
-            )
-
-            val confidenceThreshold = if (editionQualifiers.isNotEmpty()) 130 else 80
-            if (bestCandidate != null && bestCandidate.score >= confidenceThreshold) {
-                return bestCandidate
-            }
-
-            if (isDeviceOffline()) return bestCandidate
-
-            if (album.isNotEmpty() && title.isNotEmpty() && !album.equals(title, ignoreCase = true)) {
-                val secondQuery = buildCleanItunesQuery(primaryArtist, title)
-                if (secondQuery != firstQuery && secondQuery.isNotBlank()) {
-                    val secondCandidate = fetchBestItunesCandidate(
-                        queryText = secondQuery,
-                        primaryArtist = primaryArtist,
-                        secondaryArtists = secondaryArtists,
-                        album = album,
-                        title = title,
-                        editionQualifiers = editionQualifiers
-                    )
-                    if (secondCandidate != null && (bestCandidate == null || secondCandidate.score > bestCandidate.score)) {
-                        bestCandidate = secondCandidate
-                    }
-                }
-            }
-
-            if (bestCandidate == null && !isDeviceOffline()) {
-                val cleanAlbum = album.replace(Regex("""\s*[(\[].*?[)\]]"""), "").substringBefore(":").trim()
-                val cleanTitle = title.replace(Regex("""\s*[(\[].*?[)\]]"""), "").trim()
-                val fallbackQuery = buildCleanItunesQuery(primaryArtist, if (cleanAlbum.isNotEmpty()) cleanAlbum else cleanTitle)
-                if (fallbackQuery != firstQuery && fallbackQuery.isNotBlank()) {
-                    bestCandidate = fetchBestItunesCandidate(
-                        queryText = fallbackQuery,
-                        primaryArtist = primaryArtist,
-                        secondaryArtists = secondaryArtists,
-                        album = album,
-                        title = title,
-                        editionQualifiers = editionQualifiers
-                    )
-                }
-            }
-
-            return bestCandidate
-        }
-
-        private fun fetchBestItunesCandidate(
-            queryText: String,
-            primaryArtist: String,
-            secondaryArtists: List<String>,
-            album: String,
-            title: String,
-            editionQualifiers: List<String>
-        ): ItunesCandidate? {
-            if (queryText.isBlank()) return null
-            val countries = getItunesCountryOrder()
-            val goodEnoughThreshold = if (editionQualifiers.isNotEmpty()) 130 else 80
-            var overallBest: ItunesCandidate? = null
-
-            for (country in countries) {
-                if (isDeviceOffline()) break
-                val candidate = fetchBestItunesCandidateForCountry(
-                    queryText = queryText,
-                    countryCode = country,
-                    primaryArtist = primaryArtist,
-                    secondaryArtists = secondaryArtists,
-                    album = album,
-                    title = title,
-                    editionQualifiers = editionQualifiers
-                )
-                if (candidate != null && (overallBest == null || candidate.score > overallBest.score)) {
-                    overallBest = candidate
-                }
-                if (overallBest != null && overallBest.score >= goodEnoughThreshold) {
-                    return overallBest
-                }
-            }
-
-            return overallBest
-        }
-
-        private fun fetchBestItunesCandidateForCountry(
-            queryText: String,
-            countryCode: String,
-            primaryArtist: String,
-            secondaryArtists: List<String>,
-            album: String,
-            title: String,
-            editionQualifiers: List<String>
-        ): ItunesCandidate? {
-            return try {
-                val term = URLEncoder.encode(queryText, "UTF-8")
-                val url = URL("https://itunes.apple.com/search?term=$term&country=$countryCode&entity=song&limit=15")
-                val timeoutMs = getNetworkTimeoutMs(5000)
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = timeoutMs
-                    readTimeout = timeoutMs
-                    setRequestProperty("User-Agent", "Mozilla/5.0")
-                    setRequestProperty("Accept", "application/json")
-                }
-                val code = conn.responseCode
-                lastAnyHttpResponseRealtimeMs = SystemClock.elapsedRealtime()
-                if (code !in 200..299) return null
-
-                val body = conn.inputStream.bufferedReader().readText()
-                val json = JSONObject(body)
-                val results = json.optJSONArray("results") ?: return null
-
-                val expAlbumFull = normalizeFull(album)
-                val expTitleFull = normalizeFull(title)
-                val expAlbumBase = normalizeBase(album)
-                val expTitleBase = normalizeBase(title)
-                val expectedHasVariant = hasStrongVariantMarker("$album $title")
-                val strongVariantQualifiers = editionQualifiers.filter { isStrongVariantQualifier(it) }
-
-                var best: ItunesCandidate? = null
-
-                for (i in 0 until results.length()) {
-                    val item = results.getJSONObject(i)
-                    val foundArtist = item.optString("artistName", "")
-                    val foundTrack = item.optString("trackName", "")
-                    val foundAlbum = item.optString("collectionName", "")
-
-                    val artistOk = isArtistMatch(primaryArtist, foundArtist)
-                    val contentOk = (album.isNotEmpty() && isTextMatch(album, foundAlbum)) ||
-                            (title.isNotEmpty() && isTextMatch(title, foundTrack)) ||
-                            (title.isNotEmpty() && isTextMatch(title, foundAlbum))
-
-                    if (!artistOk || !contentOk) continue
-
-                    val foundAlbumFull = normalizeFull(foundAlbum)
-                    val foundTrackFull = normalizeFull(foundTrack)
-                    val foundAlbumBase = normalizeBase(foundAlbum)
-                    val foundTrackBase = normalizeBase(foundTrack)
-                    val foundCombinedFull = "$foundAlbumFull $foundTrackFull"
-                    val foundArtistAndTrackFull = "${normalizeFull(foundArtist)} $foundTrackFull"
-
-                    if (strongVariantQualifiers.isNotEmpty()) {
-                        val candidateHasVariant = hasStrongVariantMarker("$foundAlbum $foundTrack")
-                        val matchesSpecificVariant = strongVariantQualifiers.any { foundCombinedFull.contains(it) }
-                        if (!candidateHasVariant && !matchesSpecificVariant) {
-                            continue
-                        }
-                    }
-
-                    var score = 0
-
-                    if (expAlbumFull.isNotEmpty()) {
-                        when {
-                            foundAlbumFull == expAlbumFull -> score += 120
-                            foundAlbumFull.contains(expAlbumFull) -> score += 85
-                            expAlbumBase.isNotEmpty() && foundAlbumBase == expAlbumBase -> score += 45
-                            isTextMatch(album, foundAlbum) -> score += 25
-                        }
-                    }
-
-                    if (expTitleFull.isNotEmpty()) {
-                        when {
-                            foundTrackFull == expTitleFull -> score += 90
-                            foundTrackFull.contains(expTitleFull) -> score += 65
-                            expTitleBase.isNotEmpty() && foundTrackBase == expTitleBase -> score += 35
-                            isTextMatch(title, foundTrack) -> score += 20
-                        }
-                    }
-
-                    if (editionQualifiers.isNotEmpty()) {
-                        for (qual in editionQualifiers) {
-                            if (matchesEditionQualifier(foundCombinedFull, qual)) {
-                                score += 75
-                            } else {
-                                score -= 70
-                            }
-                        }
-                    } else if (!expectedHasVariant && hasStrongVariantMarker("$foundAlbum $foundTrack")) {
-                        score -= 55
-                    }
-
-                    if (editionQualifiers.none { it.contains("anniversary") } &&
-                        foundCombinedFull.contains("anniversary")
-                    ) {
-                        score -= 25
-                    }
-
-                    if (secondaryArtists.isNotEmpty()) {
-                        for (secArtist in secondaryArtists) {
-                            if (foundArtistAndTrackFull.contains(secArtist)) {
-                                score += 35
-                            } else {
-                                score -= 12
-                            }
-                        }
-                    }
-
-                    val lowerFoundAll = "$foundArtist $foundAlbum $foundTrack".lowercase()
-                    if (!expectedHasVariant && (lowerFoundAll.contains("karaoke") || lowerFoundAll.contains("tribute"))) {
-                        score -= 100
-                    }
-
-                    val rawCollectionUrl = item.optString("collectionViewUrl", "")
-                    val cleanCollectionUrl = rawCollectionUrl.substringBefore("?")
-                    val art100 = item.optString("artworkUrl100", "")
-                    val highResArt = if (art100.isNotEmpty()) art100.replace("100x100bb", "1000x1000bb") else ""
-
-                    if (foundAlbum.isNotEmpty() || cleanCollectionUrl.isNotEmpty() || highResArt.isNotEmpty()) {
-                        val candidate = ItunesCandidate(
-                            albumName = foundAlbum,
-                            collectionViewUrl = cleanCollectionUrl,
-                            artworkUrl = highResArt,
-                            score = score
-                        )
-                        if (best == null || candidate.score > best.score) {
-                            best = candidate
-                        }
-                    }
-                }
-
-                if (best != null && editionQualifiers.isNotEmpty() && best.score < 20) {
-                    return null
-                }
-
-                best
-            } catch (_: Throwable) {
-                null
-            }
-        }
-
-        private fun isTallM3u8Url(url: String): Boolean {
-            return url.contains("1080x1440") ||
-                    url.contains("768x1024") ||
-                    url.contains("2160x2880") ||
-                    url.contains("1440x1920") ||
-                    url.contains("tall", ignoreCase = true) ||
-                    url.contains("3x4", ignoreCase = true)
-        }
-
-        private fun isSquareM3u8Url(url: String): Boolean {
-            return url.contains("1080x1080") ||
-                    url.contains("2160x2160") ||
-                    url.contains("1440x1440") ||
-                    url.contains("768x768") ||
-                    url.contains("960x960") ||
-                    url.contains("square", ignoreCase = true) ||
-                    url.contains("1x1", ignoreCase = true)
-        }
-
-        private fun extractM3u8VariantsFromBody(rawBody: String): M3u8Variants? {
-            val normalized = rawBody
-                .replace("\\/", "/")
-                .replace("\\u002F", "/")
-                .replace("&amp;", "&")
-
-            // 1. Busca direta ou aninhada em JSON por chaves explícitas de 1:1 (square) e 3:4 (tall)
-            val squareContextRegex = Regex(
-                """"(?:url_square|square_url|squareUrl|editorialVideoSquare|motionDetailSquare|motionSquareVideo1x1|video_square|square|1x1)"\s*:\s*(?:\{[^{}]{0,400}?)?"(https://[^\s"'<>\\]+\.m3u8)"""" ,
-                RegexOption.IGNORE_CASE
-            )
-            val tallContextRegex = Regex(
-                """"(?:url_tall|tall_url|tallUrl|editorialVideoTall|motionDetailTall|motionTallVideo3x4|video_tall|tall|3x4)"\s*:\s*(?:\{[^{}]{0,400}?)?"(https://[^\s"'<>\\]+\.m3u8)"""" ,
-                RegexOption.IGNORE_CASE
-            )
-
-            var squareUrl = squareContextRegex.find(normalized)?.groupValues?.get(1)
-            var tallUrl = tallContextRegex.find(normalized)?.groupValues?.get(1)
-
-            // 2. Fallback por padrão na URL + dedução de par distinto (quando existem 2 streams .m3u8)
-            val allMatches = Regex("""https://[^\s"'<>\\]+\.m3u8""")
-                .findAll(normalized)
-                .map { it.value }
-                .distinct()
-                .toList()
-
-            if (tallUrl.isNullOrEmpty()) {
-                tallUrl = allMatches.firstOrNull { isTallM3u8Url(it) }
-            }
-            if (squareUrl.isNullOrEmpty()) {
-                squareUrl = allMatches.firstOrNull { isSquareM3u8Url(it) && it != tallUrl }
-            }
-
-            if (!tallUrl.isNullOrEmpty() && squareUrl.isNullOrEmpty()) {
-                squareUrl = allMatches.firstOrNull { it != tallUrl && !isTallM3u8Url(it) }
-            } else if (!squareUrl.isNullOrEmpty() && tallUrl.isNullOrEmpty()) {
-                tallUrl = allMatches.firstOrNull { it != squareUrl && !isSquareM3u8Url(it) }
-            } else if (tallUrl.isNullOrEmpty() && squareUrl.isNullOrEmpty()) {
-                tallUrl = allMatches.lastOrNull()
-                if (allMatches.size >= 2) {
-                    squareUrl = allMatches.firstOrNull { it != tallUrl }
-                }
-            }
-
-            val variants = M3u8Variants(tallUrl = tallUrl, squareUrl = squareUrl)
-            return if (variants.isValid()) variants else null
-        }
-
-        private fun requestM3u8FromEndpoint(
-            urlString: String,
-            expectedArtist: String,
-            expectedAlbumOrTitle: String,
-            expectedEditionQualifiers: List<String> = emptyList()
-        ): M3u8Variants? {
-            return try {
-                val timeoutMs = getNetworkTimeoutMs(4500)
-                val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = timeoutMs
-                    readTimeout = timeoutMs
-                    setRequestProperty("User-Agent", "Mozilla/5.0")
-                    setRequestProperty("Accept", "application/json")
-                }
-                val code = conn.responseCode
-                lastAnyHttpResponseRealtimeMs = SystemClock.elapsedRealtime()
-                if (code !in 200..299) return null
-
-                val body = conn.inputStream.bufferedReader().readText()
-
-                val artistRegex = Regex(""""(?:artist|artistName|artist_name)"\s*:\s*"([^"]+)"""")
-                val returnedArtist = artistRegex.find(body)?.groupValues?.get(1)?.trim()
-                if (!returnedArtist.isNullOrEmpty() && !isArtistMatch(expectedArtist, returnedArtist)) return null
-
-                val albumRegex = Regex(""""(?:album|albumName|album_name|collectionName|title)"\s*:\s*"([^"]+)"""")
-                val returnedAlbum = albumRegex.find(body)?.groupValues?.get(1)?.trim()
-                if (!returnedAlbum.isNullOrEmpty()) {
-                    if (expectedAlbumOrTitle.isNotEmpty() && !isTextMatch(expectedAlbumOrTitle, returnedAlbum)) return null
-                    if (expectedEditionQualifiers.isNotEmpty()) {
-                        val normRetAlbum = normalizeFull(returnedAlbum)
-                        val editionMatched = expectedEditionQualifiers.any { matchesEditionQualifier(normRetAlbum, it) }
-                        if (!editionMatched) return null
-                    }
-                }
-
-                extractM3u8VariantsFromBody(body)
-            } catch (_: Throwable) {
-                null
-            }
-        }
-
-        private fun extractM3u8FromAppleMusicPage(collectionViewUrl: String): M3u8Variants? {
-            return try {
-                val appleMusicUrl = collectionViewUrl.replace("itunes.apple.com", "music.apple.com").trim()
-                val timeoutMs = getNetworkTimeoutMs(5500)
-                val conn = (URL(appleMusicUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = timeoutMs
-                    readTimeout = timeoutMs
-                    setRequestProperty(
-                        "User-Agent",
-                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-                    )
-                    setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                    setRequestProperty("Accept-Language", "en-US,en;q=0.9")
-                }
-
-                val code = conn.responseCode
-                lastAnyHttpResponseRealtimeMs = SystemClock.elapsedRealtime()
-                if (code !in 200..299) return null
-
-                val html = conn.inputStream.bufferedReader().readText()
-                extractM3u8VariantsFromBody(html)
-            } catch (e: Throwable) {
-                Log.e("BlurWallpaper", "Erro no fallback da página da Apple", e)
-                null
-            }
-        }
-
-        private fun downloadBitmapFromUrl(imageUrl: String): Bitmap? {
-            var imgConn: HttpURLConnection? = null
-            return try {
-                val timeoutMs = getNetworkTimeoutMs(5500)
-                imgConn = (URL(imageUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = timeoutMs
-                    readTimeout = timeoutMs
-                    setRequestProperty("User-Agent", "Mozilla/5.0")
-                }
-                val code = imgConn.responseCode
-                lastAnyHttpResponseRealtimeMs = SystemClock.elapsedRealtime()
-                if (code !in 200..299) return null
-
-                val expectedLength = imgConn.contentLengthLong
-                val maxAllowedBytes = 12 * 1024 * 1024
-                if (expectedLength > maxAllowedBytes) return null
-
-                val bytes = imgConn.inputStream.use { input ->
-                    val out = ByteArrayOutputStream(
-                        if (expectedLength in 1024L..maxAllowedBytes) expectedLength.toInt() else 65_536
-                    )
-                    val buffer = ByteArray(16_384)
-                    var total = 0
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        total += read
-                        if (total > maxAllowedBytes) return null
-                        out.write(buffer, 0, read)
-                    }
-                    out.toByteArray()
-                }
-
-                // Descarta imagens truncadas por oscilação de rede antes de decodificar ou gravar em cache
-                if (expectedLength > 0L && bytes.size.toLong() < expectedLength) {
-                    Log.w("BlurWallpaper", "Download de capa incompleto (${bytes.size}/$expectedLength bytes), descartado.")
-                    return null
-                }
-                if (!isCompleteImageBytes(bytes)) {
-                    Log.w("BlurWallpaper", "Capa sem marcador final válido (EOF JPEG/PNG/WebP), descartada.")
-                    return null
-                }
-
-                val opts = BitmapFactory.Options().apply {
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                }
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                if (bmp != null && bmp.width > 0 && bmp.height > 0) bmp else null
-            } catch (_: Throwable) {
-                null
-            } finally {
-                try {
-                    imgConn?.disconnect()
-                } catch (_: Throwable) {}
-            }
-        }
 
         private fun releasePlayer() {
             exoPlayer?.release()
@@ -4769,22 +4456,32 @@ class BlurVideoWallpaperService : WallpaperService() {
             videoSurfaceTexture?.release()
             videoSurfaceTexture = null
             hasVideoFrame = false
+            hasPendingSurfaceFrame = false
         }
 
         override fun onFrameAvailable(surfaceTexture: SurfaceTexture?) {
             if (!isEngineVisible) {
+                hasPendingSurfaceFrame = true
                 exoPlayer?.pause()
+                drainPendingSurfaceFrameIfNeeded()
                 return
             }
             val role = activeVideoRole
             // Descarta qualquer frame residual do SurfaceTexture quando o player já foi parado
             // ou enquanto aguarda o primeiro frame real de um novo vídeo (evita congelar vídeo de espera como capa).
-            if (role == VIDEO_ROLE_NONE || awaitingFirstVideoFrame) {
+            if (role == VIDEO_ROLE_NONE) {
+                hasPendingSurfaceFrame = true
+                drainPendingSurfaceFrameIfNeeded()
+                return
+            }
+            if (awaitingFirstVideoFrame) {
+                hasPendingSurfaceFrame = true
                 return
             }
 
             if (role == VIDEO_ROLE_HOME) {
                 if (homeTransitionAlpha < 0.999f || isBatterySaverActive()) {
+                    hasPendingSurfaceFrame = true
                     exoPlayer?.pause()
                     return
                 }
@@ -4819,6 +4516,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                     drawFrame(updateTex = true, forceBlurPass = true)
                     if (triggerFade) startTrackCrossfade()
                     updateAnimationLoopState()
+                } else {
+                    hasPendingSurfaceFrame = true
                 }
                 exoPlayer?.pause()
                 return
@@ -4872,8 +4571,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                 surfaceHeight = initH[0]
             }
 
-            val textures = IntArray(11)
-            GLES20.glGenTextures(11, textures, 0)
+            val textures = IntArray(12)
+            GLES20.glGenTextures(12, textures, 0)
 
             oesTextureId = textures[0]
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
@@ -4898,6 +4597,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             texFarBlurId = textures[8]
             texHomeBlurId = textures[9]
             metadataTextureId = textures[10]
+            lyricsTextureId = textures[11]
 
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, homeTextureId)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
@@ -4906,6 +4606,12 @@ class BlurVideoWallpaperService : WallpaperService() {
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
 
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, metadataTextureId)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lyricsTextureId)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
@@ -4935,9 +4641,9 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
             decoderSurface = Surface(videoSurfaceTexture)
 
-            pass1Program = createShaderProgram(VERTEX_SHADER, PASS1_HORIZONTAL_BLUR_SHADER)
-            pass2Program = createShaderProgram(VERTEX_SHADER, PASS2_VERTICAL_BLUR_SHADER)
-            compositeProgram = createShaderProgram(VERTEX_SHADER, COMPOSITE_FRAGMENT_SHADER)
+            pass1Program = WallpaperShaders.createShaderProgram(WallpaperShaders.VERTEX_SHADER, WallpaperShaders.PASS1_HORIZONTAL_BLUR_SHADER)
+            pass2Program = WallpaperShaders.createShaderProgram(WallpaperShaders.VERTEX_SHADER, WallpaperShaders.PASS2_VERTICAL_BLUR_SHADER)
+            compositeProgram = WallpaperShaders.createShaderProgram(WallpaperShaders.VERTEX_SHADER, WallpaperShaders.COMPOSITE_FRAGMENT_SHADER)
         }
 
         private fun recreateWindowSurface(surface: Surface?) {
@@ -5062,20 +4768,100 @@ class BlurVideoWallpaperService : WallpaperService() {
                 .build()
         }
 
+
+        private fun extractReadableCoverAccentColorFromBoundFarFbo(): Int {
+            return try {
+                val buf = ByteBuffer.allocateDirect(farFboWidth * farFboHeight * 4).order(ByteOrder.nativeOrder())
+                GLES20.glReadPixels(0, 0, farFboWidth, farFboHeight, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+                buf.position(0)
+                val hsv = FloatArray(3)
+                var bestColor = Color.WHITE
+                var bestScore = 0f
+                val step = 4
+                var y = 0
+                while (y < farFboHeight) {
+                    var x = 0
+                    while (x < farFboWidth) {
+                        val idx = (y * farFboWidth + x) * 4
+                        val r = buf.get(idx).toInt() and 0xFF
+                        val g = buf.get(idx + 1).toInt() and 0xFF
+                        val b = buf.get(idx + 2).toInt() and 0xFF
+                        val c = Color.rgb(r, g, b)
+                        Color.colorToHSV(c, hsv)
+                        val sat = hsv[1]
+                        val value = hsv[2]
+                        if (sat >= 0.16f && value >= 0.12f) {
+                            val score = sat * sat * (0.45f + 0.55f * value)
+                            if (score > bestScore) {
+                                bestScore = score
+                                bestColor = c
+                            }
+                        }
+                        x += step
+                    }
+                    y += step
+                }
+                if (bestScore < 0.03f) Color.WHITE else ArtworkFetcher.boostColorReadabilityHsl(bestColor, 0.72f)
+            } catch (_: Throwable) {
+                Color.WHITE
+            }
+        }
+
+
+        private fun extractOrbPaletteFromBoundFarFbo(): IntArray {
+            return try {
+                val buf = ByteBuffer.allocateDirect(farFboWidth * farFboHeight * 4).order(ByteOrder.nativeOrder())
+                GLES20.glReadPixels(0, 0, farFboWidth, farFboHeight, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+                buf.position(0)
+                val step = 3
+                val out = ArrayList<Int>(640)
+                var y = 0
+                while (y < farFboHeight) {
+                    var x = 0
+                    while (x < farFboWidth) {
+                        val idx = (y * farFboWidth + x) * 4
+                        val r = buf.get(idx).toInt() and 0xFF
+                        val g = buf.get(idx + 1).toInt() and 0xFF
+                        val b = buf.get(idx + 2).toInt() and 0xFF
+                        out.add(Color.rgb(r, g, b))
+                        x += step
+                    }
+                    y += step
+                }
+                val pixels = IntArray(out.size) { out[it] }
+                ArtworkFetcher.extractOrbPaletteFromPixels(pixels)
+            } catch (_: Throwable) {
+                ArtworkFetcher.defaultOrbColorsCopy()
+            }
+        }
+
+
         private fun commitPendingTrackMetadata() {
+            val nextDynamic = pendingDynamicMetadataColor ?: currentDynamicMetadataColor
+            val colorChanged = pendingDynamicMetadataColor != null && currentDynamicMetadataColor != nextDynamic
             val changed = currentTrackTitle != pendingMetaTitle ||
                     currentTrackArtist != pendingMetaArtist ||
-                    currentTrackAlbum != pendingMetaAlbum
+                    currentTrackAlbum != pendingMetaAlbum ||
+                    colorChanged
             currentTrackTitle = pendingMetaTitle
             currentTrackArtist = pendingMetaArtist
             currentTrackAlbum = pendingMetaAlbum
+            if (pendingDynamicMetadataColor != null) {
+                currentDynamicMetadataColor = nextDynamic
+                hasDynamicMetadataColorForCurrentTrack = true
+                if (colorChanged) lyricsTextureDirty = true
+            }
+            if (pendingOrbColors != null) {
+                currentOrbColors = pendingOrbColors!!.copyOf()
+                hasOrbPaletteForCurrentTrack = true
+            }
             if (changed || (userShowTrackMetadata && !hasMetadataTexture && (currentTrackTitle.isNotBlank() || currentTrackArtist.isNotBlank()))) {
                 metadataTextureDirty = true
             }
         }
 
-        private fun resolveMetadataFontSpec(): Triple<Pair<Typeface, Typeface>, Float, Boolean> {
-            return when (userMetadataFontStyle) {
+        private fun resolveFontSpec(fontStyle: Int): Triple<Pair<Typeface, Typeface>, Float, Boolean> {
+            return when (fontStyle) {
                 1 -> Triple(
                     Pair(
                         Typeface.create("sans-serif-light", Typeface.NORMAL),
@@ -5136,6 +4922,10 @@ class BlurVideoWallpaperService : WallpaperService() {
         }
 
         private fun refreshMetadataTextureIfDirty() {
+            renderMetadataBitmapToTexture()
+        }
+
+        private fun renderMetadataBitmapToTexture() {
             if (metadataTextureId == 0) {
                 hasMetadataTexture = false
                 return
@@ -5151,7 +4941,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
             metadataTextureDirty = false
 
-            val (typefaces, fontLetterSpacing, useUppercase) = resolveMetadataFontSpec()
+            val (typefaces, fontLetterSpacing, useUppercase) = resolveFontSpec(userMetadataFontStyle)
             val (titleTypeface, bodyTypeface) = typefaces
             val rawTitle = currentTrackTitle.trim()
             val rawArtist = currentTrackArtist.trim()
@@ -5190,22 +4980,46 @@ class BlurVideoWallpaperService : WallpaperService() {
                     else -> Layout.Alignment.ALIGN_CENTER
                 }
 
+                val (titleColor, artistColor, albumColor) = when (userMetadataColorMode) {
+                    1 -> {
+                        val accent = currentDynamicMetadataColor
+                        Triple(
+                            Color.argb(255, Color.red(accent), Color.green(accent), Color.blue(accent)),
+                            ArtworkFetcher.blendColorWithWhite(accent, 0.16f, 224),
+                            ArtworkFetcher.blendColorWithWhite(accent, 0.28f, 179)
+                        )
+                    }
+                    2 -> {
+                        val custom = userMetadataCustomColor
+                        Triple(
+                            Color.argb(255, Color.red(custom), Color.green(custom), Color.blue(custom)),
+                            Color.argb(224, Color.red(custom), Color.green(custom), Color.blue(custom)),
+                            Color.argb(179, Color.red(custom), Color.green(custom), Color.blue(custom))
+                        )
+                    }
+                    else -> Triple(
+                        Color.WHITE,
+                        Color.argb(217, 255, 255, 255),
+                        Color.argb(166, 255, 255, 255)
+                    )
+                }
+
                 val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-                    color = Color.WHITE
+                    color = titleColor
                     textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, titleSp, dm) * texScale
                     typeface = titleTypeface
                     letterSpacing = fontLetterSpacing
                     setShadowLayer(4.5f * density, 0f, 1.5f * density, Color.argb(190, 0, 0, 0))
                 }
                 val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-                    color = Color.argb(217, 255, 255, 255)
+                    color = artistColor
                     textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, artistSp, dm) * texScale
                     typeface = bodyTypeface
                     letterSpacing = fontLetterSpacing
                     setShadowLayer(4f * density, 0f, 1.2f * density, Color.argb(180, 0, 0, 0))
                 }
                 val albumPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-                    color = Color.argb(166, 255, 255, 255)
+                    color = albumColor
                     textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, albumSp, dm) * texScale
                     typeface = bodyTypeface
                     letterSpacing = fontLetterSpacing
@@ -5272,6 +5086,540 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
         }
 
+        // =========================================================================
+        // MOTOR DE LETRAS SINCRONIZADAS (TTML + LRC + 4 FONTES PÚBLICAS + KARAOKÊ)
+        // =========================================================================
+
+        private fun cancelLyricsSchedulers() {
+            mainHandler.removeCallbacks(nextLineLyricsRunnable)
+            lyricsLineFadeAnimator?.cancel()
+            lyricsLineFadeAnimator = null
+            lyricsLineTransitionProgress = 1f
+        }
+
+        private fun resetLyricsState(clearDebug: Boolean = false) {
+            lyricsGeneration++
+            cancelLyricsSchedulers()
+            lyricClock.reset(0L)
+            currentLyricsLines = emptyList()
+            currentLyricsSourceLabel = ""
+            currentLyricsWordSynced = false
+            activeLyricLineIndex = -1
+            lastRenderedLyricsPosMs = -1L
+            hasLyricsTexture = false
+            lyricsTextureDirty = false
+            lyricsRenderedHeightPx = 0f
+            if (clearDebug) {
+                saveAndBroadcastDebugMetadata(lyricsStatus = "")
+            }
+        }
+
+        private fun startOrRestoreLyricsForCurrentTrack() {
+            if (!userShowSyncedLyrics || offlineOnlyMode || currentTrackKey.isEmpty()) return
+            val parts = currentTrackKey.split("|", limit = 3)
+            val ar = parts.getOrElse(0) { "" }
+            val al = parts.getOrElse(1) { "" }
+            val ti = parts.getOrElse(2) { "" }
+            val ramEntry = lyricsEngine.getFromRam(currentTrackKey)
+            if (ramEntry != null) {
+                applyLoadedLyricsEntry(currentTrackKey, ramEntry)
+                return
+            }
+            if (isEngineVisible && !isDeviceOffline()) {
+                fetchLyricsForTrack(currentTrackKey, ar, al, ti, currentTrackDurationMs)
+            } else {
+                pendingLyricsTrackKey = currentTrackKey
+                pendingLyricsArtist = ar
+                pendingLyricsAlbum = al
+                pendingLyricsTitle = ti
+                pendingLyricsDurationMs = currentTrackDurationMs
+            }
+        }
+
+        private fun getHomeLyricsBlend(effectiveHomeAlpha: Float): Float {
+            if (isPreview) return 0f
+            return if (lockscreenOnlyMode || homeUseAlbumBlur) {
+                effectiveHomeAlpha.coerceIn(0f, 1f)
+            } else {
+                activeUnlockedHomeBlend.coerceIn(0f, 1f)
+            }
+        }
+
+        private fun computeLyricsScreenAlpha(homeBlend: Float): Float {
+            if (!userShowSyncedLyrics || currentLyricsLines.isEmpty()) return 0f
+            return when (userLyricsScreenTarget) {
+                0 -> (1f - homeBlend).coerceIn(0f, 1f)
+                1 -> if (lockscreenOnlyMode) 0f else homeBlend.coerceIn(0f, 1f)
+                else -> if (lockscreenOnlyMode) (1f - homeBlend).coerceIn(0f, 1f) else 1f
+            }
+        }
+
+        private fun isLyricsVisibleOnCurrentScreen(): Boolean {
+            if (!userShowSyncedLyrics || currentLyricsLines.isEmpty()) return false
+            if (displayMode != 1 && displayMode != 2) return false
+            val effHome = if ((lockscreenOnlyMode || homeUseAlbumBlur) && !isPreview) homeTransitionAlpha else 0f
+            return computeLyricsScreenAlpha(getHomeLyricsBlend(effHome)) > 0.01f
+        }
+
+        private fun findActiveLyricIndexAt(positionMs: Long): Int {
+            val lines = currentLyricsLines
+            if (lines.isEmpty()) return -1
+            if (positionMs < lines[0].timeMs) return -1
+            var lo = 0
+            var hi = lines.lastIndex
+            var ans = -1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                if (lines[mid].timeMs <= positionMs) {
+                    ans = mid
+                    lo = mid + 1
+                } else {
+                    hi = mid - 1
+                }
+            }
+            return ans
+        }
+
+        private fun shouldRunWordSyncedLyricsLoop(): Boolean {
+            if (!isEngineVisible || isMusicPlaybackPaused || isBatterySaverActive()) return false
+            if (!userShowSyncedLyrics || userLyricsSyncMode != 1 || !currentLyricsWordSynced) return false
+            if (!lyricClock.isActivelyPlaying()) return false
+            if (!isLyricsVisibleOnCurrentScreen()) return false
+            val lines = currentLyricsLines
+            if (lines.isEmpty()) return false
+            val posMs = lyricClock.getEffectivePositionMs(userLyricsOffsetMs)
+            val idx = findActiveLyricIndexAt(posMs)
+            if (idx !in lines.indices) return false
+            val line = lines[idx]
+            return line.isWordSynced && posMs in line.timeMs..(line.endMs + 140L)
+        }
+
+        private fun startLyricsLineFadeAnimation() {
+            lyricsLineFadeAnimator?.cancel()
+            if (!isEngineVisible || isBatterySaverActive()) {
+                lyricsLineTransitionProgress = 1f
+                return
+            }
+            lyricsLineTransitionProgress = 0f
+            var lastDrawMs = 0L
+            lyricsLineFadeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 220L
+                interpolator = DecelerateInterpolator()
+                addUpdateListener { anim ->
+                    lyricsLineTransitionProgress = (anim.animatedValue as Float).coerceIn(0f, 1f)
+                    val isBoundary = lyricsLineTransitionProgress >= 0.999f || lyricsLineTransitionProgress <= 0.001f
+                    val now = SystemClock.elapsedRealtime()
+                    if (isBoundary || (now - lastDrawMs) >= getAnimationFrameIntervalMs()) {
+                        lastDrawMs = now
+                        drawFrame(updateTex = false, forceBlurPass = false)
+                    }
+                }
+                start()
+            }
+        }
+
+        private fun advanceLyricsStateAndSchedule(triggerDraw: Boolean) {
+            mainHandler.removeCallbacks(nextLineLyricsRunnable)
+            val lines = currentLyricsLines
+            if (!userShowSyncedLyrics || lines.isEmpty() || !isEngineVisible) return
+
+            val posMs = lyricClock.getEffectivePositionMs(userLyricsOffsetMs)
+            val newIdx = findActiveLyricIndexAt(posMs)
+            val lineChanged = (newIdx != activeLyricLineIndex)
+            activeLyricLineIndex = newIdx
+
+            val karaokeActive = (userLyricsSyncMode == 1 &&
+                    currentLyricsWordSynced &&
+                    !isBatterySaverActive() &&
+                    newIdx in lines.indices &&
+                    lines[newIdx].isWordSynced &&
+                    posMs in lines[newIdx].timeMs..(lines[newIdx].endMs + 140L))
+
+            if (lineChanged) {
+                lyricsTextureDirty = true
+                lastRenderedLyricsPosMs = posMs
+                if (triggerDraw && !karaokeActive) {
+                    startLyricsLineFadeAnimation()
+                } else {
+                    lyricsLineTransitionProgress = 1f
+                }
+            } else if (karaokeActive && abs(posMs - lastRenderedLyricsPosMs) >= 12L) {
+                lyricsTextureDirty = true
+                lastRenderedLyricsPosMs = posMs
+            }
+
+            if (triggerDraw && isEngineVisible && !lineChanged) {
+                drawFrame(updateTex = false, forceBlurPass = false)
+            }
+
+            // Agendamento econômico de bateria:
+            // - Em modo Karaokê ativo dentro de uma linha, o loop unificado (animationLoopRunnable) dirige os frames.
+            // - Em Linha-a-linha, Economia de Bateria, LRC simples ou pausas instrumentais: 1 único postDelayed exato!
+            if (isMusicPlaybackPaused || !lyricClock.isActivelyPlaying() || !isLyricsVisibleOnCurrentScreen()) {
+                return
+            }
+
+            if (karaokeActive) {
+                updateAnimationLoopState()
+                // Agenda também o próximo evento caso o fim da linha ocorra em breve
+                val nextLineIdx = newIdx + 1
+                if (nextLineIdx in lines.indices) {
+                    val speed = lyricClock.getPlaybackSpeed().coerceAtLeast(0.25f)
+                    val waitMs = ((lines[nextLineIdx].timeMs - posMs) / speed).toLong().coerceAtLeast(40L)
+                    mainHandler.postDelayed(nextLineLyricsRunnable, waitMs)
+                }
+                return
+            }
+
+            val nextWakeIdx = if (newIdx < 0) 0 else newIdx + 1
+            if (nextWakeIdx in lines.indices) {
+                val speed = lyricClock.getPlaybackSpeed().coerceAtLeast(0.25f)
+                val targetMs = lines[nextWakeIdx].timeMs
+                val waitMs = ((targetMs - posMs) / speed).toLong().coerceAtLeast(40L)
+                mainHandler.postDelayed(nextLineLyricsRunnable, waitMs)
+            }
+        }
+
+        private fun applyLoadedLyricsEntry(trackKey: String, entry: CachedLyricsEntry) {
+            if (trackKey != currentTrackKey || !userShowSyncedLyrics) return
+            currentLyricsLines = entry.lines
+            currentLyricsSourceLabel = entry.sourceLabel
+            currentLyricsWordSynced = entry.isWordSynced
+            activeLyricLineIndex = -1
+            lastRenderedLyricsPosMs = -1L
+            lyricsTextureDirty = entry.hasLyrics && entry.lines.isNotEmpty()
+            hasLyricsTexture = false
+
+            val diagLabel = if (entry.hasLyrics && entry.lines.isNotEmpty()) {
+                val modeTag = if (entry.isWordSynced) "Syllable" else "Line"
+                "🎵 Lyrics: ${entry.sourceLabel} ($modeTag)"
+            } else {
+                "🎵 Lyrics: None"
+            }
+            saveAndBroadcastDebugMetadata(lyricsStatus = diagLabel)
+
+            if (entry.hasLyrics && entry.lines.isNotEmpty() && isEngineVisible) {
+                advanceLyricsStateAndSchedule(triggerDraw = true)
+                updateAnimationLoopState()
+            } else if (isEngineVisible) {
+                drawFrame(updateTex = false, forceBlurPass = false)
+            }
+        }
+
+
+        private fun fetchLyricsForTrack(
+            trackKey: String,
+            artist: String,
+            album: String,
+            title: String,
+            durationMs: Long
+        ) {
+            if (!userShowSyncedLyrics || offlineOnlyMode || isDeviceOffline()) return
+
+            val ramCached = lyricsEngine.getFromRam(trackKey)
+            if (ramCached != null) {
+                applyLoadedLyricsEntry(trackKey, ramCached)
+                return
+            }
+
+            val gen = ++lyricsGeneration
+            lyricsEngine.fetchLyricsAsync(
+                trackKey = trackKey,
+                artist = artist,
+                album = album,
+                title = title,
+                durationMs = durationMs,
+                net = networkPolicy,
+                isStillCurrent = { gen == lyricsGeneration },
+                onResult = { entry ->
+                    mainHandler.post {
+                        if (gen == lyricsGeneration && trackKey == currentTrackKey) {
+                            applyLoadedLyricsEntry(trackKey, entry)
+                        }
+                    }
+                }
+            )
+        }
+
+        // --- Renderização da Textura de Letras (Canvas -> GL_TEXTURE9) ---
+
+        private fun refreshLyricsTextureIfDirty() {
+            if (lyricsTextureId == 0) {
+                hasLyricsTexture = false
+                return
+            }
+            if (!userShowSyncedLyrics || currentLyricsLines.isEmpty()) {
+                hasLyricsTexture = false
+                lyricsTextureDirty = false
+                return
+            }
+            val lines = currentLyricsLines
+            val posMs = lyricClock.getEffectivePositionMs(userLyricsOffsetMs)
+            val currentIdx = findActiveLyricIndexAt(posMs)
+            if (currentIdx != activeLyricLineIndex) {
+                activeLyricLineIndex = currentIdx
+                lyricsTextureDirty = true
+            }
+
+            // Antes do primeiro verso, mostra a prévia sutil do primeiro verso apenas se faltar <= 2.5s;
+            // fora disso mantém limpo durante intros longas
+            val effectiveIdx = when {
+                currentIdx in lines.indices -> currentIdx
+                lines.isNotEmpty() && (lines[0].timeMs - posMs) in 0L..2500L -> -1
+                else -> -2
+            }
+            if (effectiveIdx == -2) {
+                hasLyricsTexture = false
+                lyricsTextureDirty = false
+                return
+            }
+
+            val targetW = surfaceWidth.coerceIn(320, 2048)
+            val isKaraokeFrame = (userLyricsSyncMode == 1 &&
+                    currentLyricsWordSynced &&
+                    !isBatterySaverActive() &&
+                    effectiveIdx in lines.indices &&
+                    lines[effectiveIdx].isWordSynced &&
+                    posMs in lines[effectiveIdx].timeMs..(lines[effectiveIdx].endMs + 140L))
+
+            if (!lyricsTextureDirty && hasLyricsTexture && lyricsTexWidth == targetW && !isKaraokeFrame) {
+                return
+            }
+            lyricsTextureDirty = false
+            lastRenderedLyricsPosMs = posMs
+
+            try {
+                val (typefaces, fontLetterSpacing, useUppercase) = resolveFontSpec(userLyricsFontStyle)
+                val (activeTypeface, secondaryTypeface) = typefaces
+                val locale = Locale.getDefault()
+
+                val texScale = targetW.toFloat() / surfaceWidth.coerceAtLeast(1).toFloat()
+                val dm = resources.displayMetrics
+                val density = dm.density * texScale
+                val activeSp = when (userLyricsTextSize) {
+                    0 -> 16f
+                    2 -> 21.5f
+                    else -> 18.5f
+                }
+                val secondarySp = activeSp * 0.82f
+                val sideMarginPx = (24f * density).toInt().coerceAtLeast(8)
+                val textWidthPx = (targetW - sideMarginPx * 2).coerceAtLeast(64)
+                val padVPx = (10f * density).toInt().coerceAtLeast(4)
+                val lineGapPx = (6f * density).toInt().coerceAtLeast(3)
+
+                val activeLine = if (effectiveIdx in lines.indices) lines[effectiveIdx] else null
+                val prevLine = if (userLyricsLayoutLines == 3 && effectiveIdx - 1 in lines.indices) lines[effectiveIdx - 1] else null
+                val nextLine = if (userLyricsLayoutLines >= 2) {
+                    val nextIdx = if (effectiveIdx < 0) 0 else effectiveIdx + 1
+                    if (nextIdx in lines.indices) lines[nextIdx] else null
+                } else null
+
+                val alignment = when {
+                    activeLine?.isOppositeVoice == true && userLyricsAlignment == 0 -> Layout.Alignment.ALIGN_OPPOSITE
+                    activeLine?.isOppositeVoice == true && userLyricsAlignment == 2 -> Layout.Alignment.ALIGN_NORMAL
+                    userLyricsAlignment == 0 -> Layout.Alignment.ALIGN_NORMAL
+                    userLyricsAlignment == 2 -> Layout.Alignment.ALIGN_OPPOSITE
+                    else -> Layout.Alignment.ALIGN_CENTER
+                }
+
+                val baseAccentColor = when (userLyricsColorMode) {
+                    1 -> currentDynamicMetadataColor
+                    2 -> userLyricsCustomColor
+                    else -> Color.WHITE
+                }
+                val baseR = Color.red(baseAccentColor)
+                val baseG = Color.green(baseAccentColor)
+                val baseB = Color.blue(baseAccentColor)
+
+                val fullColor = Color.argb(255, baseR, baseG, baseB)
+                val karaokeUnsungColor = Color.argb(107, baseR, baseG, baseB) // ~42%
+                val nextColor = Color.argb(115, baseR, baseG, baseB)           // ~45%
+                val prevColor = Color.argb(90, baseR, baseG, baseB)            // ~35%
+
+                val activeSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, activeSp, dm) * texScale
+                val secondarySizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, secondarySp, dm) * texScale
+
+                val prevPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                    color = prevColor
+                    textSize = secondarySizePx
+                    typeface = secondaryTypeface
+                    letterSpacing = fontLetterSpacing
+                    setShadowLayer(3.5f * density, 0f, 1.2f * density, Color.argb(150, 0, 0, 0))
+                }
+                val nextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                    color = nextColor
+                    textSize = secondarySizePx
+                    typeface = secondaryTypeface
+                    letterSpacing = fontLetterSpacing
+                    setShadowLayer(3.5f * density, 0f, 1.2f * density, Color.argb(160, 0, 0, 0))
+                }
+                val activeBasePaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                    color = if (isKaraokeFrame) karaokeUnsungColor else fullColor
+                    textSize = activeSizePx
+                    typeface = activeTypeface
+                    letterSpacing = fontLetterSpacing
+                    setShadowLayer(5.0f * density, 0f, 1.6f * density, Color.argb(195, 0, 0, 0))
+                }
+
+                fun fmtText(raw: String): String = if (useUppercase) raw.uppercase(locale) else raw
+
+                val prevLayout = prevLine?.text?.takeIf { it.isNotBlank() }?.let {
+                    buildMetadataStaticLayout(fmtText(it), prevPaint, textWidthPx, alignment, 1)
+                }
+                val activeDisplayText = activeLine?.text?.takeIf { it.isNotBlank() }?.let { fmtText(it) }
+                val activeLayout = activeDisplayText?.let {
+                    buildMetadataStaticLayout(it, activeBasePaint, textWidthPx, alignment, 2)
+                }
+                val nextLayout = nextLine?.text?.takeIf { it.isNotBlank() }?.let {
+                    buildMetadataStaticLayout(fmtText(it), nextPaint, textWidthPx, alignment, 1)
+                }
+
+                var contentH = 0
+                if (prevLayout != null) contentH += prevLayout.height
+                if (activeLayout != null) {
+                    if (contentH > 0) contentH += lineGapPx
+                    contentH += activeLayout.height
+                }
+                if (nextLayout != null) {
+                    if (contentH > 0) contentH += lineGapPx
+                    contentH += nextLayout.height
+                }
+
+                if (contentH <= 0) {
+                    hasLyricsTexture = false
+                    return
+                }
+
+                val texH = (contentH + padVPx * 2).coerceIn(16, 1024)
+                val bmp = Bitmap.createBitmap(targetW, texH, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bmp)
+                var drawY = padVPx.toFloat()
+
+                if (prevLayout != null) {
+                    canvas.save()
+                    canvas.translate(sideMarginPx.toFloat(), drawY)
+                    prevLayout.draw(canvas)
+                    canvas.restore()
+                    drawY += prevLayout.height + lineGapPx
+                }
+
+                if (activeLayout != null && activeLine != null && activeDisplayText != null) {
+                    canvas.save()
+                    canvas.translate(sideMarginPx.toFloat(), drawY)
+                    activeLayout.draw(canvas)
+
+                    if (isKaraokeFrame && activeLine.words.isNotEmpty()) {
+                        // Calcula total de caracteres cantados ao longo da linha (incluindo espaços entre palavras)
+                        var totalSungChars = 0f
+                        var cursorChar = 0
+                        for (wi in activeLine.words.indices) {
+                            val word = activeLine.words[wi]
+                            val wordLen = word.text.length
+                            if (posMs >= word.endMs) {
+                                cursorChar += wordLen
+                                totalSungChars = cursorChar.toFloat()
+                                if (wi < activeLine.words.lastIndex) {
+                                    cursorChar += 1
+                                    totalSungChars = cursorChar.toFloat()
+                                }
+                            } else if (posMs > word.startMs) {
+                                totalSungChars = cursorChar.toFloat() + word.charsSungAt(posMs)
+                                break
+                            } else {
+                                totalSungChars = cursorChar.toFloat()
+                                break
+                            }
+                        }
+                        val clampedSung = totalSungChars.coerceIn(0f, activeDisplayText.length.toFloat())
+                        val featherPx = (18f * texScale).coerceAtLeast(6f)
+                        val transparentColor = Color.argb(0, baseR, baseG, baseB)
+                        val sungPaint = TextPaint(activeBasePaint).apply {
+                            color = fullColor
+                            setShadowLayer(4.5f * density, 0f, 1.4f * density, Color.argb(170, 0, 0, 0))
+                        }
+
+                        for (row in 0 until activeLayout.lineCount) {
+                            val rowStart = activeLayout.getLineStart(row)
+                            val rowEnd = activeLayout.getLineEnd(row)
+                            if (clampedSung <= rowStart.toFloat()) break
+
+                            val rowTop = activeLayout.getLineTop(row).toFloat() - 4f
+                            val rowBot = activeLayout.getLineBottom(row).toFloat() + 4f
+
+                            if (clampedSung >= rowEnd.toFloat()) {
+                                sungPaint.shader = null
+                                val fullRowLayout = buildMetadataStaticLayout(activeDisplayText, sungPaint, textWidthPx, alignment, 2)
+                                canvas.save()
+                                canvas.clipRect(-sideMarginPx.toFloat(), rowTop, (textWidthPx + sideMarginPx).toFloat(), rowBot)
+                                fullRowLayout.draw(canvas)
+                                canvas.restore()
+                            } else {
+                                val wholeIdx = clampedSung.toInt().coerceIn(rowStart, (rowEnd - 1).coerceAtLeast(rowStart))
+                                val frac = (clampedSung - wholeIdx.toFloat()).coerceIn(0f, 1f)
+                                val x0 = activeLayout.getPrimaryHorizontal(wholeIdx)
+                                val nextIdx = (wholeIdx + 1).coerceAtMost(activeDisplayText.length)
+                                val x1 = if (nextIdx < rowEnd) {
+                                    activeLayout.getPrimaryHorizontal(nextIdx)
+                                } else {
+                                    activeLayout.getLineRight(row)
+                                }
+                                val splitX = x0 + (x1 - x0) * frac
+                                val isRtl = activeLayout.getParagraphDirection(row) < 0
+                                sungPaint.shader = if (!isRtl) {
+                                    LinearGradient(
+                                        splitX - featherPx,
+                                        0f,
+                                        splitX + featherPx * 0.35f,
+                                        0f,
+                                        fullColor,
+                                        transparentColor,
+                                        Shader.TileMode.CLAMP
+                                    )
+                                } else {
+                                    LinearGradient(
+                                        splitX + featherPx,
+                                        0f,
+                                        splitX - featherPx * 0.35f,
+                                        0f,
+                                        fullColor,
+                                        transparentColor,
+                                        Shader.TileMode.CLAMP
+                                    )
+                                }
+                                val sweepLayout = buildMetadataStaticLayout(activeDisplayText, sungPaint, textWidthPx, alignment, 2)
+                                canvas.save()
+                                canvas.clipRect(-sideMarginPx.toFloat(), rowTop, (textWidthPx + sideMarginPx).toFloat(), rowBot)
+                                sweepLayout.draw(canvas)
+                                canvas.restore()
+                                break
+                            }
+                        }
+                    }
+                    canvas.restore()
+                    drawY += activeLayout.height + lineGapPx
+                }
+
+                if (nextLayout != null) {
+                    canvas.save()
+                    canvas.translate(sideMarginPx.toFloat(), drawY)
+                    nextLayout.draw(canvas)
+                    canvas.restore()
+                }
+
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lyricsTextureId)
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+                bmp.recycle()
+
+                lyricsTexWidth = targetW
+                lyricsTexHeight = texH
+                lyricsRenderedHeightPx = texH.toFloat() / texScale
+                hasLyricsTexture = true
+            } catch (e: Throwable) {
+                Log.e("BlurWallpaper", "Erro ao renderizar textura de letras", e)
+                hasLyricsTexture = false
+            }
+        }
+
         private fun renderCompositePass(
             effectiveHomeAlpha: Float,
             canUseAlbumBlurOnHome: Boolean,
@@ -5330,14 +5678,24 @@ class BlurVideoWallpaperService : WallpaperService() {
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uStaticZoom"), activeStaticZoom)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uHomeBlurBrightness"), effectiveHomeBrightness)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uHomeAlpha"), effectiveHomeAlpha)
-            val effectiveHomeFluidMode = if (canUseAlbumBlurOnHome && userHomeBlurFluidEnabled && hasValidFarBlurTexture) 1 else 0
+            val effectiveHomeBlurStyle = if (canUseAlbumBlurOnHome && userHomeBlurStyle != 0 && hasValidFarBlurTexture) userHomeBlurStyle else 0
             val effectiveHomeFluidFrosted = if (canUseAlbumBlurOnHome && userHomeBlurFluidFrosted) 1 else 0
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uHomeUseBlur"), if (canUseAlbumBlurOnHome) 1 else 0)
-            GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uHomeFluidMode"), effectiveHomeFluidMode)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uHomeBlurStyle"), effectiveHomeBlurStyle)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uHomeFluidFrosted"), effectiveHomeFluidFrosted)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uLockStaticFluid"), effectiveLockStaticFluid)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uLockStaticBgStyle"), userLockStaticBgStyle)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uLockStaticFluidFrosted"), effectiveLockStaticFluidFrosted)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uFluidTime"), fluidPhaseSec)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uHomeFluidTime"), homeFluidPhaseSec)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uLockFluidTime"), lockFluidPhaseSec)
+            val oc0 = currentOrbColors[0]
+            val oc1 = currentOrbColors[1]
+            val oc2 = currentOrbColors[2]
+            val oc3 = currentOrbColors[3]
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(compositeProgram, "uOrbColor0"), Color.red(oc0) / 255f, Color.green(oc0) / 255f, Color.blue(oc0) / 255f)
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(compositeProgram, "uOrbColor1"), Color.red(oc1) / 255f, Color.green(oc1) / 255f, Color.blue(oc1) / 255f)
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(compositeProgram, "uOrbColor2"), Color.red(oc2) / 255f, Color.green(oc2) / 255f, Color.blue(oc2) / 255f)
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(compositeProgram, "uOrbColor3"), Color.red(oc3) / 255f, Color.green(oc3) / 255f, Color.blue(oc3) / 255f)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uHomeUseVideo"), if (useHomeVideoOnHome) 1 else 0)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uTrackFadeAlpha"), fadeAlpha)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uTrackTransitionStyle"), activeTrackTransitionStyle)
@@ -5346,7 +5704,15 @@ class BlurVideoWallpaperService : WallpaperService() {
             GLES20.glUniform2f(GLES20.glGetUniformLocation(compositeProgram, "uParallaxOffset"), parallaxCurrentX, parallaxCurrentY)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uParallaxStrength"), getParallaxShaderStrength())
 
-            val effectiveShowMetadata = if (userShowTrackMetadata && hasMetadataTexture && (effectiveMode == 1 || effectiveMode == 2)) 1 else 0
+            val lyricsActiveOnLock = userShowSyncedLyrics &&
+                    currentLyricsLines.isNotEmpty() &&
+                    userLyricsScreenTarget != 1
+            val hideMetadataForLyrics = userLyricsHideMetadata && lyricsActiveOnLock
+            val effectiveShowMetadata = if (userShowTrackMetadata &&
+                !hideMetadataForLyrics &&
+                hasMetadataTexture &&
+                (effectiveMode == 1 || effectiveMode == 2)
+            ) 1 else 0
             val metaHeightFrac = (metadataRenderedHeightPx / surfaceHeight.coerceAtLeast(1).toFloat()).coerceIn(0.01f, 0.88f)
             val metaMinTop = 0.06f
             val metaMaxTop = (0.94f - metaHeightFrac).coerceAtLeast(metaMinTop)
@@ -5407,9 +5773,45 @@ class BlurVideoWallpaperService : WallpaperService() {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, homeBlurTexToBind)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "sHomeBlurTexture"), 7)
 
+            val homeBlendForLyrics = getHomeLyricsBlend(effectiveHomeAlpha)
+            val lyricsScreenAlpha = computeLyricsScreenAlpha(homeBlendForLyrics)
+            val lineFadeEase = lyricsLineTransitionProgress.coerceIn(0f, 1f).let { t -> t * t * (3f - 2f * t) }
+            val finalLyricsAlpha = (lyricsScreenAlpha * (0.45f + 0.55f * lineFadeEase)).coerceIn(0f, 1f)
+            val effectiveShowLyrics = if (userShowSyncedLyrics &&
+                hasLyricsTexture &&
+                currentLyricsLines.isNotEmpty() &&
+                (effectiveMode == 1 || effectiveMode == 2) &&
+                finalLyricsAlpha > 0.001f
+            ) 1 else 0
+
+            val lyrHeightFrac = (lyricsRenderedHeightPx / surfaceHeight.coerceAtLeast(1).toFloat()).coerceIn(0.01f, 0.88f)
+            val lyrMinTop = 0.06f
+            val lyrMaxTop = (0.94f - lyrHeightFrac).coerceAtLeast(lyrMinTop)
+            val lyrVerticalPct = when (userLyricsScreenTarget) {
+                0 -> userLyricsLockVerticalPercent.toFloat()
+                1 -> userLyricsHomeVerticalPercent.toFloat()
+                else -> if (lockscreenOnlyMode) {
+                    userLyricsLockVerticalPercent.toFloat()
+                } else {
+                    userLyricsLockVerticalPercent.toFloat() +
+                            (userLyricsHomeVerticalPercent - userLyricsLockVerticalPercent).toFloat() * homeBlendForLyrics
+                }
+            }
+            val lyrSlideOffset = (1f - lineFadeEase) * 0.012f
+            val lyrYTop = (lyrMinTop + (lyrMaxTop - lyrMinTop) * (lyrVerticalPct.coerceIn(0f, 100f) / 100f) + lyrSlideOffset).coerceIn(0.02f, 0.94f)
+            val lyrYBottom = (lyrYTop + lyrHeightFrac).coerceAtMost(0.98f)
+
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uShowLyrics"), effectiveShowLyrics)
+            GLES20.glUniform2f(GLES20.glGetUniformLocation(compositeProgram, "uLyricsUvBounds"), lyrYTop, lyrYBottom)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uLyricsAlpha"), finalLyricsAlpha)
+
             GLES20.glActiveTexture(GLES20.GL_TEXTURE8)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (effectiveShowMetadata == 1) metadataTextureId else 0)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "sMetadataTexture"), 8)
+
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE9)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (effectiveShowLyrics == 1) lyricsTextureId else 0)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "sLyricsTexture"), 9)
 
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         }
@@ -5432,6 +5834,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 if (updateTex) {
                     videoSurfaceTexture?.updateTexImage()
                     videoSurfaceTexture?.getTransformMatrix(stMatrix)
+                    hasPendingSurfaceFrame = false
                     lastVideoFrameDrawMs = SystemClock.elapsedRealtime()
                 }
             } catch (_: Throwable) {
@@ -5572,10 +5975,21 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
 
             // Estágio 4 opcional (64x85 atmosférico -> texFarBlurId, usado por Difusão Progressiva, Sombra Tingida, Difusão Fluida da Home e/ou Fundo Fluido Estático no Bloqueio)
+            val needsDynamicColorSample = ((userShowTrackMetadata && userMetadataColorMode == 1) ||
+                    (userShowSyncedLyrics && userLyricsColorMode == 1)) &&
+                    !hasDynamicMetadataColorForCurrentTrack &&
+                    (displayMode == 1 || displayMode == 2)
+            val isOrbsStyleActive = (homeUseAlbumBlur && userHomeBlurStyle == 4) ||
+                    (userLockStaticFluidBg && userLockStaticBgStyle == 3 && displayMode == 1)
+            val needsOrbPaletteSample = isOrbsStyleActive &&
+                    !hasOrbPaletteForCurrentTrack &&
+                    (displayMode == 1 || displayMode == 2)
             val needsFarBlur = userProgressiveFarBlur ||
                     (userTintedGradients && (userClockGradient || userBottomGradient)) ||
-                    (homeUseAlbumBlur && userHomeBlurFluidEnabled) ||
-                    (userLockStaticFluidBg && displayMode == 1)
+                    (homeUseAlbumBlur && userHomeBlurStyle != 0) ||
+                    (userLockStaticFluidBg && displayMode == 1) ||
+                    needsDynamicColorSample ||
+                    needsOrbPaletteSample
             if (needsFarBlur &&
                 hasValidBlurTexture &&
                 !hasValidFarBlurTexture &&
@@ -5623,6 +6037,34 @@ class BlurVideoWallpaperService : WallpaperService() {
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
                 hasValidFarBlurTexture = true
+                if (needsDynamicColorSample) {
+                    val extracted = extractReadableCoverAccentColorFromBoundFarFbo()
+                    hasDynamicMetadataColorForCurrentTrack = true
+                    if (currentDynamicMetadataColor != extracted) {
+                        currentDynamicMetadataColor = extracted
+                        metadataTextureDirty = true
+                        lyricsTextureDirty = true
+                    }
+                }
+                if (needsOrbPaletteSample) {
+                    currentOrbColors = extractOrbPaletteFromBoundFarFbo()
+                    hasOrbPaletteForCurrentTrack = true
+                }
+            } else if ((needsDynamicColorSample || needsOrbPaletteSample) && hasValidFarBlurTexture && hasMediaForBlur) {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboFarBlurId)
+                if (needsDynamicColorSample) {
+                    val extracted = extractReadableCoverAccentColorFromBoundFarFbo()
+                    hasDynamicMetadataColorForCurrentTrack = true
+                    if (currentDynamicMetadataColor != extracted) {
+                        currentDynamicMetadataColor = extracted
+                        metadataTextureDirty = true
+                        lyricsTextureDirty = true
+                    }
+                }
+                if (needsOrbPaletteSample) {
+                    currentOrbColors = extractOrbPaletteFromBoundFarFbo()
+                    hasOrbPaletteForCurrentTrack = true
+                }
             }
 
             val canUseAlbumBlurOnHome = homeUseAlbumBlur && hasReadyHomeBlur() && (displayMode == 1 || displayMode == 2)
@@ -5658,6 +6100,7 @@ class BlurVideoWallpaperService : WallpaperService() {
 
             stepParallaxForFrame()
             refreshMetadataTextureIfDirty()
+            refreshLyricsTextureIfDirty()
             val effectiveFadeAlpha = if (hasPrevFrameSnapshot) trackTransitionAlpha else 1f
             renderCompositePass(
                 effectiveHomeAlpha = effectiveHomeAlpha,
@@ -5691,28 +6134,17 @@ class BlurVideoWallpaperService : WallpaperService() {
             metadataTexWidth = 0
             metadataTexHeight = 0
             metadataRenderedHeightPx = 0f
+            hasLyricsTexture = false
+            lyricsTextureDirty = true
+            lyricsTexWidth = 0
+            lyricsTexHeight = 0
+            lyricsRenderedHeightPx = 0f
             hasPrevFrameSnapshot = false
             hasRenderedAtLeastOneFrame = false
             snapshotWidth = 0
             snapshotHeight = 0
         }
 
-        private fun createShaderProgram(vertexSource: String, fragmentSource: String): Int {
-            val vertexShader = loadShader(GLES20.GL_VERTEX_SHADER, vertexSource)
-            val fragmentShader = loadShader(GLES20.GL_FRAGMENT_SHADER, fragmentSource)
-            val program = GLES20.glCreateProgram()
-            GLES20.glAttachShader(program, vertexShader)
-            GLES20.glAttachShader(program, fragmentShader)
-            GLES20.glLinkProgram(program)
-            return program
-        }
-
-        private fun loadShader(type: Int, shaderCode: String): Int {
-            val shader = GLES20.glCreateShader(type)
-            GLES20.glShaderSource(shader, shaderCode)
-            GLES20.glCompileShader(shader)
-            return shader
-        }
     }
 
     companion object {
@@ -5721,11 +6153,14 @@ class BlurVideoWallpaperService : WallpaperService() {
         const val KEY_GYRO_PARALLAX_ENABLED = "gyro_parallax_enabled"
         const val KEY_GYRO_PARALLAX_INTENSITY = "gyro_parallax_intensity"
         const val KEY_HOME_BLUR_FLUID_ENABLED = "home_blur_fluid_enabled"
+        const val KEY_HOME_BLUR_STYLE = "home_blur_style"
         const val KEY_HOME_BLUR_FLUID_SPEED = "home_blur_fluid_speed"
         const val KEY_HOME_BLUR_FLUID_FROSTED = "home_blur_fluid_frosted"
         const val KEY_ARTWORK_CACHE_LIMIT_MB = "artwork_cache_limit_mb"
         const val KEY_PAUSE_COVER_ON_MUSIC_PAUSE = "pause_cover_on_music_pause"
         const val KEY_LOCK_STATIC_FLUID_BG = "lock_static_fluid_bg"
+        const val KEY_LOCK_STATIC_BG_STYLE = "lock_static_bg_style"
+        const val KEY_LOCK_STATIC_FLUID_SPEED = "lock_static_fluid_speed"
         const val KEY_LOCK_STATIC_FLUID_FROSTED = "lock_static_fluid_frosted"
         const val KEY_TRACK_TRANSITION_STYLE = "track_transition_style"
         const val KEY_TRACK_TRANSITION_RANDOM = "track_transition_random"
@@ -5741,6 +6176,21 @@ class BlurVideoWallpaperService : WallpaperService() {
         const val KEY_METADATA_TEXT_SIZE = "metadata_text_size"
         const val KEY_METADATA_FONT_STYLE = "metadata_font_style"
         const val KEY_METADATA_ANIMATION = "metadata_animation"
+        const val KEY_METADATA_COLOR_MODE = "metadata_color_mode"
+        const val KEY_METADATA_CUSTOM_COLOR = "metadata_custom_color"
+        const val KEY_SHOW_SYNCED_LYRICS = "show_synced_lyrics"
+        const val KEY_LYRICS_SCREEN_TARGET = "lyrics_screen_target"
+        const val KEY_LYRICS_LAYOUT_LINES = "lyrics_layout_lines"
+        const val KEY_LYRICS_SYNC_MODE = "lyrics_sync_mode"
+        const val KEY_LYRICS_OFFSET_MS = "lyrics_offset_ms"
+        const val KEY_LYRICS_LOCK_VERTICAL_PERCENT = "lyrics_lock_vertical_percent"
+        const val KEY_LYRICS_HOME_VERTICAL_PERCENT = "lyrics_home_vertical_percent"
+        const val KEY_LYRICS_HIDE_METADATA = "lyrics_hide_metadata"
+        const val KEY_LYRICS_ALIGNMENT = "lyrics_alignment"
+        const val KEY_LYRICS_TEXT_SIZE = "lyrics_text_size"
+        const val KEY_LYRICS_FONT_STYLE = "lyrics_font_style"
+        const val KEY_LYRICS_COLOR_MODE = "lyrics_color_mode"
+        const val KEY_LYRICS_CUSTOM_COLOR = "lyrics_custom_color"
         const val KEY_DEFAULT_WALLPAPER_IS_VIDEO = "default_wallpaper_is_video"
         const val DEFAULT_WALLPAPER_VIDEO_NAME = "default_wallpaper_video.mp4"
         const val DEFAULT_WALLPAPER_VIDEO_THUMB_NAME = "default_wallpaper_video_thumb.jpg"
@@ -5766,1149 +6216,5 @@ class BlurVideoWallpaperService : WallpaperService() {
         @Volatile
         private var sharedVideoCacheLimitBytes: Long = 0L
 
-        private const val VERTEX_SHADER = """
-            attribute vec4 aPosition;
-            attribute vec2 aTexCoord;
-            varying vec2 vTexCoord;
-            void main() {
-                gl_Position = aPosition;
-                vTexCoord = aTexCoord;
-            }
-        """
-
-        private const val PASS1_HORIZONTAL_BLUR_SHADER = """
-            #extension GL_OES_EGL_image_external : require
-            precision highp float;
-            varying vec2 vTexCoord;
-            uniform samplerExternalOES sOesTexture;
-            uniform sampler2D sStaticTexture;
-            uniform mat4 uSTMatrix;
-            uniform int uMode;
-            uniform float uSpread;
-
-            vec2 mirrorCoords(vec2 uv) {
-                vec2 m = mod(uv, 2.0);
-                if (m.x < 0.0) m.x += 2.0;
-                if (m.y < 0.0) m.y += 2.0;
-                if (m.x > 1.0) m.x = 2.0 - m.x;
-                if (m.y > 1.0) m.y = 2.0 - m.y;
-                return clamp(m, vec2(0.005), vec2(0.995));
-            }
-
-            vec4 readSource(vec2 uv) {
-                vec2 c = mirrorCoords(uv);
-                if (uMode == 2) {
-                    vec2 glUv = vec2(c.x, 1.0 - c.y);
-                    vec2 tr = (uSTMatrix * vec4(glUv, 0.0, 1.0)).xy;
-                    return texture2D(sOesTexture, tr);
-                } else {
-                    return texture2D(sStaticTexture, c);
-                }
-            }
-
-            void main() {
-                vec2 d = vec2(uSpread, 0.0);
-                vec4 sum = vec4(0.0);
-                sum += readSource(vTexCoord - 6.0 * d) * 0.015;
-                sum += readSource(vTexCoord - 5.0 * d) * 0.030;
-                sum += readSource(vTexCoord - 4.0 * d) * 0.055;
-                sum += readSource(vTexCoord - 3.0 * d) * 0.085;
-                sum += readSource(vTexCoord - 2.0 * d) * 0.115;
-                sum += readSource(vTexCoord - 1.0 * d) * 0.135;
-                sum += readSource(vTexCoord)           * 0.130;
-                sum += readSource(vTexCoord + 1.0 * d) * 0.135;
-                sum += readSource(vTexCoord + 2.0 * d) * 0.115;
-                sum += readSource(vTexCoord + 3.0 * d) * 0.085;
-                sum += readSource(vTexCoord + 4.0 * d) * 0.055;
-                sum += readSource(vTexCoord + 5.0 * d) * 0.030;
-                sum += readSource(vTexCoord + 6.0 * d) * 0.015;
-                gl_FragColor = sum;
-            }
-        """
-
-        private const val PASS2_VERTICAL_BLUR_SHADER = """
-            precision highp float;
-            varying vec2 vTexCoord;
-            uniform sampler2D sInputTexture;
-            uniform vec2 uDir;
-
-            vec2 mirrorCoords(vec2 uv) {
-                vec2 m = mod(uv, 2.0);
-                if (m.x < 0.0) m.x += 2.0;
-                if (m.y < 0.0) m.y += 2.0;
-                if (m.x > 1.0) m.x = 2.0 - m.x;
-                if (m.y > 1.0) m.y = 2.0 - m.y;
-                return clamp(m, vec2(0.005), vec2(0.995));
-            }
-
-            void main() {
-                vec4 sum = vec4(0.0);
-                sum += texture2D(sInputTexture, mirrorCoords(vTexCoord - 6.0 * uDir)) * 0.015;
-                sum += texture2D(sInputTexture, mirrorCoords(vTexCoord - 5.0 * uDir)) * 0.030;
-                sum += texture2D(sInputTexture, mirrorCoords(vTexCoord - 4.0 * uDir)) * 0.055;
-                sum += texture2D(sInputTexture, mirrorCoords(vTexCoord - 3.0 * uDir)) * 0.085;
-                sum += texture2D(sInputTexture, mirrorCoords(vTexCoord - 2.0 * uDir)) * 0.115;
-                sum += texture2D(sInputTexture, mirrorCoords(vTexCoord - 1.0 * uDir)) * 0.135;
-                sum += texture2D(sInputTexture, mirrorCoords(vTexCoord))              * 0.130;
-                sum += texture2D(sInputTexture, mirrorCoords(vTexCoord + 1.0 * uDir)) * 0.135;
-                sum += texture2D(sInputTexture, mirrorCoords(vTexCoord + 2.0 * uDir)) * 0.115;
-                sum += texture2D(sInputTexture, mirrorCoords(vTexCoord + 3.0 * uDir)) * 0.085;
-                sum += texture2D(sInputTexture, mirrorCoords(vTexCoord + 4.0 * uDir)) * 0.055;
-                sum += texture2D(sInputTexture, mirrorCoords(vTexCoord + 5.0 * uDir)) * 0.030;
-                sum += texture2D(sInputTexture, mirrorCoords(vTexCoord + 6.0 * uDir)) * 0.015;
-                gl_FragColor = sum;
-            }
-        """
-
-        private const val COMPOSITE_FRAGMENT_SHADER = """
-            #extension GL_OES_EGL_image_external : require
-            precision highp float;
-            varying vec2 vTexCoord;
-            uniform samplerExternalOES sOesTexture;
-            uniform sampler2D sStaticTexture;
-            uniform sampler2D sBlurTexture;
-            uniform sampler2D sSoftBlurTexture;
-            uniform sampler2D sFarBlurTexture;
-            uniform sampler2D sHomeTexture;
-            uniform sampler2D sPrevFrameTexture;
-            uniform sampler2D sHomeBlurTexture;
-            uniform sampler2D sMetadataTexture;
-            uniform vec2 uResolution;
-            uniform vec2 uVideoSize;
-            uniform vec2 uHomeSize;
-            uniform mat4 uSTMatrix;
-            uniform int uMode;
-            uniform float uTopOffset;
-            uniform float uLandscapeHorizontal;
-            uniform float uBlurScale;
-            uniform float uHomeBlurScale;
-            uniform float uBlurColorTint;
-            uniform int uProgressiveFarBlur;
-            uniform int uForceSquare;
-            uniform float uCoverExpansion;
-            uniform float uCoverDim;
-            uniform int uClockGradient;
-            uniform int uBottomGradient;
-            uniform int uTintedGradients;
-            uniform float uStaticZoom;
-            uniform float uHomeBlurBrightness;
-            uniform float uHomeAlpha;
-            uniform int uHomeUseBlur;
-            uniform int uHomeFluidMode;
-            uniform int uHomeFluidFrosted;
-            uniform int uLockStaticFluid;
-            uniform int uLockStaticFluidFrosted;
-            uniform float uFluidTime;
-            uniform int uHomeUseVideo;
-            uniform float uTrackFadeAlpha;
-            uniform int uTrackTransitionStyle;
-            uniform int uFilmGrainEnabled;
-            uniform int uGyroParallax;
-            uniform vec2 uParallaxOffset;
-            uniform float uParallaxStrength;
-            uniform int uShowMetadata;
-            uniform vec2 uMetadataUvBounds;
-            uniform float uMetadataAlpha;
-            uniform float uMetadataOffsetY;
-
-            const bool STRETCH_1X1_VERTICALLY = false;
-
-            float interleavedGradientNoise(vec2 fragCoord) {
-                vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
-                return fract(magic.z * fract(dot(fragCoord, magic.xy)));
-            }
-
-            float frostHash(vec2 p) {
-                vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-                p3 += dot(p3, p3.yzx + vec3(33.33));
-                return fract((p3.x + p3.y) * p3.z);
-            }
-
-            float frostValueNoise(vec2 p) {
-                vec2 i = floor(p);
-                vec2 f = fract(p);
-                vec2 u = f * f * (vec2(3.0) - 2.0 * f);
-                float a = frostHash(i);
-                float b = frostHash(i + vec2(1.0, 0.0));
-                float c = frostHash(i + vec2(0.0, 1.0));
-                float d = frostHash(i + vec2(1.0, 1.0));
-                return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-            }
-
-            float smootherCurve(float t) {
-                float c = clamp(t, 0.0, 1.0);
-                return c * c * c * (c * (c * 6.0 - 15.0) + 10.0);
-            }
-
-            float edgeBlurMaskStart(float coord, float startEdge, float bandSize) {
-                float t = clamp((coord - startEdge) / max(bandSize, 0.0001), 0.0, 1.0);
-                return 1.0 - smootherCurve(t);
-            }
-
-            float edgeBlurMaskEnd(float coord, float endEdge, float bandSize) {
-                float t = clamp((endEdge - coord) / max(bandSize, 0.0001), 0.0, 1.0);
-                return 1.0 - smootherCurve(t);
-            }
-
-            float stretchMirroredVertical(float rawV) {
-                if (rawV < 0.0) {
-                    float d = -rawV;
-                    return -(0.62 * d + 0.38 * (d / (1.0 + 1.8 * d)));
-                } else if (rawV > 1.0) {
-                    float d = rawV - 1.0;
-                    return 1.0 + (0.62 * d + 0.38 * (d / (1.0 + 1.8 * d)));
-                }
-                return rawV;
-            }
-
-            vec2 mirrorCoords(vec2 uv) {
-                vec2 m = mod(uv, 2.0);
-                if (m.x < 0.0) m.x += 2.0;
-                if (m.y < 0.0) m.y += 2.0;
-                if (m.x > 1.0) m.x = 2.0 - m.x;
-                if (m.y > 1.0) m.y = 2.0 - m.y;
-                return clamp(m, vec2(0.004), vec2(0.996));
-            }
-
-            vec3 applySaturationBoost(vec3 rgb, float boost) {
-                if (boost <= 0.001) return rgb;
-                float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
-                return clamp(mix(vec3(luma), rgb, 1.0 + boost), 0.0, 1.0);
-            }
-
-            float colorChroma(vec3 c) {
-                float mx = max(c.r, max(c.g, c.b));
-                float mn = min(c.r, min(c.g, c.b));
-                return mx - mn;
-            }
-
-            vec3 sampleHorizontalEdgeTone(float yNear, float yInner) {
-                vec3 nearAvg = (
-                    texture2D(sBlurTexture, vec2(0.12, yNear)).rgb +
-                    texture2D(sBlurTexture, vec2(0.31, yNear)).rgb +
-                    texture2D(sBlurTexture, vec2(0.50, yNear)).rgb +
-                    texture2D(sBlurTexture, vec2(0.69, yNear)).rgb +
-                    texture2D(sBlurTexture, vec2(0.88, yNear)).rgb
-                ) / 5.0;
-                vec3 innerAvg = (
-                    texture2D(sBlurTexture, vec2(0.22, yInner)).rgb +
-                    texture2D(sBlurTexture, vec2(0.50, yInner)).rgb +
-                    texture2D(sBlurTexture, vec2(0.78, yInner)).rgb
-                ) / 3.0;
-                return mix(nearAvg, innerAvg, 0.35);
-            }
-
-            vec3 sampleVerticalEdgeTone(float xNear, float xInner) {
-                vec3 nearAvg = (
-                    texture2D(sBlurTexture, vec2(xNear, 0.12)).rgb +
-                    texture2D(sBlurTexture, vec2(xNear, 0.31)).rgb +
-                    texture2D(sBlurTexture, vec2(xNear, 0.50)).rgb +
-                    texture2D(sBlurTexture, vec2(xNear, 0.69)).rgb +
-                    texture2D(sBlurTexture, vec2(xNear, 0.88)).rgb
-                ) / 5.0;
-                vec3 innerAvg = (
-                    texture2D(sBlurTexture, vec2(xInner, 0.22)).rgb +
-                    texture2D(sBlurTexture, vec2(xInner, 0.50)).rgb +
-                    texture2D(sBlurTexture, vec2(xInner, 0.78)).rgb
-                ) / 3.0;
-                return mix(nearAvg, innerAvg, 0.35);
-            }
-
-            vec3 toAppleMusicMatteTone(vec3 rgb) {
-                float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
-                float ch = colorChroma(rgb);
-                float highChromaMask = smoothstep(0.16, 0.55, ch);
-                float satScale = mix(0.92, 0.74, highChromaMask);
-                vec3 matte = clamp(mix(vec3(luma), rgb, satScale), 0.0, 1.0);
-
-                float mLuma = dot(matte, vec3(0.2126, 0.7152, 0.0722));
-                float targetLuma = mLuma;
-                if (mLuma > 0.22) {
-                    float excess = mLuma - 0.22;
-                    targetLuma = 0.22 + 0.24 * (excess / (excess + 0.26));
-                }
-                float lumaScale = (mLuma > 0.002) ? (targetLuma / mLuma) : 1.0;
-                return clamp(matte * lumaScale, 0.0, 1.0);
-            }
-
-            vec3 blendLivingColorTint(vec3 blurRgb, vec3 tintColor, float strength) {
-                if (strength <= 0.001) return blurRgb;
-                float blurLuma = dot(blurRgb, vec3(0.2126, 0.7152, 0.0722));
-                float motionMod = clamp(0.84 + blurLuma * 0.34, 0.84, 1.18);
-                vec3 livingTint = clamp(tintColor * motionMod, 0.0, 1.0);
-                float blendWeight = clamp(strength, 0.0, 1.0) * 0.80;
-                return mix(blurRgb, livingTint, blendWeight);
-            }
-
-            vec3 sampleTrueHorizontalEdgeAvg(float edgeV) {
-                return (
-                    texture2D(sSoftBlurTexture, vec2(0.08, edgeV)).rgb +
-                    texture2D(sSoftBlurTexture, vec2(0.28, edgeV)).rgb +
-                    texture2D(sSoftBlurTexture, vec2(0.50, edgeV)).rgb +
-                    texture2D(sSoftBlurTexture, vec2(0.72, edgeV)).rgb +
-                    texture2D(sSoftBlurTexture, vec2(0.92, edgeV)).rgb
-                ) / 5.0;
-            }
-
-            vec3 sampleTrueVerticalEdgeAvg(float edgeU) {
-                return (
-                    texture2D(sSoftBlurTexture, vec2(edgeU, 0.08)).rgb +
-                    texture2D(sSoftBlurTexture, vec2(edgeU, 0.28)).rgb +
-                    texture2D(sSoftBlurTexture, vec2(edgeU, 0.50)).rgb +
-                    texture2D(sSoftBlurTexture, vec2(edgeU, 0.72)).rgb +
-                    texture2D(sSoftBlurTexture, vec2(edgeU, 0.92)).rgb
-                ) / 5.0;
-            }
-
-            vec3 sampleDominantAlbumColor() {
-                vec3 c0 = texture2D(sFarBlurTexture, vec2(0.50, 0.50)).rgb;
-                vec3 c1 = texture2D(sFarBlurTexture, vec2(0.25, 0.35)).rgb;
-                vec3 c2 = texture2D(sFarBlurTexture, vec2(0.75, 0.35)).rgb;
-                vec3 c3 = texture2D(sFarBlurTexture, vec2(0.25, 0.65)).rgb;
-                vec3 c4 = texture2D(sFarBlurTexture, vec2(0.75, 0.65)).rgb;
-
-                vec3 best = c0;
-                float bestC = colorChroma(c0);
-
-                float ch1 = colorChroma(c1);
-                if (ch1 > bestC) { best = c1; bestC = ch1; }
-
-                float ch2 = colorChroma(c2);
-                if (ch2 > bestC) { best = c2; bestC = ch2; }
-
-                float ch3 = colorChroma(c3);
-                if (ch3 > bestC) { best = c3; bestC = ch3; }
-
-                float ch4 = colorChroma(c4);
-                if (ch4 > bestC) { best = c4; }
-
-                return best;
-            }
-
-            vec3 sampleEdgeMatteTint(float edgeY) {
-                float trueEdgeV = (edgeY < 0.5) ? 0.025 : 0.975;
-                vec3 trueEdgeAvg = sampleTrueHorizontalEdgeAvg(trueEdgeV);
-                float trueEdgeLuma = dot(trueEdgeAvg, vec3(0.2126, 0.7152, 0.0722));
-                float brightEdgeWeight = smoothstep(0.04, 0.20, trueEdgeLuma);
-
-                vec3 farEdgeAvg = (
-                    texture2D(sFarBlurTexture, vec2(0.20, edgeY)).rgb +
-                    texture2D(sFarBlurTexture, vec2(0.50, edgeY)).rgb +
-                    texture2D(sFarBlurTexture, vec2(0.80, edgeY)).rgb
-                ) / 3.0;
-
-                vec3 edgeRef = mix(trueEdgeAvg, farEdgeAvg, brightEdgeWeight);
-                vec3 dominant = sampleDominantAlbumColor();
-                float domMix = mix(0.08, 0.35, brightEdgeWeight);
-                vec3 baseTint = mix(edgeRef, dominant, domMix);
-
-                vec3 boosted = applySaturationBoost(baseTint, mix(0.14, 0.32, brightEdgeWeight));
-                float luma = dot(boosted, vec3(0.2126, 0.7152, 0.0722));
-                float darkCap = max(trueEdgeLuma * 1.15, 0.045);
-                float targetLuma = min(luma, mix(darkCap, 0.34, brightEdgeWeight));
-                float scale = (luma > 0.001) ? (targetLuma / luma) * mix(0.75, 0.84, brightEdgeWeight) : 0.0;
-                return clamp(boosted * scale, 0.0, 1.0);
-            }
-
-            vec3 applyEdgeGradients(vec3 rgb, float screenY) {
-                vec3 outRgb = rgb;
-                if (uClockGradient == 1) {
-                    if (uTintedGradients == 1) {
-                        float topWash = (1.0 - smoothstep(0.0, 0.40, screenY)) * 0.78;
-                        outRgb = mix(outRgb, sampleEdgeMatteTint(0.10), topWash);
-                    } else {
-                        float clockShadow = (1.0 - smoothstep(0.0, 0.34, screenY)) * 0.42;
-                        outRgb *= (1.0 - clockShadow);
-                    }
-                }
-                if (uBottomGradient == 1) {
-                    if (uTintedGradients == 1) {
-                        float bottomWash = smoothstep(0.78, 1.0, screenY) * 0.78;
-                        outRgb = mix(outRgb, sampleEdgeMatteTint(0.90), bottomWash);
-                    } else {
-                        float bottomShadow = smoothstep(0.85, 1.0, screenY) * 0.42;
-                        outRgb *= (1.0 - bottomShadow);
-                    }
-                }
-                return outRgb;
-            }
-
-            vec4 sampleSharpMedia(vec2 uv) {
-                vec2 mUv = mirrorCoords(uv);
-                if (uMode == 2) {
-                    vec2 glUv = vec2(mUv.x, 1.0 - mUv.y);
-                    vec2 transformed = (uSTMatrix * vec4(glUv, 0.0, 1.0)).xy;
-                    return texture2D(sOesTexture, transformed);
-                } else {
-                    return texture2D(sStaticTexture, mUv);
-                }
-            }
-
-            vec4 blendCoverToBlur(vec4 sharpColor, vec4 softBlur, vec4 silkyBlur, float blurFactor) {
-                if (blurFactor <= 0.001) return sharpColor;
-                if (blurFactor >= 0.999) return silkyBlur;
-                vec4 ab = mix(sharpColor, softBlur, blurFactor);
-                vec4 bc = mix(softBlur, silkyBlur, blurFactor);
-                return mix(ab, bc, blurFactor);
-            }
-
-            vec4 sampleSilkyBlur(vec2 uv) {
-                vec2 s = vec2(0.018, 0.014) * uBlurScale;
-                vec4 sum = texture2D(sBlurTexture, mirrorCoords(uv)) * 0.28;
-                sum += texture2D(sBlurTexture, mirrorCoords(uv + vec2( s.x,  0.0))) * 0.11;
-                sum += texture2D(sBlurTexture, mirrorCoords(uv + vec2(-s.x,  0.0))) * 0.11;
-                sum += texture2D(sBlurTexture, mirrorCoords(uv + vec2( 0.0,  s.y))) * 0.11;
-                sum += texture2D(sBlurTexture, mirrorCoords(uv + vec2( 0.0, -s.y))) * 0.11;
-                sum += texture2D(sBlurTexture, mirrorCoords(uv + vec2( s.x,  s.y))) * 0.07;
-                sum += texture2D(sBlurTexture, mirrorCoords(uv + vec2(-s.x,  s.y))) * 0.07;
-                sum += texture2D(sBlurTexture, mirrorCoords(uv + vec2( s.x, -s.y))) * 0.07;
-                sum += texture2D(sBlurTexture, mirrorCoords(uv + vec2(-s.x, -s.y))) * 0.07;
-                return sum;
-            }
-
-            vec4 sampleHomeSilkyBlur(vec2 uv) {
-                vec2 s = vec2(0.018, 0.014) * uHomeBlurScale;
-                vec4 sum = texture2D(sHomeBlurTexture, mirrorCoords(uv)) * 0.28;
-                sum += texture2D(sHomeBlurTexture, mirrorCoords(uv + vec2( s.x,  0.0))) * 0.11;
-                sum += texture2D(sHomeBlurTexture, mirrorCoords(uv + vec2(-s.x,  0.0))) * 0.11;
-                sum += texture2D(sHomeBlurTexture, mirrorCoords(uv + vec2( 0.0,  s.y))) * 0.11;
-                sum += texture2D(sHomeBlurTexture, mirrorCoords(uv + vec2( 0.0, -s.y))) * 0.11;
-                sum += texture2D(sHomeBlurTexture, mirrorCoords(uv + vec2( s.x,  s.y))) * 0.07;
-                sum += texture2D(sHomeBlurTexture, mirrorCoords(uv + vec2(-s.x,  s.y))) * 0.07;
-                sum += texture2D(sHomeBlurTexture, mirrorCoords(uv + vec2( s.x, -s.y))) * 0.07;
-                sum += texture2D(sHomeBlurTexture, mirrorCoords(uv + vec2(-s.x, -s.y))) * 0.07;
-                return sum;
-            }
-
-            vec4 sampleHomeDiffusion(vec2 uv, float screenY) {
-                float frostBevel = 0.0;
-                float frostFine = 0.0;
-                vec2 sampleUv = uv;
-                if (uHomeFluidFrosted == 1) {
-                    vec2 frostCoord = gl_FragCoord.xy * 0.40;
-                    float h0 = frostValueNoise(frostCoord);
-                    float hx = frostValueNoise(frostCoord + vec2(0.85, 0.0));
-                    float hy = frostValueNoise(frostCoord + vec2(0.0, 0.85));
-                    vec2 frostNormal = vec2(hx - h0, hy - h0);
-                    frostBevel = (h0 - hx) * 0.707 + (h0 - hy) * 0.707;
-                    frostFine = frostValueNoise(gl_FragCoord.xy * 0.76 + vec2(19.3, 41.7)) - 0.5;
-                    sampleUv = uv + frostNormal * 0.045;
-                }
-                vec2 s1 = vec2(0.045, 0.035) * uHomeBlurScale;
-                vec2 s2 = vec2(0.095, 0.075) * uHomeBlurScale;
-                vec4 sum = sampleHomeSilkyBlur(sampleUv) * 0.24;
-                sum += sampleHomeSilkyBlur(sampleUv + vec2( s1.x,  0.0)) * 0.10;
-                sum += sampleHomeSilkyBlur(sampleUv + vec2(-s1.x,  0.0)) * 0.10;
-                sum += sampleHomeSilkyBlur(sampleUv + vec2( 0.0,  s1.y)) * 0.10;
-                sum += sampleHomeSilkyBlur(sampleUv + vec2( 0.0, -s1.y)) * 0.10;
-                sum += sampleHomeSilkyBlur(sampleUv + vec2( s2.x,  s2.y)) * 0.09;
-                sum += sampleHomeSilkyBlur(sampleUv + vec2(-s2.x,  s2.y)) * 0.09;
-                sum += sampleHomeSilkyBlur(sampleUv + vec2( s2.x, -s2.y)) * 0.09;
-                sum += sampleHomeSilkyBlur(sampleUv + vec2(-s2.x, -s2.y)) * 0.09;
-                vec3 outRgb = sum.rgb;
-                if (uBlurColorTint > 0.001) {
-                    vec3 topTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(0.09, 0.17));
-                    vec3 botTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(0.91, 0.83));
-                    vec3 gradTint = mix(topTint, botTint, smoothstep(0.15, 0.85, screenY));
-                    outRgb = blendLivingColorTint(outRgb, gradTint, uBlurColorTint);
-                }
-                vec3 litRgb = outRgb * uHomeBlurBrightness;
-                if (uHomeFluidFrosted == 1) {
-                    // Mesmo vidro fosco acetinado puro do modo Fluido (média 0.0: zero película branca)
-                    float finePx = interleavedGradientNoise(gl_FragCoord.xy) - 0.5;
-                    float facetRelief = frostBevel * 0.85 + frostFine * 0.35;
-                    litRgb = litRgb * (1.0 + facetRelief * 0.24)
-                           + vec3(frostBevel * 0.052 + frostFine * 0.034 + finePx * 0.020);
-                }
-                return vec4(clamp(litRgb, 0.0, 1.0), 1.0);
-            }
-
-            vec3 sampleFluidRgbCore(
-                vec2 uv,
-                float screenY,
-                sampler2D detailBlurTex,
-                float blurScale,
-                vec2 frostRefract,
-                float frostSpreadBoost
-            ) {
-                float screenAspect = uResolution.x / max(uResolution.y, 1.0);
-                vec2 p = uv - vec2(0.5);
-                vec2 aspectScale = (screenAspect < 1.0)
-                    ? vec2(screenAspect, 1.0)
-                    : vec2(1.0, 1.0 / max(screenAspect, 0.001));
-                vec2 pIso = p * aspectScale;
-
-                float t = uFluidTime;
-                // Distorção orgânica assíncrona (harmônicos defasados, sem repetição mecânica)
-                vec2 warp = vec2(
-                    sin(pIso.y * 3.1 + t * 0.42) * 0.075 + cos(pIso.x * 2.4 - t * 0.29) * 0.050,
-                    cos(pIso.x * 3.3 - t * 0.37) * 0.075 + sin(pIso.y * 2.6 + t * 0.25) * 0.050
-                );
-
-                vec2 paraA = (uGyroParallax == 1) ? (uParallaxOffset * vec2(0.022, 0.022) * uParallaxStrength) : vec2(0.0);
-                vec2 paraB = (uGyroParallax == 1) ? (uParallaxOffset * vec2(0.044, 0.044) * uParallaxStrength) : vec2(0.0);
-
-                // Camada A (base atmosférica 64x85, rotação horária lenta)
-                float angleA = t * 0.14;
-                float cA = cos(angleA);
-                float sA = sin(angleA);
-                vec2 rotA = mat2(cA, -sA, sA, cA) * (pIso + warp);
-                vec2 uvA = mirrorCoords(rotA * 0.92 + vec2(0.5) + paraA + frostRefract * 0.55);
-                vec3 colA = texture2D(sFarBlurTexture, uvA).rgb;
-
-                // Camada B (manchas vivas 256x340, rotação anti-horária + zoom suave 0.82 + órbita circular)
-                float angleB = -t * 0.21;
-                float cB = cos(angleB);
-                float sB = sin(angleB);
-                vec2 orbitB = vec2(cos(t * 0.19), sin(t * 0.17)) * 0.09;
-                vec2 rotB = mat2(cB, -sB, sB, cB) * (pIso - warp * 0.75);
-                vec2 uvB = mirrorCoords(rotB * 0.82 + vec2(0.5) + orbitB + paraB + frostRefract);
-                vec2 bSpread = vec2(0.032, 0.026) * blurScale * frostSpreadBoost;
-                vec3 colB = (
-                    texture2D(detailBlurTex, uvB).rgb * 0.50 +
-                    texture2D(detailBlurTex, mirrorCoords(uvB + vec2( bSpread.x,  bSpread.y))).rgb * 0.25 +
-                    texture2D(detailBlurTex, mirrorCoords(uvB + vec2(-bSpread.x, -bSpread.y))).rgb * 0.25
-                );
-
-                // Máscara espacial ondulante para fundir e revelar cores secundárias da capa
-                float waveField = sin(pIso.x * 3.8 + t * 0.34 + warp.y * 5.0)
-                                * cos(pIso.y * 3.4 - t * 0.28 + warp.x * 5.0);
-                float mixWeight = smoothstep(-0.65, 0.65, waveField);
-                vec3 fluidRgb = mix(colA, colB, 0.28 + 0.54 * mixWeight);
-
-                // 5ª amostra leve (mancha secundária atmosférica em contra-órbita para riqueza tonal)
-                vec2 uvC = mirrorCoords(rotA * 0.72 + vec2(0.5) - orbitB * 1.15 + paraA + frostRefract * 0.55);
-                vec3 colC = texture2D(sFarBlurTexture, uvC).rgb;
-                float accentWave = smoothstep(-0.25, 0.75, sin(pIso.y * 2.9 - t * 0.23 + pIso.x * 2.1));
-                fluidRgb = mix(fluidRgb, colC, accentWave * 0.22);
-
-                if (uBlurColorTint > 0.001) {
-                    vec3 topTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(0.09, 0.17));
-                    vec3 botTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(0.91, 0.83));
-                    vec3 gradTint = mix(topTint, botTint, smoothstep(0.15, 0.85, screenY));
-                    fluidRgb = blendLivingColorTint(fluidRgb, gradTint, uBlurColorTint);
-                }
-
-                // Boost controlado de saturação (+30%) e curva suave de contraste estilo Apple Music
-                fluidRgb = applySaturationBoost(fluidRgb, 0.30);
-                vec3 contrasted = fluidRgb * fluidRgb * (3.0 - 2.0 * fluidRgb);
-                return mix(fluidRgb, contrasted, 0.32);
-            }
-
-            vec3 sampleFluidRgb(
-                vec2 uv,
-                float screenY,
-                sampler2D detailBlurTex,
-                float blurScale,
-                int frosted,
-                float frostMask
-            ) {
-                float frostBevel = 0.0;
-                float frostFine = 0.0;
-                vec2 frostRefract = vec2(0.0);
-                float frostSpreadBoost = 1.0;
-                float fm = clamp(frostMask, 0.0, 1.0);
-                if (frosted == 1 && fm > 0.001) {
-                    vec2 frostCoord = gl_FragCoord.xy * 0.40;
-                    float h0 = frostValueNoise(frostCoord);
-                    float hx = frostValueNoise(frostCoord + vec2(0.85, 0.0));
-                    float hy = frostValueNoise(frostCoord + vec2(0.0, 0.85));
-                    vec2 frostNormal = vec2(hx - h0, hy - h0);
-                    frostBevel = (h0 - hx) * 0.707 + (h0 - hy) * 0.707;
-                    frostFine = frostValueNoise(gl_FragCoord.xy * 0.76 + vec2(19.3, 41.7)) - 0.5;
-                    frostRefract = frostNormal * (0.045 * fm);
-                    frostSpreadBoost = mix(1.0, 1.45, fm);
-                }
-
-                vec3 fluidRgb = sampleFluidRgbCore(
-                    uv,
-                    screenY,
-                    detailBlurTex,
-                    blurScale,
-                    frostRefract,
-                    frostSpreadBoost
-                );
-
-                if (frosted == 1 && fm > 0.001) {
-                    // Mesmo vidro fosco acetinado puro da Tela Inicial (média 0.0: zero película branca), escalado por totalBlurFactor
-                    float finePx = interleavedGradientNoise(gl_FragCoord.xy) - 0.5;
-                    float facetRelief = frostBevel * 0.85 + frostFine * 0.35;
-                    fluidRgb = fluidRgb * (1.0 + facetRelief * (0.24 * fm))
-                             + vec3((frostBevel * 0.052 + frostFine * 0.034 + finePx * 0.020) * fm);
-                }
-
-                return clamp(fluidRgb, 0.0, 1.0);
-            }
-
-            vec4 sampleHomeFluid(vec2 uv, float screenY) {
-                // Relevo micro-cristalino + refração óptica de vidro jateado puro (sem película branca)
-                float frostBevel = 0.0;
-                float frostFine = 0.0;
-                vec2 frostRefract = vec2(0.0);
-                float frostSpreadBoost = 1.0;
-                if (uHomeFluidFrosted == 1) {
-                    vec2 frostCoord = gl_FragCoord.xy * 0.40;
-                    float h0 = frostValueNoise(frostCoord);
-                    float hx = frostValueNoise(frostCoord + vec2(0.85, 0.0));
-                    float hy = frostValueNoise(frostCoord + vec2(0.0, 0.85));
-                    vec2 frostNormal = vec2(hx - h0, hy - h0);
-                    frostBevel = (h0 - hx) * 0.707 + (h0 - hy) * 0.707;
-                    frostFine = frostValueNoise(gl_FragCoord.xy * 0.76 + vec2(19.3, 41.7)) - 0.5;
-                    frostRefract = frostNormal * 0.045;
-                    frostSpreadBoost = 1.45;
-                }
-
-                vec3 fluidRgb = sampleFluidRgbCore(
-                    uv,
-                    screenY,
-                    sHomeBlurTexture,
-                    uHomeBlurScale,
-                    frostRefract,
-                    frostSpreadBoost
-                );
-
-                vec3 litRgb = fluidRgb * uHomeBlurBrightness;
-                if (uHomeFluidFrosted == 1) {
-                    // Vidro fosco acetinado puro (média 0.0: zero película branca, grão suavizado):
-                    // Micro-facetas delicadas na cor da própria capa + textura mineral fina em dupla escala
-                    float finePx = interleavedGradientNoise(gl_FragCoord.xy) - 0.5;
-                    float facetRelief = frostBevel * 0.85 + frostFine * 0.35;
-                    litRgb = litRgb * (1.0 + facetRelief * 0.24)
-                           + vec3(frostBevel * 0.052 + frostFine * 0.034 + finePx * 0.020);
-                }
-
-                return vec4(clamp(litRgb, 0.0, 1.0), 1.0);
-            }
-
-            vec4 sampleSharpenedStatic(sampler2D tex, vec2 texSize, float screenY) {
-                float imgAspect = texSize.x / max(texSize.y, 1.0);
-                float screenAspect = uResolution.x / max(uResolution.y, 1.0);
-                vec2 uv = vec2(vTexCoord.x, screenY);
-
-                if (screenAspect > imgAspect) {
-                    float scaleY = imgAspect / screenAspect;
-                    uv.y = (uv.y - 0.5) * scaleY + 0.5;
-                } else {
-                    float scaleX = screenAspect / imgAspect;
-                    uv.x = (uv.x - 0.5) * scaleX + 0.5;
-                }
-
-                vec2 texel = vec2(1.0 / max(uResolution.x, 1080.0), 1.0 / max(uResolution.y, 2400.0));
-                vec4 center = texture2D(tex, uv);
-                vec4 top    = texture2D(tex, uv + vec2(0.0, -texel.y));
-                vec4 bottom = texture2D(tex, uv + vec2(0.0,  texel.y));
-                vec4 left   = texture2D(tex, uv + vec2(-texel.x, 0.0));
-                vec4 right  = texture2D(tex, uv + vec2( texel.x, 0.0));
-
-                vec4 neighbors = (top + bottom + left + right) * 0.25;
-                vec4 sharpened = center + (center - neighbors) * 0.45;
-                return clamp(sharpened, 0.0, 1.0);
-            }
-
-            vec4 sampleOesCenterCrop(vec2 videoSize, float screenY) {
-                float imgAspect = videoSize.x / max(videoSize.y, 1.0);
-                float screenAspect = uResolution.x / max(uResolution.y, 1.0);
-                vec2 uv = vec2(vTexCoord.x, screenY);
-
-                if (screenAspect > imgAspect) {
-                    float scaleY = imgAspect / screenAspect;
-                    uv.y = (uv.y - 0.5) * scaleY + 0.5;
-                } else {
-                    float scaleX = screenAspect / imgAspect;
-                    uv.x = (uv.x - 0.5) * scaleX + 0.5;
-                }
-
-                vec2 glUv = vec2(clamp(uv.x, 0.0, 1.0), 1.0 - clamp(uv.y, 0.0, 1.0));
-                vec2 transformed = (uSTMatrix * vec4(glUv, 0.0, 1.0)).xy;
-                return texture2D(sOesTexture, transformed);
-            }
-
-            vec4 computeHomeLayerColor(float screenY) {
-                if (uHomeUseBlur == 1) {
-                    if (uHomeFluidMode == 1) {
-                        return sampleHomeFluid(vec2(vTexCoord.x, screenY), screenY);
-                    }
-                    float mediaAspect = uVideoSize.x / max(uVideoSize.y, 1.0);
-                    float screenAspect = uResolution.x / max(uResolution.y, 1.0);
-                    vec2 homeBlurUv = vec2(vTexCoord.x, screenY);
-
-                    if (screenAspect < mediaAspect) {
-                        float scaleX = screenAspect / mediaAspect;
-                        homeBlurUv.x = (homeBlurUv.x - 0.5) * scaleX + 0.5;
-                    } else {
-                        float scaleY = mediaAspect / screenAspect;
-                        homeBlurUv.y = (homeBlurUv.y - 0.5) * scaleY + 0.5;
-                    }
-                    if (uGyroParallax == 1) {
-                        homeBlurUv += uParallaxOffset * vec2(0.036, 0.036) * uParallaxStrength;
-                    }
-
-                    return sampleHomeDiffusion(homeBlurUv, screenY);
-                } else if (uHomeUseVideo == 1) {
-                    return sampleOesCenterCrop(uVideoSize, screenY);
-                } else {
-                    return sampleSharpenedStatic(sHomeTexture, uHomeSize, screenY);
-                }
-            }
-
-            vec2 getCoverCenterGlUv() {
-                if (uHomeAlpha >= 0.999 || uMode == 0 || uMode == 3) {
-                    return vec2(0.5, 0.5);
-                }
-                if (uResolution.x > uResolution.y) {
-                    float screenAspect = uResolution.x / max(uResolution.y, 1.0);
-                    float coverWidthRatio = clamp(1.0 / max(screenAspect, 0.001), 0.1, 1.0);
-                    float leftOffset = clamp((1.0 - coverWidthRatio) * uLandscapeHorizontal, 0.0, max(1.0 - coverWidthRatio, 0.0));
-                    return vec2(leftOffset + coverWidthRatio * 0.5, 0.5);
-                } else {
-                    float baseBoxAspect = (uForceSquare == 1) ? 1.0 : (3.0 / 4.0);
-                    float minHeightRatio = (uForceSquare == 1) ? 0.38 : 0.45;
-                    float baseHeightRatio = clamp((uResolution.x / baseBoxAspect) / max(uResolution.y, 1.0), minHeightRatio, 0.68);
-                    float targetHeightRatio = mix(baseHeightRatio, 0.95, uCoverExpansion);
-                    float topOffset = clamp(mix(uTopOffset, 0.025, uCoverExpansion), 0.0, max(1.0 - targetHeightRatio, 0.0));
-                    float centerScreenY = topOffset + targetHeightRatio * 0.5;
-                    float centerGlY = 1.0 - centerScreenY;
-                    return vec2(0.5, centerGlY);
-                }
-            }
-
-            vec4 applyTrackTransition(vec4 prevColor, vec4 finalColor, vec2 uv, float t) {
-                float tc = clamp(t, 0.0, 1.0);
-                float e = smoothstep(0.0, 1.0, tc);
-                float peak = sin(tc * 3.14159265);
-                float aspect = uResolution.x / max(uResolution.y, 1.0);
-                vec2 aspectScale = (aspect < 1.0)
-                    ? vec2(aspect, 1.0)
-                    : vec2(1.0, 1.0 / max(aspect, 0.001));
-
-                if (uTrackTransitionStyle == 1) {
-                    // 1 — Blur Dissolve: blur leve de 5 amostras em cruz sobre sPrevFrameTexture
-                    float r = peak * 0.016;
-                    vec2 d = vec2(r, r * aspect);
-                    vec4 blurredPrev = prevColor * 0.36
-                        + texture2D(sPrevFrameTexture, clamp(uv + vec2( d.x, 0.0), vec2(0.002), vec2(0.998))) * 0.16
-                        + texture2D(sPrevFrameTexture, clamp(uv + vec2(-d.x, 0.0), vec2(0.002), vec2(0.998))) * 0.16
-                        + texture2D(sPrevFrameTexture, clamp(uv + vec2(0.0,  d.y), vec2(0.002), vec2(0.998))) * 0.16
-                        + texture2D(sPrevFrameTexture, clamp(uv + vec2(0.0, -d.y), vec2(0.002), vec2(0.998))) * 0.16;
-                    return mix(blurredPrev, finalColor, e);
-                } else if (uTrackTransitionStyle == 2) {
-                    // 2 — Scale / Slide Suave: recuo de escala (1.0 + 0.035 * e) + deslocamento vertical (+0.014 * e)
-                    float prevScale = 1.0 + 0.035 * e;
-                    vec2 prevUv = (uv - vec2(0.5)) / prevScale + vec2(0.5) + vec2(0.0, 0.014 * e);
-                    vec4 shiftedPrev = texture2D(sPrevFrameTexture, clamp(prevUv, vec2(0.002), vec2(0.998)));
-                    return mix(shiftedPrev, finalColor, e);
-                } else if (uTrackTransitionStyle == 3) {
-                    // 3 — Fusão Orgânica (Apple Music AutoMix): 2 oitavas de frostValueNoise + luminância + micro-refração líquida
-                    vec2 pOrg = (uv - vec2(0.5)) * aspectScale;
-                    float n1 = frostValueNoise(pOrg * 2.8 + vec2(1.7, 3.1));
-                    float n2 = frostValueNoise(pOrg * 5.6 + vec2(7.3, 2.9));
-                    float organicField = n1 * 0.65 + n2 * 0.35;
-
-                    float prevLuma = dot(prevColor.rgb, vec3(0.2126, 0.7152, 0.0722));
-                    float nextLuma = dot(finalColor.rgb, vec3(0.2126, 0.7152, 0.0722));
-                    float dissolveOrder = clamp(organicField * 0.56 + prevLuma * 0.32 + (1.0 - nextLuma) * 0.12, 0.0, 1.0);
-
-                    float edgeSoft = 0.28;
-                    float sweep = tc * (1.0 + 2.0 * edgeSoft) - edgeSoft;
-                    float mask = smoothstep(dissolveOrder - edgeSoft, dissolveOrder + edgeSoft, sweep);
-
-                    float nx = frostValueNoise(pOrg * 2.8 + vec2(1.95, 3.1));
-                    float ny = frostValueNoise(pOrg * 2.8 + vec2(1.7, 3.35));
-                    vec2 flowGrad = vec2(nx - n1, ny - n1);
-                    float bandPeak = peak * (4.0 * mask * (1.0 - mask) * 0.65 + 0.35);
-                    vec2 liquidUv = clamp(uv + flowGrad * (0.042 * bandPeak), vec2(0.002), vec2(0.998));
-                    vec4 prevLiquid = texture2D(sPrevFrameTexture, liquidUv);
-                    return mix(prevLiquid, finalColor, mask);
-                } else if (uTrackTransitionStyle == 4) {
-                    // 4 — Expansão Radial (Iris Bloom): círculo corrigido pelo aspect ratio a partir do centro da capa + brilho óptico
-                    vec2 center = getCoverCenterGlUv();
-                    float dist = length((uv - center) * aspectScale);
-                    float feather = 0.22;
-                    float radius = mix(-feather, 1.35, e);
-                    float mask = 1.0 - smoothstep(radius - feather, radius + feather, dist);
-                    float dRing = (dist - radius) / 0.11;
-                    float ringGlow = exp(-dRing * dRing) * peak * 0.14;
-                    vec3 outRgb = mix(prevColor.rgb, finalColor.rgb, mask) + vec3(ringGlow);
-                    return vec4(clamp(outRgb, 0.0, 1.0), 1.0);
-                } else if (uTrackTransitionStyle == 5) {
-                    // 5 — Varredura de Prisma (Light Sweep): faixa diagonal com micro-aberração cromática R/G/B e realce especular
-                    float diag = uv.x * 0.65 + (1.0 - uv.y) * 0.35;
-                    float sweepPos = mix(-0.22, 1.22, e);
-                    float feather = 0.18;
-                    float mask = 1.0 - smoothstep(sweepPos - feather, sweepPos + feather, diag);
-                    float dSweep = (diag - sweepPos) / 0.10;
-                    float band = exp(-dSweep * dSweep) * peak;
-
-                    vec2 chromaShift = vec2(0.65, -0.35) * (0.015 * band);
-                    float pr = texture2D(sPrevFrameTexture, clamp(uv + chromaShift, vec2(0.002), vec2(0.998))).r;
-                    float pg = prevColor.g;
-                    float pb = texture2D(sPrevFrameTexture, clamp(uv - chromaShift, vec2(0.002), vec2(0.998))).b;
-                    vec3 prismaPrev = vec3(pr, pg, pb);
-                    vec3 specular = vec3(1.0, 0.96, 0.92) * (band * 0.16);
-                    vec3 outRgb = mix(prismaPrev, finalColor.rgb, mask) + specular;
-                    return vec4(clamp(outRgb, 0.0, 1.0), 1.0);
-                } else if (uTrackTransitionStyle == 6) {
-                    // 6 — Rack Focus (Foco de Lente): quadro anterior avança (1.0 -> 1.055) desfocando progressivamente para finalColor nítido
-                    float zoomScale = 1.0 + 0.055 * e;
-                    vec2 zUv = clamp((uv - vec2(0.5)) / zoomScale + vec2(0.5), vec2(0.002), vec2(0.998));
-                    float blurOut = e * 0.018;
-                    vec2 d = vec2(blurOut, blurOut * aspect);
-                    vec4 prevBlur = texture2D(sPrevFrameTexture, zUv) * 0.36
-                        + texture2D(sPrevFrameTexture, clamp(zUv + vec2( d.x, 0.0), vec2(0.002), vec2(0.998))) * 0.16
-                        + texture2D(sPrevFrameTexture, clamp(zUv + vec2(-d.x, 0.0), vec2(0.002), vec2(0.998))) * 0.16
-                        + texture2D(sPrevFrameTexture, clamp(zUv + vec2(0.0,  d.y), vec2(0.002), vec2(0.998))) * 0.16
-                        + texture2D(sPrevFrameTexture, clamp(zUv + vec2(0.0, -d.y), vec2(0.002), vec2(0.998))) * 0.16;
-                    return mix(prevBlur, finalColor, e);
-                } else if (uTrackTransitionStyle == 7) {
-                    // 7 — Ondulação Líquida (Ripple): onda radial concêntrica amortecida a partir do centro da capa
-                    vec2 center = getCoverCenterGlUv();
-                    vec2 dVec = (uv - center) * aspectScale;
-                    float dist = length(dVec);
-                    vec2 dir = (dist > 0.0001) ? (dVec / dist) : vec2(0.0);
-                    float wave = sin(dist * 26.0 - tc * 14.0) * peak * exp(-dist * 2.4) * 0.024;
-                    vec2 rippleOffset = (dir / max(aspectScale, vec2(0.001))) * wave;
-                    vec4 prevRippled = texture2D(sPrevFrameTexture, clamp(uv + rippleOffset, vec2(0.002), vec2(0.998)));
-                    float reveal = smoothstep(0.0, 1.0, clamp(e * 1.35 - dist * 0.30, 0.0, 1.0));
-                    return mix(prevRippled, finalColor, reveal);
-                } else {
-                    // 0 — Fade Clássico
-                    return mix(prevColor, finalColor, e);
-                }
-            }
-
-            void main() {
-                float screenY = 1.0 - vTexCoord.y;
-                vec4 finalColor;
-                float ditherMask = 0.0;
-                float grainMask = 0.0;
-
-                if (uHomeAlpha >= 0.999) {
-                    finalColor = computeHomeLayerColor(screenY);
-                    ditherMask = (uHomeUseBlur == 1) ? 1.0 : 0.0;
-                    grainMask = (uHomeUseBlur == 1 && uHomeFluidFrosted == 0) ? 1.0 : 0.0;
-                } else {
-                    vec4 lockColor;
-                    float lockDither = 0.0;
-                    float lockGrain = 0.0;
-                    if (uMode == 0) {
-                        lockColor = sampleSharpenedStatic(sStaticTexture, uVideoSize, screenY);
-                    } else if (uMode == 3) {
-                        lockColor = sampleOesCenterCrop(uVideoSize, screenY);
-                    } else if (uResolution.x > uResolution.y) {
-                        // MODO PAISAGEM / TABLET: altura fixa em 100%, enquadramento SEMPRE 1:1 e blur espelhado nas laterais
-                        float screenAspect = uResolution.x / max(uResolution.y, 1.0);
-                        float targetBoxAspect = 1.0;
-                        float coverWidthRatio = clamp(targetBoxAspect / max(screenAspect, 0.001), 0.1, 1.0);
-
-                        float parallaxBoxX = (uGyroParallax == 1) ? (uParallaxOffset.x * 0.005 * uParallaxStrength) : 0.0;
-                        float leftOffset = clamp((1.0 - coverWidthRatio) * uLandscapeHorizontal + parallaxBoxX, 0.0, max(1.0 - coverWidthRatio, 0.0));
-                        float rightLimit = leftOffset + coverWidthRatio;
-
-                        float mainU = (vTexCoord.x - leftOffset) / max(coverWidthRatio, 0.001);
-                        float mainV = screenY;
-
-                        float mediaAspect = uVideoSize.x / max(uVideoSize.y, 1.0);
-                        float fitU = mainU;
-                        float fitV = mainV;
-                        if (mediaAspect > targetBoxAspect) {
-                            float scaleX = targetBoxAspect / mediaAspect;
-                            fitU = (mainU - 0.5) * scaleX + 0.5;
-                        } else if (mediaAspect < targetBoxAspect) {
-                            float scaleY = mediaAspect / targetBoxAspect;
-                            fitV = (mainV - 0.5) * scaleY + 0.5;
-                        }
-
-                        vec2 sharpUv = vec2(clamp(fitU, 0.0, 1.0), clamp(fitV, 0.0, 1.0));
-                        if (uMode == 1 && uStaticZoom > 1.0001) {
-                            sharpUv = (sharpUv - vec2(0.5)) / uStaticZoom + vec2(0.5);
-                        }
-                        vec2 mirrorUv = vec2(fitU, fitV);
-                        if (uGyroParallax == 1) {
-                            float sharpOverscan = 1.0 + 0.028 * uParallaxStrength;
-                            sharpUv = clamp((sharpUv - vec2(0.5)) / sharpOverscan + vec2(0.5) - uParallaxOffset * vec2(0.011, 0.011) * uParallaxStrength, vec2(0.0), vec2(1.0));
-                            mirrorUv += uParallaxOffset * vec2(0.036, 0.036) * uParallaxStrength;
-                        }
-
-                        float sideFadeBand = 0.22;
-                        float leftBlurMask = 0.0;
-                        if (leftOffset > 0.005) {
-                            leftBlurMask = edgeBlurMaskStart(vTexCoord.x, leftOffset, coverWidthRatio * sideFadeBand);
-                        }
-                        float rightBlurMask = 0.0;
-                        if (rightLimit < 0.995) {
-                            rightBlurMask = edgeBlurMaskEnd(vTexCoord.x, rightLimit, coverWidthRatio * sideFadeBand);
-                        }
-                        float totalBlurFactor = clamp(max(leftBlurMask, rightBlurMask), 0.0, 1.0);
-
-                        vec4 sharpColor = sampleSharpMedia(sharpUv);
-                        vec4 softBlur = texture2D(sSoftBlurTexture, mirrorCoords(sharpUv));
-                        vec4 silkyBlur;
-
-                        if (uLockStaticFluid == 1) {
-                            if (totalBlurFactor > 0.001) {
-                                silkyBlur = vec4(
-                                    sampleFluidRgb(
-                                        vec2(vTexCoord.x, screenY),
-                                        screenY,
-                                        sBlurTexture,
-                                        uBlurScale,
-                                        uLockStaticFluidFrosted,
-                                        totalBlurFactor
-                                    ),
-                                    1.0
-                                );
-                            } else {
-                                silkyBlur = sharpColor;
-                            }
-                        } else {
-                            silkyBlur = sampleSilkyBlur(mirrorUv);
-
-                            float distLeft = (leftOffset > 0.005) ? max(leftOffset - vTexCoord.x, 0.0) : 0.0;
-                            float distRight = (rightLimit < 0.995) ? max(vTexCoord.x - rightLimit, 0.0) : 0.0;
-                            float distOutside = max(distLeft, distRight);
-
-                            if (distOutside > 0.0001) {
-                                float edgeAnchorU = (distLeft > 0.0) ? 0.025 : 0.975;
-                                vec3 trueEdgeAvg = sampleTrueVerticalEdgeAvg(edgeAnchorU);
-                                float trueEdgeLuma = dot(trueEdgeAvg, vec3(0.2126, 0.7152, 0.0722));
-                                float darkBorderMask = 1.0 - smoothstep(0.04, 0.20, trueEdgeLuma);
-
-                                if (uProgressiveFarBlur == 1) {
-                                    float farStrength = smoothstep(0.10, 1.0, uBlurScale);
-                                    if (farStrength > 0.001) {
-                                        float farMix = smoothstep(0.0, 0.13, distOutside) * farStrength;
-                                        float edgeU = (distLeft > 0.0)
-                                            ? clamp(0.05 + distLeft * 0.35, 0.05, 0.22)
-                                            : clamp(0.95 - distRight * 0.35, 0.78, 0.95);
-                                        float localY = clamp(fitV, 0.05, 0.95);
-                                        vec4 farLocal = texture2D(sFarBlurTexture, vec2(edgeU, localY));
-                                        vec4 farAvg = (
-                                            texture2D(sFarBlurTexture, vec2(edgeU, 0.20)) +
-                                            texture2D(sFarBlurTexture, vec2(edgeU, 0.50)) +
-                                            texture2D(sFarBlurTexture, vec2(edgeU, 0.80))
-                                        ) / 3.0;
-                                        vec4 farBlur = mix(farLocal, farAvg, farMix * 0.55);
-                                        if (darkBorderMask > 0.001) {
-                                            farBlur.rgb = mix(farBlur.rgb, trueEdgeAvg, darkBorderMask * 0.85);
-                                        }
-                                        silkyBlur = mix(silkyBlur, farBlur, farMix);
-                                    }
-                                }
-
-                                if (darkBorderMask > 0.001) {
-                                    float localY = clamp(fitV, 0.05, 0.95);
-                                    vec3 localEdge = texture2D(sSoftBlurTexture, vec2(edgeAnchorU, localY)).rgb;
-                                    vec3 darkAnchor = mix(localEdge, trueEdgeAvg, 0.72);
-                                    float dampMix = smoothstep(0.0, 0.16, distOutside) * darkBorderMask * 0.86;
-                                    silkyBlur.rgb = mix(silkyBlur.rgb, darkAnchor, dampMix);
-                                }
-                            }
-                        }
-
-                        if (uBlurColorTint > 0.001) {
-                            vec3 leftTint = toAppleMusicMatteTone(sampleVerticalEdgeTone(0.09, 0.17));
-                            vec3 rightTint = toAppleMusicMatteTone(sampleVerticalEdgeTone(0.91, 0.83));
-                            float edgeSplit = smoothstep(
-                                leftOffset + coverWidthRatio * 0.35,
-                                leftOffset + coverWidthRatio * 0.65,
-                                vTexCoord.x
-                            );
-                            vec3 regionTint = mix(leftTint, rightTint, edgeSplit);
-                            softBlur.rgb = blendLivingColorTint(softBlur.rgb, regionTint, uBlurColorTint * 0.42);
-                            if (uLockStaticFluid == 0) {
-                                silkyBlur.rgb = blendLivingColorTint(silkyBlur.rgb, regionTint, uBlurColorTint);
-                            }
-                        }
-
-                        lockColor = blendCoverToBlur(sharpColor, softBlur, silkyBlur, totalBlurFactor);
-                        lockDither = 1.0;
-                        lockGrain = (uLockStaticFluidFrosted == 1) ? 0.0 : totalBlurFactor;
-
-                        lockColor.rgb *= (1.0 - uCoverDim);
-                        lockColor.rgb = applyEdgeGradients(lockColor.rgb, screenY);
-                    } else {
-                        // MODO RETRATO: caixa proporcional centralizada verticalmente com blur espelhado e esticamento vertical progressivo
-                        float baseBoxAspect = (uForceSquare == 1) ? 1.0 : (3.0 / 4.0);
-                        float minHeightRatio = (uForceSquare == 1) ? 0.38 : 0.45;
-                        float baseHeightRatio = (uResolution.x / baseBoxAspect) / max(uResolution.y, 1.0);
-                        baseHeightRatio = clamp(baseHeightRatio, minHeightRatio, 0.68);
-
-                        float targetHeightRatio = mix(baseHeightRatio, 0.95, uCoverExpansion);
-                        float parallaxBoxY = (uGyroParallax == 1) ? (uParallaxOffset.y * 0.005 * uParallaxStrength) : 0.0;
-                        float topOffset = clamp(mix(uTopOffset, 0.025, uCoverExpansion) + parallaxBoxY, 0.0, max(1.0 - targetHeightRatio, 0.0));
-
-                        float currentBoxAspect = uResolution.x / max(uResolution.y * targetHeightRatio, 1.0);
-
-                        float scaleX = 1.0;
-                        float scaleY = 1.0;
-                        if (!STRETCH_1X1_VERTICALLY) {
-                            float mediaAspect = uVideoSize.x / max(uVideoSize.y, 1.0);
-                            if (currentBoxAspect < mediaAspect) {
-                                scaleX = currentBoxAspect / mediaAspect;
-                            } else if (uForceSquare == 1 && currentBoxAspect > mediaAspect) {
-                                scaleY = mediaAspect / currentBoxAspect;
-                            }
-                        }
-
-                        float bottomLimit = topOffset + targetHeightRatio;
-                        float centeredX = (vTexCoord.x - 0.5) * scaleX + 0.5;
-                        float rawMainV = (screenY - topOffset) / targetHeightRatio;
-                        float mainV = (rawMainV - 0.5) * scaleY + 0.5;
-                        float mirrorV = (stretchMirroredVertical(rawMainV) - 0.5) * scaleY + 0.5;
-
-                        vec2 sharpUv = vec2(centeredX, clamp(mainV, 0.0, 1.0));
-                        if (uMode == 1 && uStaticZoom > 1.0001) {
-                            sharpUv = (sharpUv - vec2(0.5)) / uStaticZoom + vec2(0.5);
-                        }
-                        vec2 mirrorUv = vec2(centeredX, mirrorV);
-                        if (uGyroParallax == 1) {
-                            float sharpOverscan = 1.0 + 0.028 * uParallaxStrength;
-                            sharpUv = clamp((sharpUv - vec2(0.5)) / sharpOverscan + vec2(0.5) - uParallaxOffset * vec2(0.011, 0.011) * uParallaxStrength, vec2(0.0), vec2(1.0));
-                            mirrorUv += uParallaxOffset * vec2(0.036, 0.036) * uParallaxStrength;
-                        }
-
-                        float fadeBand = mix(0.15, 0.045, uCoverExpansion);
-                        float bottomFadeBand = mix(0.18, 0.06, uCoverExpansion);
-
-                        float topBlurMask = 0.0;
-                        if (topOffset > 0.005) {
-                            topBlurMask = edgeBlurMaskStart(screenY, topOffset, targetHeightRatio * fadeBand);
-                        }
-                        float bottomBlurMask = 0.0;
-                        if (bottomLimit < 0.995) {
-                            bottomBlurMask = edgeBlurMaskEnd(screenY, bottomLimit, targetHeightRatio * bottomFadeBand);
-                        }
-                        float totalBlurFactor = clamp(max(topBlurMask, bottomBlurMask), 0.0, 1.0);
-
-                        vec4 sharpColor = sampleSharpMedia(sharpUv);
-                        vec4 softBlur = texture2D(sSoftBlurTexture, mirrorCoords(sharpUv));
-                        vec4 silkyBlur;
-
-                        if (uLockStaticFluid == 1) {
-                            if (totalBlurFactor > 0.001) {
-                                silkyBlur = vec4(
-                                    sampleFluidRgb(
-                                        vec2(vTexCoord.x, screenY),
-                                        screenY,
-                                        sBlurTexture,
-                                        uBlurScale,
-                                        uLockStaticFluidFrosted,
-                                        totalBlurFactor
-                                    ),
-                                    1.0
-                                );
-                            } else {
-                                silkyBlur = sharpColor;
-                            }
-                        } else {
-                            silkyBlur = sampleSilkyBlur(mirrorUv);
-
-                            float distTop = (topOffset > 0.005) ? max(topOffset - screenY, 0.0) : 0.0;
-                            float distBot = (bottomLimit < 0.995) ? max(screenY - bottomLimit, 0.0) : 0.0;
-                            float distOutside = max(distTop, distBot);
-
-                            if (distOutside > 0.0001) {
-                                float edgeAnchorV = (distTop > 0.0) ? 0.025 : 0.975;
-                                vec3 trueEdgeAvg = sampleTrueHorizontalEdgeAvg(edgeAnchorV);
-                                float trueEdgeLuma = dot(trueEdgeAvg, vec3(0.2126, 0.7152, 0.0722));
-                                float darkBorderMask = 1.0 - smoothstep(0.04, 0.20, trueEdgeLuma);
-
-                                if (uProgressiveFarBlur == 1) {
-                                    float farStrength = smoothstep(0.10, 1.0, uBlurScale);
-                                    if (farStrength > 0.001) {
-                                        float farMix = smoothstep(0.0, 0.14, distOutside) * farStrength;
-                                        float edgeV = (distTop > 0.0)
-                                            ? clamp(0.05 + distTop * 0.35, 0.05, 0.22)
-                                            : clamp(0.95 - distBot * 0.35, 0.78, 0.95);
-                                        float localX = clamp(centeredX, 0.05, 0.95);
-                                        vec4 farLocal = texture2D(sFarBlurTexture, vec2(localX, edgeV));
-                                        vec4 farAvg = (
-                                            texture2D(sFarBlurTexture, vec2(0.20, edgeV)) +
-                                            texture2D(sFarBlurTexture, vec2(0.50, edgeV)) +
-                                            texture2D(sFarBlurTexture, vec2(0.80, edgeV))
-                                        ) / 3.0;
-                                        vec4 farBlur = mix(farLocal, farAvg, farMix * 0.55);
-                                        if (darkBorderMask > 0.001) {
-                                            farBlur.rgb = mix(farBlur.rgb, trueEdgeAvg, darkBorderMask * 0.85);
-                                        }
-                                        silkyBlur = mix(silkyBlur, farBlur, farMix);
-                                    }
-                                }
-
-                                if (darkBorderMask > 0.001) {
-                                    float localX = clamp(centeredX, 0.05, 0.95);
-                                    vec3 localEdge = texture2D(sSoftBlurTexture, vec2(localX, edgeAnchorV)).rgb;
-                                    vec3 darkAnchor = mix(localEdge, trueEdgeAvg, 0.72);
-                                    float dampMix = smoothstep(0.0, 0.18, distOutside) * darkBorderMask * 0.86;
-                                    silkyBlur.rgb = mix(silkyBlur.rgb, darkAnchor, dampMix);
-                                }
-                            }
-                        }
-
-                        if (uBlurColorTint > 0.001) {
-                            vec3 topTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(0.09, 0.17));
-                            vec3 botTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(0.91, 0.83));
-                            float edgeSplit = smoothstep(
-                                topOffset + targetHeightRatio * 0.35,
-                                topOffset + targetHeightRatio * 0.65,
-                                screenY
-                            );
-                            vec3 regionTint = mix(topTint, botTint, edgeSplit);
-                            softBlur.rgb = blendLivingColorTint(softBlur.rgb, regionTint, uBlurColorTint * 0.42);
-                            if (uLockStaticFluid == 0) {
-                                silkyBlur.rgb = blendLivingColorTint(silkyBlur.rgb, regionTint, uBlurColorTint);
-                            }
-                        }
-
-                        lockColor = blendCoverToBlur(sharpColor, softBlur, silkyBlur, totalBlurFactor);
-                        lockDither = 1.0;
-                        lockGrain = (uLockStaticFluidFrosted == 1) ? 0.0 : totalBlurFactor;
-
-                        lockColor.rgb *= (1.0 - uCoverDim);
-                        lockColor.rgb = applyEdgeGradients(lockColor.rgb, screenY);
-                    }
-
-                    if (uShowMetadata == 1 && (uMode == 1 || uMode == 2) && uMetadataAlpha > 0.001) {
-                        float metaTop = uMetadataUvBounds.x + uMetadataOffsetY;
-                        float metaBot = uMetadataUvBounds.y + uMetadataOffsetY;
-                        if (screenY >= metaTop && screenY <= metaBot) {
-                            float metaV = (screenY - metaTop) / max(metaBot - metaTop, 0.0001);
-                            vec4 metaColor = texture2D(sMetadataTexture, vec2(vTexCoord.x, clamp(metaV, 0.0, 1.0)));
-                            float mAlpha = clamp(metaColor.a * uMetadataAlpha, 0.0, 1.0);
-                            lockColor.rgb = clamp(metaColor.rgb * uMetadataAlpha + lockColor.rgb * (1.0 - mAlpha), 0.0, 1.0);
-                        }
-                    }
-
-                    if (uHomeAlpha > 0.001) {
-                        vec4 homeColor = computeHomeLayerColor(screenY);
-                        float homeDitherMask = (uHomeUseBlur == 1) ? 1.0 : 0.0;
-                        float homeGrainMask = (uHomeUseBlur == 1 && uHomeFluidFrosted == 0) ? 1.0 : 0.0;
-                        finalColor = mix(lockColor, homeColor, uHomeAlpha);
-                        ditherMask = mix(lockDither, homeDitherMask, uHomeAlpha);
-                        grainMask = mix(lockGrain, homeGrainMask, uHomeAlpha);
-                    } else {
-                        finalColor = lockColor;
-                        ditherMask = lockDither;
-                        grainMask = lockGrain;
-                    }
-                }
-
-                if (ditherMask > 0.001) {
-                    float ign = interleavedGradientNoise(gl_FragCoord.xy) - 0.5;
-                    finalColor.rgb += vec3(ign * (1.25 / 255.0) * ditherMask);
-                    if (uFilmGrainEnabled == 1 && grainMask > 0.001) {
-                        finalColor.rgb += vec3(ign * 0.028 * grainMask);
-                    }
-                    finalColor.rgb = clamp(finalColor.rgb, 0.0, 1.0);
-                }
-
-                if (uTrackFadeAlpha < 0.999) {
-                    vec4 prevColor = texture2D(sPrevFrameTexture, vTexCoord);
-                    gl_FragColor = applyTrackTransition(prevColor, finalColor, vTexCoord, uTrackFadeAlpha);
-                } else {
-                    gl_FragColor = finalColor;
-                }
-            }
-        """
     }
 }

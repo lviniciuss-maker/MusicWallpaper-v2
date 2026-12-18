@@ -1,3 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">MusicWallpaper</string>
     <string name="app_subtitle">Live Lockscreen Animated Artwork</string>
@@ -16,6 +17,42 @@
     <string name="tab_appearance">Appearance</string>
     <string name="tab_behavior">Behavior</string>
     <string name="tab_system">System</string>
+    <string name="tab_lockscreen">Lockscreen</string>
+    <string name="tab_home">Home</string>
+    <string name="tab_media">Media</string>
+
+    <string name="accordion_cover_framing_title">Cover &amp; Framing</string>
+    <string name="accordion_bg_blur_title">Background &amp; Blur</string>
+    <string name="accordion_light_shadows_title">Light, Shadows &amp; Dimmer</string>
+    <string name="accordion_anim_motion_title">Animations &amp; Motion</string>
+    <string name="accordion_metadata_title">Metadata</string>
+
+    <string name="summary_cover_framing">%1$s • Pos %2$d%% • Exp %3$d%%</string>
+    <string name="summary_bg_blur_two">Blur %1$d%% • %2$s</string>
+    <string name="summary_bg_blur_three">Blur %1$d%% • %2$s • %3$s</string>
+    <string name="summary_mirrored">Mirrored</string>
+    <string name="summary_frosted">Frosted</string>
+    <string name="summary_progressive_short">Progressive</string>
+    <string name="summary_light_shadows">Dim %1$d%% • Shadows: %2$s • Night: %3$s</string>
+    <string name="summary_on">On</string>
+    <string name="summary_off">Off</string>
+    <string name="summary_shadows_tinted">Tinted</string>
+    <string name="summary_anim_motion">%1$s • Zoom: %2$s • Parallax: %3$s</string>
+    <string name="summary_metadata_active">Active • %1$s • %2$s</string>
+
+    <string name="section_home_mode_title">Home Screen Mode</string>
+    <string name="home_mode_cover">With Cover</string>
+    <string name="home_mode_diffusion">Diffusion</string>
+    <string name="home_mode_fixed_photo">Fixed Photo</string>
+    <string name="home_mode_desc_cover">Displays the album cover on the Home Screen with independent position, blur, and expansion.</string>
+
+    <string name="section_standby_lock_title">Lockscreen Standby Wallpaper</string>
+    <string name="section_pause_behavior_title">Pause Behavior</string>
+    <string name="section_search_players_title">Artwork Search &amp; Players</string>
+    <string name="section_perm_updates_title">Permissions &amp; Updates</string>
+    <string name="section_perf_battery_title">Performance &amp; Battery</string>
+    <string name="section_storage_cache_title">Storage &amp; Cache</string>
+    <string name="section_backup_diag_title">Backup &amp; Diagnostics</string>
 
     <string name="section_shadows_title">Shadows &amp; Gradients</string>
     <string name="section_presets_title">Quick Visual Presets</string>
@@ -149,12 +186,15 @@
     <string name="home_blur_style_title">Diffusion style</string>
     <string name="home_blur_style_classic">Classic</string>
     <string name="home_blur_style_fluid">Fluid</string>
-    <string name="home_blur_fluid_speed_title">Fluid speed</string>
+    <string name="home_blur_style_spin">Diffuse Spin</string>
+    <string name="home_blur_style_aurora">Aurora</string>
+    <string name="home_blur_style_orbs">Orbs</string>
+    <string name="home_blur_fluid_speed_title">Animation speed</string>
     <string name="home_blur_fluid_speed_slow">Slow</string>
     <string name="home_blur_fluid_speed_medium">Medium</string>
     <string name="home_blur_fluid_speed_dynamic">Dynamic</string>
     <string name="chk_home_blur_fluid_frosted_title">Frosted glass overlay</string>
-    <string name="chk_home_blur_fluid_frosted_desc">Adds a pure etched frosted-glass texture over Home Screen Diffusion (Classic and Fluid) with no color washout.</string>
+    <string name="chk_home_blur_fluid_frosted_desc">Adds a pure etched frosted-glass texture over Home Screen Diffusion (all styles) with no color washout.</string>
     <string name="home_blur_brightness_format">Home Diffusion Brightness: %1$d%%</string>
     <string name="home_blur_photo_section_title">Home Screen Standby Wallpaper (when music stops)</string>
     <string name="btn_pick_home_blur_photo">Choose Home Screen Standby Photo</string>
@@ -202,6 +242,12 @@
     <string name="static_zoom_intensity_title">Zoom animation intensity</string>
     <string name="chk_lock_static_fluid_title">Fluid background on static covers</string>
     <string name="chk_lock_static_fluid_desc">Replaces the mirrored blur on the Lockscreen with slow organic color waves when an album has no animated cover.</string>
+    <string name="lock_static_bg_style_title">Animation style</string>
+    <string name="lock_static_bg_style_fluid">Fluid</string>
+    <string name="lock_static_bg_style_spin">Diffuse Spin</string>
+    <string name="lock_static_bg_style_aurora">Aurora</string>
+    <string name="lock_static_bg_style_orbs">Orbs</string>
+    <string name="lock_static_fluid_speed_title">Animation speed</string>
     <string name="chk_lock_static_fluid_frosted_title">Frosted glass overlay</string>
     <string name="chk_lock_static_fluid_frosted_desc">Applies a pure etched frosted-glass texture over the blurred area around the cover without washing out colors or blurring the central artwork.</string>
     <string name="section_track_transition_title">Track Transitions</string>
@@ -240,6 +286,15 @@
     <string name="metadata_font_condensed">Condensed (Poster)</string>
     <string name="metadata_font_mono">Technical (Mono)</string>
     <string name="metadata_font_vinyl">UPPERCASE (VINYL)</string>
+    <string name="metadata_color_title">Text color</string>
+    <string name="metadata_color_white">White</string>
+    <string name="metadata_color_dynamic">Cover Color</string>
+    <string name="metadata_color_custom">Custom</string>
+    <string name="metadata_color_hex_btn">#HEX</string>
+    <string name="metadata_color_hex_dialog_title">Custom Text Color</string>
+    <string name="metadata_color_hex_hint">#FFFFFF</string>
+    <string name="metadata_color_hex_invalid">Invalid hex color. Use #RRGGBB format.</string>
+    <string name="btn_apply">Apply</string>
     <string name="metadata_anim_title">Text animation</string>
     <string name="metadata_anim_with_cover">With cover</string>
     <string name="metadata_anim_slide_up">Slide Up</string>
@@ -314,4 +369,39 @@
 
     <string name="faq_q8">8. Why doesn\'t \"Dynamic System Colors (Material You)\" show up on my phone?</string>
     <string name="faq_a8">This feature is exclusively enabled on Google Pixel 7 or newer devices, as it relies on Pixel\'s native Material You lockscreen color engine (with a strict 60-second cooldown to protect CPU performance).</string>
+
+    <string name="accordion_lyrics_title">Synced Lyrics</string>
+    <string name="summary_lyrics_active">%1$s • %2$s • %3$s</string>
+    <string name="summary_lyrics_active_offset">%1$s • %2$s • %3$s • %4$s</string>
+    <string name="chk_show_lyrics_title">Show synced lyrics</string>
+    <string name="chk_show_lyrics_desc">Fetches time-synced lyrics from public sources without login and displays them over the wallpaper.</string>
+    <string name="lyrics_target_title">Where to show</string>
+    <string name="lyrics_target_lock">Lockscreen</string>
+    <string name="lyrics_target_home">Home Screen</string>
+    <string name="lyrics_target_both">Both</string>
+    <string name="lyrics_lines_title">Layout / Lines</string>
+    <string name="lyrics_lines_1">1 line</string>
+    <string name="lyrics_lines_2">2 lines</string>
+    <string name="lyrics_lines_3">3 lines</string>
+    <string name="lyrics_sync_title">Sync mode</string>
+    <string name="lyrics_sync_line">Line by line</string>
+    <string name="lyrics_sync_syllable">Syllable (Karaoke)</string>
+    <string name="lyrics_sync_line_short">Line</string>
+    <string name="lyrics_sync_syllable_short">Syllable</string>
+    <string name="lyrics_sync_hint">Line by line saves more battery. Syllable mode automatically falls back to line by line when a song has no word-level timing.</string>
+    <string name="lyrics_lock_vertical_title">Vertical Position (Lockscreen)</string>
+    <string name="lyrics_lock_vertical_sub">Adjusts the height of the lyrics block on the Lockscreen.</string>
+    <string name="lyrics_home_vertical_title">Vertical Position (Home Screen)</string>
+    <string name="lyrics_home_vertical_sub">Adjusts the height of the lyrics block on the Home Screen.</string>
+    <string name="lyrics_home_fixed_photo_note">Note: Home Screen is set to Fixed Photo mode, so lyrics are hidden on the Home Screen.</string>
+    <string name="lyrics_offset_title">Sync Offset</string>
+    <string name="lyrics_offset_sub">Advance (+) or delay (-) lyrics to fine-tune timing with your player.</string>
+    <string name="lyrics_offset_reset">Reset to 0 ms</string>
+    <string name="chk_lyrics_hide_metadata_title">Hide metadata when lyrics are available</string>
+    <string name="chk_lyrics_hide_metadata_desc">Temporarily hides track title/artist on the Lockscreen while synced lyrics are active; falls back to metadata for instrumental tracks.</string>
+    <string name="lyrics_inherit_metadata_note">Font, alignment, size, and color automatically follow your Track Metadata settings.</string>
+
+    <string name="ui_style_selector_title">Interface style</string>
+    <string name="ui_style_m3e">Material 3 Expressive</string>
+    <string name="ui_style_liquid_glass">Liquid Glass</string>
 </resources>

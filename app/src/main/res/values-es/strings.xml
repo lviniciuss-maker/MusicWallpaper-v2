@@ -1,3 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">MusicWallpaper</string>
     <string name="app_subtitle">Portadas Animadas en la Pantalla de Bloqueo</string>
@@ -16,6 +17,42 @@
     <string name="tab_appearance">Apariencia</string>
     <string name="tab_behavior">Comportamiento</string>
     <string name="tab_system">Sistema</string>
+    <string name="tab_lockscreen">Bloqueo</string>
+    <string name="tab_home">Inicio</string>
+    <string name="tab_media">Medios</string>
+
+    <string name="accordion_cover_framing_title">Portada y Encuadre</string>
+    <string name="accordion_bg_blur_title">Fondo y Blur</string>
+    <string name="accordion_light_shadows_title">Luz, Sombras y Dimmer</string>
+    <string name="accordion_anim_motion_title">Animaciones y Movimiento</string>
+    <string name="accordion_metadata_title">Metadatos</string>
+
+    <string name="summary_cover_framing">%1$s • Pos %2$d%% • Exp %3$d%%</string>
+    <string name="summary_bg_blur_two">Blur %1$d%% • %2$s</string>
+    <string name="summary_bg_blur_three">Blur %1$d%% • %2$s • %3$s</string>
+    <string name="summary_mirrored">Reflejado</string>
+    <string name="summary_frosted">Esmerilado</string>
+    <string name="summary_progressive_short">Progresivo</string>
+    <string name="summary_light_shadows">Oscur. %1$d%% • Sombras: %2$s • Nocturno: %3$s</string>
+    <string name="summary_on">On</string>
+    <string name="summary_off">Off</string>
+    <string name="summary_shadows_tinted">Teñidas</string>
+    <string name="summary_anim_motion">%1$s • Zoom: %2$s • Paralaje: %3$s</string>
+    <string name="summary_metadata_active">Activo • %1$s • %2$s</string>
+
+    <string name="section_home_mode_title">Modo de Pantalla de Inicio</string>
+    <string name="home_mode_cover">Con Portada</string>
+    <string name="home_mode_diffusion">Difusión</string>
+    <string name="home_mode_fixed_photo">Foto Fija</string>
+    <string name="home_mode_desc_cover">Muestra la portada del álbum en la Pantalla de Inicio con posición, blur y expansión independientes.</string>
+
+    <string name="section_standby_lock_title">Fondo de Espera (Bloqueo)</string>
+    <string name="section_pause_behavior_title">Comportamiento al Pausar</string>
+    <string name="section_search_players_title">Búsqueda de Portadas y Reproductores</string>
+    <string name="section_perm_updates_title">Permisos y Actualizaciones</string>
+    <string name="section_perf_battery_title">Rendimiento y Batería</string>
+    <string name="section_storage_cache_title">Almacenamiento y Caché</string>
+    <string name="section_backup_diag_title">Copia de Seguridad y Diagnóstico</string>
 
     <string name="section_shadows_title">Sombras y Degradados</string>
     <string name="section_presets_title">Preajustes Visuales Rápidos</string>
@@ -149,12 +186,15 @@
     <string name="home_blur_style_title">Estilo de difusión</string>
     <string name="home_blur_style_classic">Clásico</string>
     <string name="home_blur_style_fluid">Fluido</string>
-    <string name="home_blur_fluid_speed_title">Velocidad del fluido</string>
+    <string name="home_blur_style_spin">Giro Suave</string>
+    <string name="home_blur_style_aurora">Aurora</string>
+    <string name="home_blur_style_orbs">Orbes</string>
+    <string name="home_blur_fluid_speed_title">Velocidad de animación</string>
     <string name="home_blur_fluid_speed_slow">Lento</string>
     <string name="home_blur_fluid_speed_medium">Medio</string>
     <string name="home_blur_fluid_speed_dynamic">Dinámico</string>
     <string name="chk_home_blur_fluid_frosted_title">Capa de vidrio esmerilado</string>
-    <string name="chk_home_blur_fluid_frosted_desc">Aplica una textura pura de vidrio esmerilado satinado sobre la Difusión de Inicio (Clásico y Fluido) sin blanquear los colores.</string>
+    <string name="chk_home_blur_fluid_frosted_desc">Aplica una textura pura de vidrio esmerilado satinado sobre la Difusión de Inicio (todos los estilos) sin blanquear los colores.</string>
     <string name="home_blur_brightness_format">Brillo de Difusión en Inicio: %1$d%%</string>
     <string name="home_blur_photo_section_title">Fondo de Pantalla de Inicio (sin música)</string>
     <string name="btn_pick_home_blur_photo">Elegir Foto de Espera de Inicio</string>
@@ -202,6 +242,12 @@
     <string name="static_zoom_intensity_title">Intensidad del zoom</string>
     <string name="chk_lock_static_fluid_title">Fondo fluido en portadas estáticas</string>
     <string name="chk_lock_static_fluid_desc">Reemplaza el desenfoque reflejado en la Pantalla de Bloqueo por ondas orgánicas de color cuando el álbum no tiene portada animada.</string>
+    <string name="lock_static_bg_style_title">Estilo de animación</string>
+    <string name="lock_static_bg_style_fluid">Fluido</string>
+    <string name="lock_static_bg_style_spin">Giro Suave</string>
+    <string name="lock_static_bg_style_aurora">Aurora</string>
+    <string name="lock_static_bg_style_orbs">Orbes</string>
+    <string name="lock_static_fluid_speed_title">Velocidad de animación</string>
     <string name="chk_lock_static_fluid_frosted_title">Capa de vidrio esmerilado</string>
     <string name="chk_lock_static_fluid_frosted_desc">Aplica una textura pura de vidrio esmerilado satinado solo en el área desenfocada alrededor de la portada, sin blanquear los colores y manteniendo la portada central nítida.</string>
     <string name="section_track_transition_title">Transición entre Canciones</string>
@@ -240,6 +286,15 @@
     <string name="metadata_font_condensed">Condensada (Póster)</string>
     <string name="metadata_font_mono">Técnica (Mono)</string>
     <string name="metadata_font_vinyl">MAYÚSCULAS (VINILO)</string>
+    <string name="metadata_color_title">Color del texto</string>
+    <string name="metadata_color_white">Blanco</string>
+    <string name="metadata_color_dynamic">Color de Portada</string>
+    <string name="metadata_color_custom">Personalizada</string>
+    <string name="metadata_color_hex_btn">#HEX</string>
+    <string name="metadata_color_hex_dialog_title">Color Personalizado del Texto</string>
+    <string name="metadata_color_hex_hint">#FFFFFF</string>
+    <string name="metadata_color_hex_invalid">Color hexadecimal inválido. Usa el formato #RRGGBB.</string>
+    <string name="btn_apply">Aplicar</string>
     <string name="metadata_anim_title">Animación de metadatos</string>
     <string name="metadata_anim_with_cover">Con la portada</string>
     <string name="metadata_anim_slide_up">Slide Up</string>
@@ -314,4 +369,39 @@
 
     <string name="faq_q8">8. ¿Por qué no aparece \"Colores Dinámicos del Sistema (Material You)\" en mi teléfono?</string>
     <string name="faq_a8">Esta función está habilitada exclusivamente en dispositivos Google Pixel 7 o superiores, ya que depende del motor nativo Material You de Pixel en la pantalla de bloqueo (con un intervalo de 60 segundos para proteger la CPU).</string>
+
+    <string name="accordion_lyrics_title">Letras Sincronizadas</string>
+    <string name="summary_lyrics_active">%1$s • %2$s • %3$s</string>
+    <string name="summary_lyrics_active_offset">%1$s • %2$s • %3$s • %4$s</string>
+    <string name="chk_show_lyrics_title">Mostrar letras sincronizadas</string>
+    <string name="chk_show_lyrics_desc">Busca letras sincronizadas en fuentes públicas sin iniciar sesión y las muestra sobre el fondo de pantalla.</string>
+    <string name="lyrics_target_title">Dónde mostrar</string>
+    <string name="lyrics_target_lock">Bloqueo</string>
+    <string name="lyrics_target_home">Inicio</string>
+    <string name="lyrics_target_both">Ambos</string>
+    <string name="lyrics_lines_title">Estilo / Líneas</string>
+    <string name="lyrics_lines_1">1 línea</string>
+    <string name="lyrics_lines_2">2 líneas</string>
+    <string name="lyrics_lines_3">3 líneas</string>
+    <string name="lyrics_sync_title">Sincronización</string>
+    <string name="lyrics_sync_line">Línea a línea</string>
+    <string name="lyrics_sync_syllable">Sílaba a sílaba</string>
+    <string name="lyrics_sync_line_short">Línea</string>
+    <string name="lyrics_sync_syllable_short">Sílaba</string>
+    <string name="lyrics_sync_hint">Línea a línea ahorra más batería. Sílaba a sílaba cambia automáticamente a línea a línea cuando la canción no tiene sincronización por palabra.</string>
+    <string name="lyrics_lock_vertical_title">Posición Vertical (Bloqueo)</string>
+    <string name="lyrics_lock_vertical_sub">Ajusta la altura del bloque de letras en la Pantalla de Bloqueo.</string>
+    <string name="lyrics_home_vertical_title">Posición Vertical (Inicio)</string>
+    <string name="lyrics_home_vertical_sub">Ajusta la altura del bloque de letras en la Pantalla de Inicio.</string>
+    <string name="lyrics_home_fixed_photo_note">Nota: la Pantalla de Inicio está en modo Foto Fija, por lo que las letras se ocultan en Inicio.</string>
+    <string name="lyrics_offset_title">Ajuste de Sincronía (Offset)</string>
+    <string name="lyrics_offset_sub">Adelanta (+) o retrasa (-) la letra para ajustarla con precisión a tu reproductor.</string>
+    <string name="lyrics_offset_reset">Restablecer a 0 ms</string>
+    <string name="chk_lyrics_hide_metadata_title">Ocultar metadatos cuando haya letra</string>
+    <string name="chk_lyrics_hide_metadata_desc">Oculta temporalmente el título y artista en Bloqueo mientras haya letra sincronizada; en pistas instrumentales se muestran los metadatos.</string>
+    <string name="lyrics_inherit_metadata_note">La fuente, alineación, tamaño y color siguen automáticamente los ajustes de Metadatos.</string>
+
+    <string name="ui_style_selector_title">Estilo de la interfaz</string>
+    <string name="ui_style_m3e">Material 3 Expressive</string>
+    <string name="ui_style_liquid_glass">Liquid Glass</string>
 </resources>
