@@ -59,6 +59,7 @@ import android.util.TypedValue
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
@@ -544,6 +545,8 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var activeLyricLineIndex: Int = -1
         private var lastRenderedLyricsPosMs: Long = -1L
         private var lyricsLineTransitionProgress: Float = 1f
+        private var lyricsSlideDirection: Float = 1f
+        private var lyricsEnteringFromIntro: Boolean = false
         private var lyricsLineFadeAnimator: ValueAnimator? = null
         private var pendingLyricsTrackKey: String = ""
         private var pendingLyricsArtist: String = ""
@@ -662,7 +665,8 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var userShowTrackMetadata = false
         private var userMetadataVerticalPercent = 78
         private var userMetadataAlignment = 1
-        private var userMetadataTextSize = 1
+        private var userMetadataTextSizePercent = 100
+        private var userMetadataWidthPercent = 100
         private var userMetadataFontStyle = 0
         private var userMetadataAnimation = 0
         private var userMetadataColorMode = 0
@@ -676,7 +680,8 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var userLyricsHomeVerticalPercent = 22
         private var userLyricsHideMetadata = true
         private var userLyricsAlignment = 1
-        private var userLyricsTextSize = 1
+        private var userLyricsTextSizePercent = 100
+        private var userLyricsWidthPercent = 100
         private var userLyricsFontStyle = 0
         private var userLyricsColorMode = 0
         private var userLyricsCustomColor = Color.WHITE
@@ -867,7 +872,8 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                 if (trackFadeAnimator?.isRunning != true &&
                     homeFadeAnimator?.isRunning != true &&
-                    offsetSlideAnimator?.isRunning != true
+                    offsetSlideAnimator?.isRunning != true &&
+                    lyricsLineFadeAnimator?.isRunning != true
                 ) {
                     drawFrame(updateTex = false, forceBlurPass = false)
                 }
@@ -2569,21 +2575,24 @@ class BlurVideoWallpaperService : WallpaperService() {
             animationFpsCap = prefs.getInt(KEY_ANIMATION_FPS_CAP, 1).coerceIn(0, 2)
             val prevShowMetadata = userShowTrackMetadata
             val prevMetadataAlignment = userMetadataAlignment
-            val prevMetadataTextSize = userMetadataTextSize
+            val prevMetadataTextSize = userMetadataTextSizePercent
+            val prevMetadataWidth = userMetadataWidthPercent
             val prevMetadataFontStyle = userMetadataFontStyle
             val prevMetadataColorMode = userMetadataColorMode
             val prevMetadataCustomColor = userMetadataCustomColor
             userShowTrackMetadata = prefs.getBoolean(KEY_SHOW_TRACK_METADATA, false)
             userMetadataVerticalPercent = prefs.getInt(KEY_METADATA_VERTICAL_PERCENT, 78).coerceIn(0, 100)
             userMetadataAlignment = prefs.getInt(KEY_METADATA_ALIGNMENT, 1).coerceIn(0, 2)
-            userMetadataTextSize = prefs.getInt(KEY_METADATA_TEXT_SIZE, 1).coerceIn(0, 2)
+            userMetadataTextSizePercent = normalizeTextSizePercent(prefs.getInt(KEY_METADATA_TEXT_SIZE, 100))
+            userMetadataWidthPercent = prefs.getInt(KEY_METADATA_WIDTH_PERCENT, 100).coerceIn(40, 100)
             userMetadataFontStyle = prefs.getInt(KEY_METADATA_FONT_STYLE, 0).coerceIn(0, 6)
             userMetadataAnimation = prefs.getInt(KEY_METADATA_ANIMATION, 0).coerceIn(0, 2)
             userMetadataColorMode = prefs.getInt(KEY_METADATA_COLOR_MODE, 0).coerceIn(0, 2)
             userMetadataCustomColor = prefs.getInt(KEY_METADATA_CUSTOM_COLOR, Color.WHITE)
             if (prevShowMetadata != userShowTrackMetadata ||
                 prevMetadataAlignment != userMetadataAlignment ||
-                prevMetadataTextSize != userMetadataTextSize ||
+                prevMetadataTextSize != userMetadataTextSizePercent ||
+                prevMetadataWidth != userMetadataWidthPercent ||
                 prevMetadataFontStyle != userMetadataFontStyle ||
                 prevMetadataColorMode != userMetadataColorMode ||
                 prevMetadataCustomColor != userMetadataCustomColor
@@ -2595,7 +2604,8 @@ class BlurVideoWallpaperService : WallpaperService() {
             val prevLyricsOffset = userLyricsOffsetMs
             val prevLyricsShow = userShowSyncedLyrics
             val prevLyricsAlignment = userLyricsAlignment
-            val prevLyricsTextSize = userLyricsTextSize
+            val prevLyricsTextSize = userLyricsTextSizePercent
+            val prevLyricsWidth = userLyricsWidthPercent
             val prevLyricsFontStyle = userLyricsFontStyle
             val prevLyricsColorMode = userLyricsColorMode
             val prevLyricsCustomColor = userLyricsCustomColor
@@ -2608,7 +2618,8 @@ class BlurVideoWallpaperService : WallpaperService() {
             userLyricsHomeVerticalPercent = prefs.getInt(KEY_LYRICS_HOME_VERTICAL_PERCENT, 22).coerceIn(0, 100)
             userLyricsHideMetadata = prefs.getBoolean(KEY_LYRICS_HIDE_METADATA, true)
             userLyricsAlignment = prefs.getInt(KEY_LYRICS_ALIGNMENT, 1).coerceIn(0, 2)
-            userLyricsTextSize = prefs.getInt(KEY_LYRICS_TEXT_SIZE, 1).coerceIn(0, 2)
+            userLyricsTextSizePercent = normalizeTextSizePercent(prefs.getInt(KEY_LYRICS_TEXT_SIZE, 100))
+            userLyricsWidthPercent = prefs.getInt(KEY_LYRICS_WIDTH_PERCENT, 100).coerceIn(40, 100)
             userLyricsFontStyle = prefs.getInt(KEY_LYRICS_FONT_STYLE, 0).coerceIn(0, 6)
             userLyricsColorMode = prefs.getInt(KEY_LYRICS_COLOR_MODE, 0).coerceIn(0, 2)
             userLyricsCustomColor = prefs.getInt(KEY_LYRICS_CUSTOM_COLOR, Color.WHITE) or (0xFF shl 24)
@@ -2617,7 +2628,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                 prevLyricsSync != userLyricsSyncMode ||
                 prevLyricsOffset != userLyricsOffsetMs ||
                 prevLyricsAlignment != userLyricsAlignment ||
-                prevLyricsTextSize != userLyricsTextSize ||
+                prevLyricsTextSize != userLyricsTextSizePercent ||
+                prevLyricsWidth != userLyricsWidthPercent ||
                 prevLyricsFontStyle != userLyricsFontStyle ||
                 prevLyricsColorMode != userLyricsColorMode ||
                 prevLyricsCustomColor != userLyricsCustomColor
@@ -4774,10 +4786,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                 val buf = ByteBuffer.allocateDirect(farFboWidth * farFboHeight * 4).order(ByteOrder.nativeOrder())
                 GLES20.glReadPixels(0, 0, farFboWidth, farFboHeight, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
                 buf.position(0)
-                val hsv = FloatArray(3)
-                var bestColor = Color.WHITE
-                var bestScore = 0f
-                val step = 4
+                val step = 3
+                val out = ArrayList<Int>(640)
                 var y = 0
                 while (y < farFboHeight) {
                     var x = 0
@@ -4786,22 +4796,13 @@ class BlurVideoWallpaperService : WallpaperService() {
                         val r = buf.get(idx).toInt() and 0xFF
                         val g = buf.get(idx + 1).toInt() and 0xFF
                         val b = buf.get(idx + 2).toInt() and 0xFF
-                        val c = Color.rgb(r, g, b)
-                        Color.colorToHSV(c, hsv)
-                        val sat = hsv[1]
-                        val value = hsv[2]
-                        if (sat >= 0.16f && value >= 0.12f) {
-                            val score = sat * sat * (0.45f + 0.55f * value)
-                            if (score > bestScore) {
-                                bestScore = score
-                                bestColor = c
-                            }
-                        }
+                        out.add(Color.rgb(r, g, b))
                         x += step
                     }
                     y += step
                 }
-                if (bestScore < 0.03f) Color.WHITE else ArtworkFetcher.boostColorReadabilityHsl(bestColor, 0.72f)
+                val pixels = IntArray(out.size) { out[it] }
+                ArtworkFetcher.extractReadableCoverAccentColorFromPixels(pixels)
             } catch (_: Throwable) {
                 Color.WHITE
             }
@@ -4962,14 +4963,14 @@ class BlurVideoWallpaperService : WallpaperService() {
                 val texScale = targetW.toFloat() / surfaceWidth.coerceAtLeast(1).toFloat()
                 val dm = resources.displayMetrics
                 val density = dm.density * texScale
-                val (titleSp, artistSp, albumSp) = when (userMetadataTextSize) {
-                    0 -> Triple(15f, 12f, 10.5f)
-                    2 -> Triple(20f, 15.5f, 13.5f)
-                    else -> Triple(17.5f, 13.5f, 12f)
-                }
-                val gapScale = titleSp / 17.5f
+                val scale = userMetadataTextSizePercent / 100f
+                val titleSp = 17.5f * scale
+                val artistSp = 13.5f * scale
+                val albumSp = 12f * scale
+                val gapScale = scale
                 val sideMarginPx = (24f * density).toInt().coerceAtLeast(8)
-                val textWidthPx = (targetW - sideMarginPx * 2).coerceAtLeast(64)
+                val availWidthPx = (targetW - sideMarginPx * 2).coerceAtLeast(64)
+                val boxWidthPx = (availWidthPx * (userMetadataWidthPercent / 100f)).toInt().coerceAtLeast(64)
                 val padVPx = (8f * density).toInt().coerceAtLeast(4)
                 val gapTitleArtistPx = (3f * density * gapScale).toInt().coerceAtLeast(2)
                 val gapArtistAlbumPx = (2f * density * gapScale).toInt().coerceAtLeast(1)
@@ -4978,6 +4979,11 @@ class BlurVideoWallpaperService : WallpaperService() {
                     0 -> Layout.Alignment.ALIGN_NORMAL
                     2 -> Layout.Alignment.ALIGN_OPPOSITE
                     else -> Layout.Alignment.ALIGN_CENTER
+                }
+                val boxLeftPx = when (alignment) {
+                    Layout.Alignment.ALIGN_NORMAL -> sideMarginPx
+                    Layout.Alignment.ALIGN_OPPOSITE -> targetW - sideMarginPx - boxWidthPx
+                    else -> sideMarginPx + (availWidthPx - boxWidthPx) / 2
                 }
 
                 val (titleColor, artistColor, albumColor) = when (userMetadataColorMode) {
@@ -5026,9 +5032,11 @@ class BlurVideoWallpaperService : WallpaperService() {
                     setShadowLayer(3.5f * density, 0f, 1f * density, Color.argb(165, 0, 0, 0))
                 }
 
-                val titleLayout = if (title.isNotEmpty()) buildMetadataStaticLayout(title, titlePaint, textWidthPx, alignment, 2) else null
-                val artistLayout = if (artist.isNotEmpty()) buildMetadataStaticLayout(artist, artistPaint, textWidthPx, alignment, 1) else null
-                val albumLayout = if (album.isNotEmpty()) buildMetadataStaticLayout(album, albumPaint, textWidthPx, alignment, 1) else null
+                val titleMaxLines = if (userMetadataWidthPercent <= 65) 3 else 2
+                val artistMaxLines = if (userMetadataWidthPercent <= 65) 2 else 1
+                val titleLayout = if (title.isNotEmpty()) buildMetadataStaticLayout(title, titlePaint, boxWidthPx, alignment, titleMaxLines) else null
+                val artistLayout = if (artist.isNotEmpty()) buildMetadataStaticLayout(artist, artistPaint, boxWidthPx, alignment, artistMaxLines) else null
+                val albumLayout = if (album.isNotEmpty()) buildMetadataStaticLayout(album, albumPaint, boxWidthPx, alignment, 1) else null
 
                 var contentH = 0
                 if (titleLayout != null) contentH += titleLayout.height
@@ -5053,21 +5061,21 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                 if (titleLayout != null) {
                     canvas.save()
-                    canvas.translate(sideMarginPx.toFloat(), drawY)
+                    canvas.translate(boxLeftPx.toFloat(), drawY)
                     titleLayout.draw(canvas)
                     canvas.restore()
                     drawY += titleLayout.height + gapTitleArtistPx
                 }
                 if (artistLayout != null) {
                     canvas.save()
-                    canvas.translate(sideMarginPx.toFloat(), drawY)
+                    canvas.translate(boxLeftPx.toFloat(), drawY)
                     artistLayout.draw(canvas)
                     canvas.restore()
                     drawY += artistLayout.height + gapArtistAlbumPx
                 }
                 if (albumLayout != null) {
                     canvas.save()
-                    canvas.translate(sideMarginPx.toFloat(), drawY)
+                    canvas.translate(boxLeftPx.toFloat(), drawY)
                     albumLayout.draw(canvas)
                     canvas.restore()
                 }
@@ -5095,6 +5103,8 @@ class BlurVideoWallpaperService : WallpaperService() {
             lyricsLineFadeAnimator?.cancel()
             lyricsLineFadeAnimator = null
             lyricsLineTransitionProgress = 1f
+            lyricsSlideDirection = 1f
+            lyricsEnteringFromIntro = false
         }
 
         private fun resetLyricsState(clearDebug: Boolean = false) {
@@ -5194,23 +5204,37 @@ class BlurVideoWallpaperService : WallpaperService() {
             return line.isWordSynced && posMs in line.timeMs..(line.endMs + 140L)
         }
 
-        private fun startLyricsLineFadeAnimation() {
+        private fun startLyricsLineFadeAnimation(direction: Float = 1f, enteringFromIntro: Boolean = false) {
             lyricsLineFadeAnimator?.cancel()
+            lyricsSlideDirection = if (direction < 0f) -1f else 1f
+            lyricsEnteringFromIntro = enteringFromIntro
             if (!isEngineVisible || isBatterySaverActive()) {
                 lyricsLineTransitionProgress = 1f
+                lyricsEnteringFromIntro = false
+                lyricsTextureDirty = true
+                if (isEngineVisible) {
+                    drawFrame(updateTex = false, forceBlurPass = false)
+                }
                 return
             }
             lyricsLineTransitionProgress = 0f
+            lyricsTextureDirty = true
             var lastDrawMs = 0L
             lyricsLineFadeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 220L
-                interpolator = DecelerateInterpolator()
+                duration = 380L
+                interpolator = LinearInterpolator()
                 addUpdateListener { anim ->
-                    lyricsLineTransitionProgress = (anim.animatedValue as Float).coerceIn(0f, 1f)
-                    val isBoundary = lyricsLineTransitionProgress >= 0.999f || lyricsLineTransitionProgress <= 0.001f
+                    val p = (anim.animatedValue as Float).coerceIn(0f, 1f)
+                    lyricsLineTransitionProgress = p
+                    val isBoundary = p >= 0.999f || p <= 0.001f
+                    if (p >= 0.999f) {
+                        lyricsLineTransitionProgress = 1f
+                        lyricsEnteringFromIntro = false
+                    }
                     val now = SystemClock.elapsedRealtime()
                     if (isBoundary || (now - lastDrawMs) >= getAnimationFrameIntervalMs()) {
                         lastDrawMs = now
+                        lyricsTextureDirty = true
                         drawFrame(updateTex = false, forceBlurPass = false)
                     }
                 }
@@ -5224,8 +5248,9 @@ class BlurVideoWallpaperService : WallpaperService() {
             if (!userShowSyncedLyrics || lines.isEmpty() || !isEngineVisible) return
 
             val posMs = lyricClock.getEffectivePositionMs(userLyricsOffsetMs)
+            val prevIdx = activeLyricLineIndex
             val newIdx = findActiveLyricIndexAt(posMs)
-            val lineChanged = (newIdx != activeLyricLineIndex)
+            val lineChanged = (newIdx != prevIdx)
             activeLyricLineIndex = newIdx
 
             val karaokeActive = (userLyricsSyncMode == 1 &&
@@ -5238,10 +5263,17 @@ class BlurVideoWallpaperService : WallpaperService() {
             if (lineChanged) {
                 lyricsTextureDirty = true
                 lastRenderedLyricsPosMs = posMs
-                if (triggerDraw && !karaokeActive) {
-                    startLyricsLineFadeAnimation()
+                val direction = if (prevIdx >= 0 && newIdx >= 0 && newIdx < prevIdx) -1f else 1f
+                val enteringFromIntro = (prevIdx < 0 && newIdx >= 0)
+                if (newIdx in lines.indices && (triggerDraw || karaokeActive)) {
+                    startLyricsLineFadeAnimation(direction, enteringFromIntro)
                 } else {
+                    lyricsLineFadeAnimator?.cancel()
                     lyricsLineTransitionProgress = 1f
+                    lyricsEnteringFromIntro = false
+                    if (triggerDraw) {
+                        drawFrame(updateTex = false, forceBlurPass = false)
+                    }
                 }
             } else if (karaokeActive && abs(posMs - lastRenderedLyricsPosMs) >= 12L) {
                 lyricsTextureDirty = true
@@ -5382,7 +5414,12 @@ class BlurVideoWallpaperService : WallpaperService() {
                     lines[effectiveIdx].isWordSynced &&
                     posMs in lines[effectiveIdx].timeMs..(lines[effectiveIdx].endMs + 140L))
 
-            if (!lyricsTextureDirty && hasLyricsTexture && lyricsTexWidth == targetW && !isKaraokeFrame) {
+            val transRaw = lyricsLineTransitionProgress.coerceIn(0f, 1f)
+            val invTrans = 1f - transRaw
+            val transEase = 1f - invTrans * invTrans * invTrans
+            val isTransitioning = (transRaw < 0.999f)
+
+            if (!lyricsTextureDirty && hasLyricsTexture && lyricsTexWidth == targetW && !isKaraokeFrame && !isTransitioning) {
                 return
             }
             lyricsTextureDirty = false
@@ -5396,14 +5433,12 @@ class BlurVideoWallpaperService : WallpaperService() {
                 val texScale = targetW.toFloat() / surfaceWidth.coerceAtLeast(1).toFloat()
                 val dm = resources.displayMetrics
                 val density = dm.density * texScale
-                val activeSp = when (userLyricsTextSize) {
-                    0 -> 16f
-                    2 -> 21.5f
-                    else -> 18.5f
-                }
+                val scale = userLyricsTextSizePercent / 100f
+                val activeSp = 18.5f * scale
                 val secondarySp = activeSp * 0.82f
                 val sideMarginPx = (24f * density).toInt().coerceAtLeast(8)
-                val textWidthPx = (targetW - sideMarginPx * 2).coerceAtLeast(64)
+                val availWidthPx = (targetW - sideMarginPx * 2).coerceAtLeast(64)
+                val boxWidthPx = (availWidthPx * (userLyricsWidthPercent / 100f)).toInt().coerceAtLeast(64)
                 val padVPx = (10f * density).toInt().coerceAtLeast(4)
                 val lineGapPx = (6f * density).toInt().coerceAtLeast(3)
 
@@ -5421,6 +5456,13 @@ class BlurVideoWallpaperService : WallpaperService() {
                     userLyricsAlignment == 2 -> Layout.Alignment.ALIGN_OPPOSITE
                     else -> Layout.Alignment.ALIGN_CENTER
                 }
+                val boxLeftPx = when (alignment) {
+                    Layout.Alignment.ALIGN_NORMAL -> sideMarginPx
+                    Layout.Alignment.ALIGN_OPPOSITE -> targetW - sideMarginPx - boxWidthPx
+                    else -> sideMarginPx + (availWidthPx - boxWidthPx) / 2
+                }
+                val activeMaxLines = if (userLyricsWidthPercent <= 70) 3 else 2
+                val secondaryMaxLines = if (userLyricsWidthPercent <= 70 && userLyricsLayoutLines <= 2) 2 else 1
 
                 val baseAccentColor = when (userLyricsColorMode) {
                     1 -> currentDynamicMetadataColor
@@ -5431,47 +5473,78 @@ class BlurVideoWallpaperService : WallpaperService() {
                 val baseG = Color.green(baseAccentColor)
                 val baseB = Color.blue(baseAccentColor)
 
-                val fullColor = Color.argb(255, baseR, baseG, baseB)
-                val karaokeUnsungColor = Color.argb(107, baseR, baseG, baseB) // ~42%
-                val nextColor = Color.argb(115, baseR, baseG, baseB)           // ~45%
-                val prevColor = Color.argb(90, baseR, baseG, baseB)            // ~35%
+                val activeAlpha = if (!isTransitioning) {
+                    255
+                } else if (isKaraokeFrame) {
+                    (210f + 45f * transEase).toInt().coerceIn(0, 255)
+                } else {
+                    (120f + 135f * transEase).toInt().coerceIn(0, 255)
+                }
+                val karaokeUnsungAlpha = if (!isTransitioning) {
+                    107
+                } else {
+                    (85f + 22f * transEase).toInt().coerceIn(0, 255)
+                }
+                val prevAlpha = if (!isTransitioning) {
+                    90
+                } else if (lyricsSlideDirection >= 0f) {
+                    (210f - 120f * transEase).toInt().coerceIn(0, 255)
+                } else {
+                    (90f * transEase).toInt().coerceIn(0, 255)
+                }
+                val nextAlpha = if (!isTransitioning) {
+                    115
+                } else if (lyricsSlideDirection >= 0f) {
+                    (115f * transEase).toInt().coerceIn(0, 255)
+                } else {
+                    (210f - 95f * transEase).toInt().coerceIn(0, 255)
+                }
+
+                val fullColor = Color.argb(activeAlpha, baseR, baseG, baseB)
+                val karaokeUnsungColor = Color.argb(karaokeUnsungAlpha, baseR, baseG, baseB)
+                val nextColor = Color.argb(nextAlpha, baseR, baseG, baseB)
+                val prevColor = Color.argb(prevAlpha, baseR, baseG, baseB)
 
                 val activeSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, activeSp, dm) * texScale
                 val secondarySizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, secondarySp, dm) * texScale
+
+                val prevShadowAlpha = ((150f * (prevAlpha / 90f).coerceIn(0f, 1.3f))).toInt().coerceIn(0, 195)
+                val nextShadowAlpha = ((160f * (nextAlpha / 115f).coerceIn(0f, 1.25f))).toInt().coerceIn(0, 195)
+                val activeShadowAlpha = ((195f * (activeAlpha / 255f).coerceIn(0.45f, 1f))).toInt().coerceIn(0, 195)
 
                 val prevPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
                     color = prevColor
                     textSize = secondarySizePx
                     typeface = secondaryTypeface
                     letterSpacing = fontLetterSpacing
-                    setShadowLayer(3.5f * density, 0f, 1.2f * density, Color.argb(150, 0, 0, 0))
+                    setShadowLayer(3.5f * density, 0f, 1.2f * density, Color.argb(prevShadowAlpha, 0, 0, 0))
                 }
                 val nextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
                     color = nextColor
                     textSize = secondarySizePx
                     typeface = secondaryTypeface
                     letterSpacing = fontLetterSpacing
-                    setShadowLayer(3.5f * density, 0f, 1.2f * density, Color.argb(160, 0, 0, 0))
+                    setShadowLayer(3.5f * density, 0f, 1.2f * density, Color.argb(nextShadowAlpha, 0, 0, 0))
                 }
                 val activeBasePaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
                     color = if (isKaraokeFrame) karaokeUnsungColor else fullColor
                     textSize = activeSizePx
                     typeface = activeTypeface
                     letterSpacing = fontLetterSpacing
-                    setShadowLayer(5.0f * density, 0f, 1.6f * density, Color.argb(195, 0, 0, 0))
+                    setShadowLayer(5.0f * density, 0f, 1.6f * density, Color.argb(activeShadowAlpha, 0, 0, 0))
                 }
 
                 fun fmtText(raw: String): String = if (useUppercase) raw.uppercase(locale) else raw
 
                 val prevLayout = prevLine?.text?.takeIf { it.isNotBlank() }?.let {
-                    buildMetadataStaticLayout(fmtText(it), prevPaint, textWidthPx, alignment, 1)
+                    buildMetadataStaticLayout(fmtText(it), prevPaint, boxWidthPx, alignment, secondaryMaxLines)
                 }
                 val activeDisplayText = activeLine?.text?.takeIf { it.isNotBlank() }?.let { fmtText(it) }
                 val activeLayout = activeDisplayText?.let {
-                    buildMetadataStaticLayout(it, activeBasePaint, textWidthPx, alignment, 2)
+                    buildMetadataStaticLayout(it, activeBasePaint, boxWidthPx, alignment, activeMaxLines)
                 }
                 val nextLayout = nextLine?.text?.takeIf { it.isNotBlank() }?.let {
-                    buildMetadataStaticLayout(fmtText(it), nextPaint, textWidthPx, alignment, 1)
+                    buildMetadataStaticLayout(fmtText(it), nextPaint, boxWidthPx, alignment, secondaryMaxLines)
                 }
 
                 var contentH = 0
@@ -5490,14 +5563,22 @@ class BlurVideoWallpaperService : WallpaperService() {
                     return
                 }
 
-                val texH = (contentH + padVPx * 2).coerceIn(16, 1024)
+                val lineStepPx = (secondarySizePx * 1.25f + lineGapPx).coerceAtLeast(14f * density)
+                val extraSlidePadPx = (lineStepPx * 0.55f).toInt().coerceAtLeast((10f * density).toInt())
+                val slideOffsetPx = if (isTransitioning) {
+                    (1f - transEase) * (lineStepPx * 0.48f) * lyricsSlideDirection
+                } else {
+                    0f
+                }
+
+                val texH = (contentH + padVPx * 2 + extraSlidePadPx * 2).coerceIn(16, 1024)
                 val bmp = Bitmap.createBitmap(targetW, texH, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(bmp)
-                var drawY = padVPx.toFloat()
+                var drawY = padVPx.toFloat() + extraSlidePadPx.toFloat() + slideOffsetPx
 
                 if (prevLayout != null) {
                     canvas.save()
-                    canvas.translate(sideMarginPx.toFloat(), drawY)
+                    canvas.translate(boxLeftPx.toFloat(), drawY)
                     prevLayout.draw(canvas)
                     canvas.restore()
                     drawY += prevLayout.height + lineGapPx
@@ -5505,7 +5586,7 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                 if (activeLayout != null && activeLine != null && activeDisplayText != null) {
                     canvas.save()
-                    canvas.translate(sideMarginPx.toFloat(), drawY)
+                    canvas.translate(boxLeftPx.toFloat(), drawY)
                     activeLayout.draw(canvas)
 
                     if (isKaraokeFrame && activeLine.words.isNotEmpty()) {
@@ -5548,9 +5629,9 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                             if (clampedSung >= rowEnd.toFloat()) {
                                 sungPaint.shader = null
-                                val fullRowLayout = buildMetadataStaticLayout(activeDisplayText, sungPaint, textWidthPx, alignment, 2)
+                                val fullRowLayout = buildMetadataStaticLayout(activeDisplayText, sungPaint, boxWidthPx, alignment, activeMaxLines)
                                 canvas.save()
-                                canvas.clipRect(-sideMarginPx.toFloat(), rowTop, (textWidthPx + sideMarginPx).toFloat(), rowBot)
+                                canvas.clipRect((-boxLeftPx).toFloat(), rowTop, (boxWidthPx + sideMarginPx).toFloat(), rowBot)
                                 fullRowLayout.draw(canvas)
                                 canvas.restore()
                             } else {
@@ -5586,9 +5667,9 @@ class BlurVideoWallpaperService : WallpaperService() {
                                         Shader.TileMode.CLAMP
                                     )
                                 }
-                                val sweepLayout = buildMetadataStaticLayout(activeDisplayText, sungPaint, textWidthPx, alignment, 2)
+                                val sweepLayout = buildMetadataStaticLayout(activeDisplayText, sungPaint, boxWidthPx, alignment, activeMaxLines)
                                 canvas.save()
-                                canvas.clipRect(-sideMarginPx.toFloat(), rowTop, (textWidthPx + sideMarginPx).toFloat(), rowBot)
+                                canvas.clipRect((-boxLeftPx).toFloat(), rowTop, (boxWidthPx + sideMarginPx).toFloat(), rowBot)
                                 sweepLayout.draw(canvas)
                                 canvas.restore()
                                 break
@@ -5601,7 +5682,7 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                 if (nextLayout != null) {
                     canvas.save()
-                    canvas.translate(sideMarginPx.toFloat(), drawY)
+                    canvas.translate(boxLeftPx.toFloat(), drawY)
                     nextLayout.draw(canvas)
                     canvas.restore()
                 }
@@ -5775,8 +5856,14 @@ class BlurVideoWallpaperService : WallpaperService() {
 
             val homeBlendForLyrics = getHomeLyricsBlend(effectiveHomeAlpha)
             val lyricsScreenAlpha = computeLyricsScreenAlpha(homeBlendForLyrics)
-            val lineFadeEase = lyricsLineTransitionProgress.coerceIn(0f, 1f).let { t -> t * t * (3f - 2f * t) }
-            val finalLyricsAlpha = (lyricsScreenAlpha * (0.45f + 0.55f * lineFadeEase)).coerceIn(0f, 1f)
+            val introFadeMultiplier = if (lyricsEnteringFromIntro && lyricsLineTransitionProgress < 0.999f) {
+                val t = lyricsLineTransitionProgress.coerceIn(0f, 1f)
+                val inv = 1f - t
+                (1f - inv * inv * inv).coerceIn(0f, 1f)
+            } else {
+                1f
+            }
+            val finalLyricsAlpha = (lyricsScreenAlpha * introFadeMultiplier).coerceIn(0f, 1f)
             val effectiveShowLyrics = if (userShowSyncedLyrics &&
                 hasLyricsTexture &&
                 currentLyricsLines.isNotEmpty() &&
@@ -5797,8 +5884,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                             (userLyricsHomeVerticalPercent - userLyricsLockVerticalPercent).toFloat() * homeBlendForLyrics
                 }
             }
-            val lyrSlideOffset = (1f - lineFadeEase) * 0.012f
-            val lyrYTop = (lyrMinTop + (lyrMaxTop - lyrMinTop) * (lyrVerticalPct.coerceIn(0f, 100f) / 100f) + lyrSlideOffset).coerceIn(0.02f, 0.94f)
+            val lyrYTop = (lyrMinTop + (lyrMaxTop - lyrMinTop) * (lyrVerticalPct.coerceIn(0f, 100f) / 100f)).coerceIn(0.02f, 0.94f)
             val lyrYBottom = (lyrYTop + lyrHeightFrac).coerceAtMost(0.98f)
 
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uShowLyrics"), effectiveShowLyrics)
@@ -6174,6 +6260,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         const val KEY_METADATA_VERTICAL_PERCENT = "metadata_vertical_percent"
         const val KEY_METADATA_ALIGNMENT = "metadata_alignment"
         const val KEY_METADATA_TEXT_SIZE = "metadata_text_size"
+        const val KEY_METADATA_WIDTH_PERCENT = "metadata_width_percent"
         const val KEY_METADATA_FONT_STYLE = "metadata_font_style"
         const val KEY_METADATA_ANIMATION = "metadata_animation"
         const val KEY_METADATA_COLOR_MODE = "metadata_color_mode"
@@ -6188,9 +6275,19 @@ class BlurVideoWallpaperService : WallpaperService() {
         const val KEY_LYRICS_HIDE_METADATA = "lyrics_hide_metadata"
         const val KEY_LYRICS_ALIGNMENT = "lyrics_alignment"
         const val KEY_LYRICS_TEXT_SIZE = "lyrics_text_size"
+        const val KEY_LYRICS_WIDTH_PERCENT = "lyrics_width_percent"
         const val KEY_LYRICS_FONT_STYLE = "lyrics_font_style"
         const val KEY_LYRICS_COLOR_MODE = "lyrics_color_mode"
         const val KEY_LYRICS_CUSTOM_COLOR = "lyrics_custom_color"
+
+        fun normalizeTextSizePercent(raw: Int): Int {
+            return when (raw) {
+                0 -> 85
+                1 -> 100
+                2 -> 115
+                else -> raw.coerceIn(60, 140)
+            }
+        }
         const val KEY_DEFAULT_WALLPAPER_IS_VIDEO = "default_wallpaper_is_video"
         const val DEFAULT_WALLPAPER_VIDEO_NAME = "default_wallpaper_video.mp4"
         const val DEFAULT_WALLPAPER_VIDEO_THUMB_NAME = "default_wallpaper_video_thumb.jpg"

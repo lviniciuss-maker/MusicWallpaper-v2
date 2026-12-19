@@ -208,8 +208,17 @@ class MainActivity : AppCompatActivity() {
     private var statusText: TextView? = null
     private var previewImageView: ImageView? = null
     private var livePreviewStage: LivePreviewStageView? = null
+    private var rootWrapperRef: FrameLayout? = null
+    private var ambientLayer: FrameLayout? = null
     private var ambientBackdropView: ImageView? = null
     private var ambientScrimView: View? = null
+    private var sharedAmbientBackdrop: SharedAmbientGlassBackdrop? = null
+    private var scrollEdgeBlurView: ScrollEdgeBlurView? = null
+    private var bottomScrollEdgeBlurView: ScrollEdgeBlurView? = null
+    private var floatingNavBarRef: FloatingNavPillBar? = null
+    private var previewToggleBarRef: M3SegmentedBar? = null
+    private val liquidGlassContainers = mutableListOf<LiquidGlassLinearLayout>()
+    private val scrollGlassContainers = mutableListOf<LiquidGlassLinearLayout>()
 
     private var pauseDelayContainer: LinearLayout? = null
     private var staticZoomSpeedContainer: LinearLayout? = null
@@ -471,10 +480,13 @@ class MainActivity : AppCompatActivity() {
             BlurVideoWallpaperService.KEY_METADATA_ALIGNMENT,
             1
         ).coerceIn(0, 2)
-        var currentMetadataTextSize = prefs.getInt(
-            BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE,
-            1
-        ).coerceIn(0, 2)
+        var currentMetadataTextSizePercent = BlurVideoWallpaperService.normalizeTextSizePercent(
+            prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE, 100)
+        )
+        var currentMetadataWidthPercent = prefs.getInt(
+            BlurVideoWallpaperService.KEY_METADATA_WIDTH_PERCENT,
+            100
+        ).coerceIn(40, 100)
         var currentMetadataFontStyle = prefs.getInt(
             BlurVideoWallpaperService.KEY_METADATA_FONT_STYLE,
             0
@@ -527,10 +539,13 @@ class MainActivity : AppCompatActivity() {
             BlurVideoWallpaperService.KEY_LYRICS_ALIGNMENT,
             1
         ).coerceIn(0, 2)
-        var currentLyricsTextSize = prefs.getInt(
-            BlurVideoWallpaperService.KEY_LYRICS_TEXT_SIZE,
-            1
-        ).coerceIn(0, 2)
+        var currentLyricsTextSizePercent = BlurVideoWallpaperService.normalizeTextSizePercent(
+            prefs.getInt(BlurVideoWallpaperService.KEY_LYRICS_TEXT_SIZE, 100)
+        )
+        var currentLyricsWidthPercent = prefs.getInt(
+            BlurVideoWallpaperService.KEY_LYRICS_WIDTH_PERCENT,
+            100
+        ).coerceIn(40, 100)
         var currentLyricsFontStyle = prefs.getInt(
             BlurVideoWallpaperService.KEY_LYRICS_FONT_STYLE,
             0
@@ -633,7 +648,8 @@ class MainActivity : AppCompatActivity() {
                 showTrackMetadata = currentShowTrackMetadata,
                 metadataVerticalPercent = currentMetadataVerticalPercent,
                 metadataAlignment = currentMetadataAlignment,
-                metadataTextSize = currentMetadataTextSize,
+                metadataTextSizePercent = currentMetadataTextSizePercent,
+                metadataWidthPercent = currentMetadataWidthPercent,
                 metadataFontStyle = currentMetadataFontStyle,
                 metadataAnimation = currentMetadataAnimation,
                 metadataColorMode = currentMetadataColorMode,
@@ -646,7 +662,8 @@ class MainActivity : AppCompatActivity() {
                 lyricsHomeVerticalPercent = currentLyricsHomeVerticalPercent,
                 lyricsHideMetadata = currentLyricsHideMetadata,
                 lyricsAlignment = currentLyricsAlignment,
-                lyricsTextSize = currentLyricsTextSize,
+                lyricsTextSizePercent = currentLyricsTextSizePercent,
+                lyricsWidthPercent = currentLyricsWidthPercent,
                 lyricsFontStyle = currentLyricsFontStyle,
                 lyricsColorMode = currentLyricsColorMode,
                 lyricsCustomColor = currentLyricsCustomColor,
@@ -670,8 +687,34 @@ class MainActivity : AppCompatActivity() {
             )
             setBackgroundColor(palette.bg)
         }
+        rootWrapperRef = rootWrapper
 
+        liquidGlassContainers.clear()
+        scrollGlassContainers.clear()
+        sharedAmbientBackdrop?.release()
         if (isLiquidGlass) {
+            val sharedBg = SharedAmbientGlassBackdrop(palette).apply {
+                rootView = rootWrapper
+            }
+            sharedAmbientBackdrop = sharedBg
+            rootWrapper.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                val w = right - left
+                val h = bottom - top
+                val oldW = oldRight - oldLeft
+                val oldH = oldBottom - oldTop
+                if (w > 1 && h > 1 && (w != oldW || h != oldH || sharedBg.getShader() == null)) {
+                    if (sharedBg.updateSizeIfNeeded(w, h, createAmbientFallbackGradient())) {
+                        invalidateAllLiquidGlassViews()
+                    }
+                }
+            }
+            val ambLayer = FrameLayout(this).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+                setBackgroundColor(palette.bg)
+            }
             val backdrop = ImageView(this).apply {
                 layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
@@ -711,9 +754,13 @@ class MainActivity : AppCompatActivity() {
             }
             ambientScrimView = scrim
 
-            rootWrapper.addView(backdrop)
-            rootWrapper.addView(scrim)
+            ambLayer.addView(backdrop)
+            ambLayer.addView(scrim)
+            ambientLayer = ambLayer
+            rootWrapper.addView(ambLayer)
         } else {
+            sharedAmbientBackdrop = null
+            ambientLayer = null
             ambientBackdropView = null
             ambientScrimView = null
         }
@@ -744,7 +791,7 @@ class MainActivity : AppCompatActivity() {
 
         val scrollInnerLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(4), dp(18), dp(28))
+            setPadding(dp(18), dp(4), dp(18), dp(96))
         }
 
         ViewCompat.setOnApplyWindowInsetsListener(rootWrapper) { _, insets ->
@@ -759,8 +806,20 @@ class MainActivity : AppCompatActivity() {
                 dp(18),
                 dp(4),
                 dp(18),
-                sysBars.bottom + dp(24)
+                sysBars.bottom + dp(96)
             )
+            floatingNavBarRef?.let { bar ->
+                (bar.layoutParams as? FrameLayout.LayoutParams)?.let { blp ->
+                    blp.bottomMargin = sysBars.bottom + dp(14)
+                    bar.layoutParams = blp
+                }
+            }
+            bottomScrollEdgeBlurView?.let { bottomBlur ->
+                (bottomBlur.layoutParams as? FrameLayout.LayoutParams)?.let { elp ->
+                    elp.height = dp(76) + sysBars.bottom
+                    bottomBlur.layoutParams = elp
+                }
+            }
             insets
         }
 
@@ -833,18 +892,17 @@ class MainActivity : AppCompatActivity() {
         // =========================================================================
         // 2. CARD DE PRÉVIA AO VIVO FIXA NO TOPO
         // =========================================================================
-        val previewCard = LinearLayout(this).apply {
+        val previewCard = LiquidGlassLinearLayout(
+            context = this,
+            palette = palette,
+            initialCornerRadiusPx = dp(24).toFloat(),
+            initialTintColor = if (isLiquidGlass) palette.glassSurfaceBg else palette.cardBg
+        ).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(11), dp(14), dp(11))
-            background = createGlassOrTonalBackground(
-                this@MainActivity,
-                palette,
-                if (isLiquidGlass) palette.glassSurfaceBg else palette.cardBg,
-                dp(24).toFloat(),
-                drawInnerSheen = true
-            )
+            sharedAmbientBackdrop = this@MainActivity.sharedAmbientBackdrop
             if (isLiquidGlass) {
-                applyLiquidGlassRefractionIfSupported(this, dp(24).toFloat(), palette.isDark)
+                liquidGlassContainers.add(this)
             }
         }
 
@@ -899,7 +957,9 @@ class MainActivity : AppCompatActivity() {
             itemVerticalPaddingDp = 6,
             equalWidth = false,
             initialIndex = if (isPreviewHomeMode) 1 else 0,
-            palette = palette
+            palette = palette,
+            sharedAmbientBackdrop = sharedAmbientBackdrop,
+            floatingPillStyle = false
         ) { idx ->
             val wantHome = (idx == 1)
             if (isPreviewHomeMode != wantHome) {
@@ -916,6 +976,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         previewSegmentedBar = previewToggleBar
+        previewToggleBarRef = previewToggleBar
 
         previewCard.addView(previewLabelTv)
         previewCard.addView(previewStage)
@@ -926,19 +987,18 @@ class MainActivity : AppCompatActivity() {
         // =========================================================================
         // 3. PAINEL DE STATUS EM TEMPO REAL + BOTÃO CTA PRINCIPAL
         // =========================================================================
-        val statusBarCard = LinearLayout(this).apply {
+        val statusBarCard = LiquidGlassLinearLayout(
+            context = this,
+            palette = palette,
+            initialCornerRadiusPx = dp(22).toFloat(),
+            initialTintColor = if (isLiquidGlass) palette.glassSurfaceBg else palette.cardBg
+        ).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), dp(8), dp(8), dp(8))
-            background = createGlassOrTonalBackground(
-                this@MainActivity,
-                palette,
-                if (isLiquidGlass) palette.glassSurfaceBg else palette.cardBg,
-                dp(22).toFloat(),
-                drawInnerSheen = true
-            )
+            sharedAmbientBackdrop = this@MainActivity.sharedAmbientBackdrop
             if (isLiquidGlass) {
-                applyLiquidGlassRefractionIfSupported(this, dp(22).toFloat(), palette.isDark)
+                liquidGlassContainers.add(this)
             }
         }
 
@@ -1020,10 +1080,9 @@ class MainActivity : AppCompatActivity() {
         statusBarCard.addView(serviceStatusPill)
         statusBarCard.addView(btnConfigureWallpaper)
         fixedTopContainer.addView(statusBarCard)
-        fixedTopContainer.addView(createSpacer(10))
 
         // =========================================================================
-        // 4. SELETOR DE 4 ABAS (BLOQUEIO | INÍCIO | MÍDIA | SISTEMA) — M3SegmentedBar
+        // 4. BARRA DE NAVEGAÇÃO FLUTUANTE INFERIOR EM PÍLULA COM ÍCONES (4 ABAS)
         // =========================================================================
         val tabLockContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val tabHomeContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -1037,11 +1096,11 @@ class MainActivity : AppCompatActivity() {
             getString(R.string.tab_media),
             getString(R.string.tab_system)
         )
-        var tabsSegmentedBar: M3SegmentedBar? = null
+        var floatingNavBarLocal: FloatingNavPillBar? = null
 
         fun applyActiveTab(index: Int, syncPreview: Boolean = true, animateBar: Boolean = true) {
             activeTabIndex = index.coerceIn(0, 3)
-            tabsSegmentedBar?.selectIndex(activeTabIndex, animate = animateBar)
+            floatingNavBarLocal?.selectIndex(activeTabIndex, animate = animateBar)
             tabContainers.forEachIndexed { i, container ->
                 container.visibility = if (i == activeTabIndex) View.VISIBLE else View.GONE
             }
@@ -1058,22 +1117,24 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             contentScrollView.scrollTo(0, 0)
+            if (isLiquidGlass) {
+                contentScrollView.post {
+                    invalidateVisibleScrollGlassContainers()
+                    scrollEdgeBlurView?.refreshEdgeState()
+                    bottomScrollEdgeBlurView?.refreshEdgeState()
+                    floatingNavBarRef?.invalidateBackdrop()
+                }
+            }
         }
 
-        val tabsBar = M3SegmentedBar(
+        val floatingNavBar = FloatingNavPillBar(
             context = this,
+            palette = palette,
             labels = tabLabels,
-            containerBgColor = if (isLiquidGlass) palette.glassSurfaceBg else palette.cardBg,
-            indicatorColor = palette.accent,
-            selectedTextColor = palette.accentOnPrimary,
-            unselectedTextColor = palette.secondaryText,
-            rippleColor = withAlpha(palette.accent, 0.14f),
-            textSizeSp = 12f,
-            itemHorizontalPaddingDp = 6,
-            itemVerticalPaddingDp = 9,
-            equalWidth = true,
             initialIndex = activeTabIndex,
-            palette = palette
+            backdropSource = ambientLayer,
+            sharedAmbientBackdrop = sharedAmbientBackdrop,
+            liveBackdropOverlaySource = if (isLiquidGlass) contentScrollView else null
         ) { idx ->
             if (activeTabIndex != idx) {
                 applyActiveTab(idx, syncPreview = true, animateBar = true)
@@ -1084,12 +1145,17 @@ class MainActivity : AppCompatActivity() {
                 isPreviewHomeMode = true
                 refreshLivePreview()
             }
+        }.apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                bottomMargin = dp(14)
+            }
         }
-        if (isLiquidGlass) {
-            applyLiquidGlassRefractionIfSupported(tabsBar, dp(99).toFloat(), palette.isDark)
-        }
-        tabsSegmentedBar = tabsBar
-        fixedTopContainer.addView(tabsBar)
+        floatingNavBarLocal = floatingNavBar
+        floatingNavBarRef = floatingNavBar
 
         // =========================================================================
         // ABA 1: BLOQUEIO (PRESETS + 5 ACORDEÕES COM RESUMO DINÂMICO + RESET)
@@ -2372,61 +2438,55 @@ class MainActivity : AppCompatActivity() {
         }
         styleMetadataAlignmentButtons(currentMetadataAlignment)
 
-        val metadataSizeTitleTv = TextView(this).apply {
-            text = getString(R.string.metadata_size_title)
-            setTextColor(palette.secondaryText)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(dp(2), dp(12), 0, dp(6))
-        }
-
-        val metadataSizeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        val metadataSizeOptions = listOf(
-            Pair(0, getString(R.string.metadata_size_small)),
-            Pair(1, getString(R.string.metadata_size_medium)),
-            Pair(2, getString(R.string.metadata_size_large))
-        )
-        val metadataSizeButtons = mutableListOf<Pair<Int, TextView>>()
-
-        fun styleMetadataSizeButtons(selectedSize: Int) {
-            for ((sizeId, tv) in metadataSizeButtons) {
-                val isSelected = (sizeId == selectedSize)
-                styleM3ChipPill(tv, isSelected)
-            }
-        }
-
-        metadataSizeOptions.forEachIndexed { idx, (sizeId, label) ->
-            val pill = TextView(this).apply {
-                text = label
-                gravity = Gravity.CENTER
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setPadding(dp(6), dp(8), dp(6), dp(8))
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (idx < metadataSizeOptions.lastIndex) marginEnd = dp(6)
-                }
-                setOnClickListener {
-                    if (isPreviewHomeMode) {
-                        isPreviewHomeMode = false
-                    }
-                    if (currentMetadataTextSize != sizeId) {
-                        currentMetadataTextSize = sizeId
-                        prefs.edit()
-                            .putInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE, sizeId)
-                            .apply()
-                        styleMetadataSizeButtons(sizeId)
-                        notifySettingsChanged()
-                    }
+        val metadataSizeSlider = createSliderCard(
+            title = getString(R.string.metadata_size_title),
+            subtitle = getString(R.string.metadata_size_sub),
+            min = 60,
+            max = 140,
+            initialValue = currentMetadataTextSizePercent,
+            useCardBackground = false,
+            step = 5,
+            onTouchStart = {
+                if (isPreviewHomeMode && (currentHomeUseAlbumBlur || currentLockscreenOnly)) {
+                    isPreviewHomeMode = false
                     refreshLivePreview()
                 }
             }
-            metadataSizeButtons.add(Pair(sizeId, pill))
-            metadataSizeRow.addView(pill)
+        ) { value, fromUser ->
+            currentMetadataTextSizePercent = value
+            refreshLivePreview()
+            if (fromUser) {
+                prefs.edit()
+                    .putInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE, value)
+                    .apply()
+                notifySettingsChanged()
+            }
         }
-        styleMetadataSizeButtons(currentMetadataTextSize)
+
+        val metadataWidthSlider = createSliderCard(
+            title = getString(R.string.metadata_width_title),
+            subtitle = getString(R.string.metadata_width_sub),
+            min = 40,
+            max = 100,
+            initialValue = currentMetadataWidthPercent,
+            useCardBackground = false,
+            step = 5,
+            onTouchStart = {
+                if (isPreviewHomeMode && (currentHomeUseAlbumBlur || currentLockscreenOnly)) {
+                    isPreviewHomeMode = false
+                    refreshLivePreview()
+                }
+            }
+        ) { value, fromUser ->
+            currentMetadataWidthPercent = value
+            refreshLivePreview()
+            if (fromUser) {
+                prefs.edit()
+                    .putInt(BlurVideoWallpaperService.KEY_METADATA_WIDTH_PERCENT, value)
+                    .apply()
+                notifySettingsChanged()
+            }
+        }
 
         val metadataFontTitleTv = TextView(this).apply {
             text = getString(R.string.metadata_font_title)
@@ -2734,8 +2794,10 @@ class MainActivity : AppCompatActivity() {
         metadataOptionsContainer.addView(metadataVerticalSlider.container)
         metadataOptionsContainer.addView(metadataAlignmentTitleTv)
         metadataOptionsContainer.addView(metadataAlignmentRow)
-        metadataOptionsContainer.addView(metadataSizeTitleTv)
-        metadataOptionsContainer.addView(metadataSizeRow)
+        metadataOptionsContainer.addView(createSpacer(8))
+        metadataOptionsContainer.addView(metadataSizeSlider.container)
+        metadataOptionsContainer.addView(createThinDivider())
+        metadataOptionsContainer.addView(metadataWidthSlider.container)
         metadataOptionsContainer.addView(metadataFontTitleTv)
         metadataOptionsContainer.addView(metadataFontScroll)
         metadataOptionsContainer.addView(metadataColorTitleTv)
@@ -3061,53 +3123,51 @@ class MainActivity : AppCompatActivity() {
         }
         styleLyricsAlignmentButtons(currentLyricsAlignment)
 
-        val lyricsSizeTitleTv = TextView(this).apply {
-            text = getString(R.string.metadata_size_title)
-            setTextColor(palette.secondaryText)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(dp(2), dp(12), 0, dp(6))
-        }
-
-        val lyricsSizeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        val lyricsSizeButtons = mutableListOf<Pair<Int, TextView>>()
-
-        fun styleLyricsSizeButtons(selectedSize: Int) {
-            for ((sizeId, tv) in lyricsSizeButtons) {
-                styleM3ChipPill(tv, sizeId == selectedSize)
+        val lyricsSizeSlider = createSliderCard(
+            title = getString(R.string.metadata_size_title),
+            subtitle = getString(R.string.lyrics_size_sub),
+            min = 60,
+            max = 140,
+            initialValue = currentLyricsTextSizePercent,
+            useCardBackground = false,
+            step = 5,
+            onTouchStart = {
+                syncPreviewForLyricsStyle()
+                refreshLivePreview()
+            }
+        ) { value, fromUser ->
+            currentLyricsTextSizePercent = value
+            refreshLivePreview()
+            if (fromUser) {
+                prefs.edit()
+                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_TEXT_SIZE, value)
+                    .apply()
+                notifySettingsChanged()
             }
         }
 
-        metadataSizeOptions.forEachIndexed { idx, (sizeId, label) ->
-            val pill = TextView(this).apply {
-                text = label
-                gravity = Gravity.CENTER
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setPadding(dp(6), dp(8), dp(6), dp(8))
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (idx < metadataSizeOptions.lastIndex) marginEnd = dp(6)
-                }
-                setOnClickListener {
-                    syncPreviewForLyricsStyle()
-                    if (currentLyricsTextSize != sizeId) {
-                        currentLyricsTextSize = sizeId
-                        prefs.edit()
-                            .putInt(BlurVideoWallpaperService.KEY_LYRICS_TEXT_SIZE, sizeId)
-                            .apply()
-                        styleLyricsSizeButtons(sizeId)
-                        notifySettingsChanged()
-                    }
-                    refreshLivePreview()
-                }
+        val lyricsWidthSlider = createSliderCard(
+            title = getString(R.string.lyrics_width_title),
+            subtitle = getString(R.string.lyrics_width_sub),
+            min = 40,
+            max = 100,
+            initialValue = currentLyricsWidthPercent,
+            useCardBackground = false,
+            step = 5,
+            onTouchStart = {
+                syncPreviewForLyricsStyle()
+                refreshLivePreview()
             }
-            lyricsSizeButtons.add(Pair(sizeId, pill))
-            lyricsSizeRow.addView(pill)
+        ) { value, fromUser ->
+            currentLyricsWidthPercent = value
+            refreshLivePreview()
+            if (fromUser) {
+                prefs.edit()
+                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_WIDTH_PERCENT, value)
+                    .apply()
+                notifySettingsChanged()
+            }
         }
-        styleLyricsSizeButtons(currentLyricsTextSize)
 
         val lyricsFontTitleTv = TextView(this).apply {
             text = getString(R.string.metadata_font_title)
@@ -3442,8 +3502,10 @@ class MainActivity : AppCompatActivity() {
         lyricsOptionsContainer.addView(createThinDivider())
         lyricsOptionsContainer.addView(lyricsAlignmentTitleTv)
         lyricsOptionsContainer.addView(lyricsAlignmentRow)
-        lyricsOptionsContainer.addView(lyricsSizeTitleTv)
-        lyricsOptionsContainer.addView(lyricsSizeRow)
+        lyricsOptionsContainer.addView(createSpacer(8))
+        lyricsOptionsContainer.addView(lyricsSizeSlider.container)
+        lyricsOptionsContainer.addView(createThinDivider())
+        lyricsOptionsContainer.addView(lyricsWidthSlider.container)
         lyricsOptionsContainer.addView(lyricsFontTitleTv)
         lyricsOptionsContainer.addView(lyricsFontScroll)
         lyricsOptionsContainer.addView(lyricsColorTitleTv)
@@ -4106,7 +4168,8 @@ class MainActivity : AppCompatActivity() {
                 currentShowTrackMetadata = false
                 currentMetadataVerticalPercent = 78
                 currentMetadataAlignment = 1
-                currentMetadataTextSize = 1
+                currentMetadataTextSizePercent = 100
+                currentMetadataWidthPercent = 100
                 currentMetadataFontStyle = 0
                 currentMetadataAnimation = 0
                 currentMetadataColorMode = 0
@@ -4120,7 +4183,8 @@ class MainActivity : AppCompatActivity() {
                 currentLyricsHomeVerticalPercent = 22
                 currentLyricsHideMetadata = true
                 currentLyricsAlignment = 1
-                currentLyricsTextSize = 1
+                currentLyricsTextSizePercent = 100
+                currentLyricsWidthPercent = 100
                 currentLyricsFontStyle = 0
                 currentLyricsColorMode = 0
                 currentLyricsCustomColor = Color.WHITE
@@ -4180,7 +4244,10 @@ class MainActivity : AppCompatActivity() {
                 metadataVerticalSlider.seekBar.progress = 78
                 metadataVerticalSlider.valueTv.text = "78%"
                 styleMetadataAlignmentButtons(1)
-                styleMetadataSizeButtons(1)
+                metadataSizeSlider.seekBar.progress = (100 - 60) / 5
+                metadataSizeSlider.valueTv.text = "100%"
+                metadataWidthSlider.seekBar.progress = (100 - 40) / 5
+                metadataWidthSlider.valueTv.text = "100%"
                 styleMetadataFontButtons(0)
                 styleMetadataColorModeButtons(0)
                 metadataCustomPaletteScroll.visibility = View.GONE
@@ -4199,7 +4266,10 @@ class MainActivity : AppCompatActivity() {
                 lyricsOffsetSlider.valueTv.text = formatLyricsOffsetMs(0)
                 lyricsHideMetadataRow.switchView.setChecked(true, animate = true)
                 styleLyricsAlignmentButtons(1)
-                styleLyricsSizeButtons(1)
+                lyricsSizeSlider.seekBar.progress = (100 - 60) / 5
+                lyricsSizeSlider.valueTv.text = "100%"
+                lyricsWidthSlider.seekBar.progress = (100 - 40) / 5
+                lyricsWidthSlider.valueTv.text = "100%"
                 styleLyricsFontButtons(0)
                 styleLyricsColorModeButtons(0)
                 lyricsCustomPaletteScroll.visibility = View.GONE
@@ -4245,7 +4315,8 @@ class MainActivity : AppCompatActivity() {
                     .putBoolean(BlurVideoWallpaperService.KEY_SHOW_TRACK_METADATA, false)
                     .putInt(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT, 78)
                     .putInt(BlurVideoWallpaperService.KEY_METADATA_ALIGNMENT, 1)
-                    .putInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE, 1)
+                    .putInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE, 100)
+                    .putInt(BlurVideoWallpaperService.KEY_METADATA_WIDTH_PERCENT, 100)
                     .putInt(BlurVideoWallpaperService.KEY_METADATA_FONT_STYLE, 0)
                     .putInt(BlurVideoWallpaperService.KEY_METADATA_ANIMATION, 0)
                     .putInt(BlurVideoWallpaperService.KEY_METADATA_COLOR_MODE, 0)
@@ -4259,7 +4330,8 @@ class MainActivity : AppCompatActivity() {
                     .putInt(BlurVideoWallpaperService.KEY_LYRICS_HOME_VERTICAL_PERCENT, 22)
                     .putBoolean(BlurVideoWallpaperService.KEY_LYRICS_HIDE_METADATA, true)
                     .putInt(BlurVideoWallpaperService.KEY_LYRICS_ALIGNMENT, 1)
-                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_TEXT_SIZE, 1)
+                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_TEXT_SIZE, 100)
+                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_WIDTH_PERCENT, 100)
                     .putInt(BlurVideoWallpaperService.KEY_LYRICS_FONT_STYLE, 0)
                     .putInt(BlurVideoWallpaperService.KEY_LYRICS_COLOR_MODE, 0)
                     .putInt(BlurVideoWallpaperService.KEY_LYRICS_CUSTOM_COLOR, Color.WHITE)
@@ -4957,7 +5029,13 @@ class MainActivity : AppCompatActivity() {
             val measureWidth = (backupDiagCard.width - backupDiagCard.paddingLeft - backupDiagCard.paddingRight)
                 .takeIf { it > 0 }
                 ?: (resources.displayMetrics.widthPixels - dp(68)).coerceAtLeast(dp(200))
-            animateExpandCollapse(diagContentContainer, isDiagExpanded, measureWidth)
+            animateExpandCollapse(diagContentContainer, isDiagExpanded, measureWidth) {
+                if (palette.isLiquidGlass) {
+                    invalidateVisibleScrollGlassContainers()
+                    bottomScrollEdgeBlurView?.refreshEdgeState()
+                    floatingNavBarRef?.invalidateBackdrop()
+                }
+            }
         }
 
         backupDiagCard.addView(backupRow)
@@ -4985,8 +5063,54 @@ class MainActivity : AppCompatActivity() {
         contentScrollView.addView(scrollInnerLayout)
 
         mainRoot.addView(fixedTopContainer)
-        mainRoot.addView(contentScrollView)
+        if (isLiquidGlass) {
+            contentScrollView.layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            val scrollWrapper = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+                )
+            }
+            val topEdgeBlur = ScrollEdgeBlurView(this, palette.isDark, palette.bg, ScrollBlurEdge.TOP).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    dp(28),
+                    Gravity.TOP
+                )
+            }
+            scrollEdgeBlurView = topEdgeBlur
+            scrollWrapper.addView(contentScrollView)
+            scrollWrapper.addView(topEdgeBlur)
+            topEdgeBlur.bindScrollView(contentScrollView) {
+                invalidateVisibleScrollGlassContainers()
+                floatingNavBarRef?.invalidateBackdrop()
+            }
+            mainRoot.addView(scrollWrapper)
+        } else {
+            scrollEdgeBlurView = null
+            bottomScrollEdgeBlurView = null
+            mainRoot.addView(contentScrollView)
+        }
         rootWrapper.addView(mainRoot)
+        if (isLiquidGlass) {
+            val bottomEdgeBlur = ScrollEdgeBlurView(this, palette.isDark, palette.bg, ScrollBlurEdge.BOTTOM).apply {
+                isClickable = false
+                isFocusable = false
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    dp(76),
+                    Gravity.BOTTOM
+                )
+            }
+            bottomScrollEdgeBlurView = bottomEdgeBlur
+            bottomEdgeBlur.bindScrollView(contentScrollView)
+            rootWrapper.addView(bottomEdgeBlur)
+        }
+        rootWrapper.addView(floatingNavBar)
         setContentView(rootWrapper)
 
         applyActiveTab(activeTabIndex, syncPreview = (savedInstanceState == null), animateBar = false)
@@ -5345,9 +5469,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateAmbientBackdrop() {
-        val backdrop = ambientBackdropView ?: return
         if (!palette.isLiquidGlass) return
+        if (ambientBackdropView == null) return
+        val rw = (rootWrapperRef?.width ?: 0).takeIf { it > 1 } ?: resources.displayMetrics.widthPixels.coerceAtLeast(1)
+        val rh = (rootWrapperRef?.height ?: 0).takeIf { it > 1 } ?: resources.displayMetrics.heightPixels.coerceAtLeast(1)
+        val fallbackGrad = createAmbientFallbackGradient()
+        val sharedBg = sharedAmbientBackdrop
         thread {
+            var decodedCover: Bitmap? = null
             var resolvedBmp: Bitmap? = null
             try {
                 val coversDir = File(cacheDir, "artwork_cache/covers")
@@ -5368,6 +5497,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     val decoded = BitmapFactory.decodeFile(latestFile.absolutePath, opts)
                     if (decoded != null) {
+                        decodedCover = decoded
                         resolvedBmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             decoded
                         } else {
@@ -5377,8 +5507,15 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (_: Throwable) {}
 
+            val preparedSharedBmp = sharedBg?.buildPreparedBitmap(rw, rh, decodedCover, fallbackGrad)
+
             runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (isFinishing || isDestroyed) {
+                    if (preparedSharedBmp != null && !preparedSharedBmp.isRecycled) {
+                        preparedSharedBmp.recycle()
+                    }
+                    return@runOnUiThread
+                }
                 val currentBackdrop = ambientBackdropView ?: return@runOnUiThread
                 if (resolvedBmp != null && !resolvedBmp.isRecycled) {
                     currentBackdrop.background = null
@@ -5387,8 +5524,34 @@ class MainActivity : AppCompatActivity() {
                     currentBackdrop.setImageDrawable(null)
                     currentBackdrop.background = createAmbientFallbackGradient()
                 }
+                val finalW = (rootWrapperRef?.width ?: 0).takeIf { it > 1 } ?: rw
+                val finalH = (rootWrapperRef?.height ?: 0).takeIf { it > 1 } ?: rh
+                sharedAmbientBackdrop?.applyPreparedBitmap(preparedSharedBmp, finalW, finalH)
+                invalidateAllLiquidGlassViews()
             }
         }
+    }
+
+    private fun invalidateVisibleScrollGlassContainers() {
+        if (!::palette.isInitialized || !palette.isLiquidGlass) return
+        for (glass in scrollGlassContainers) {
+            if (glass.isShown) {
+                glass.invalidate()
+            }
+        }
+    }
+
+    private fun invalidateAllLiquidGlassViews() {
+        if (!::palette.isInitialized || !palette.isLiquidGlass) return
+        for (glass in liquidGlassContainers) {
+            if (glass.isAttachedToWindow) {
+                glass.invalidate()
+            }
+        }
+        floatingNavBarRef?.invalidateBackdrop()
+        previewToggleBarRef?.invalidateGlassSurface()
+        scrollEdgeBlurView?.refreshEdgeState()
+        bottomScrollEdgeBlurView?.refreshEdgeState()
     }
 
     private fun loadLatestCachedCoverForPreview() {
@@ -5524,18 +5687,24 @@ class MainActivity : AppCompatActivity() {
         valueFormatter: (Int) -> String = { "${it}%" },
         onValueChanged: (Int, Boolean) -> Unit
     ): SliderCard {
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            if (useCardBackground) {
+        val container: LinearLayout = if (useCardBackground) {
+            LiquidGlassLinearLayout(
+                context = this,
+                palette = palette,
+                initialCornerRadiusPx = dp(24).toFloat(),
+                initialTintColor = if (palette.isLiquidGlass) palette.glassSurfaceBg else palette.cardBg
+            ).apply {
+                orientation = LinearLayout.VERTICAL
                 setPadding(dp(16), dp(13), dp(16), dp(10))
-                background = createGlassOrTonalBackground(
-                    this@MainActivity,
-                    palette,
-                    if (palette.isLiquidGlass) palette.glassSurfaceBg else palette.cardBg,
-                    dp(24).toFloat(),
-                    drawInnerSheen = true
-                )
-            } else {
+                sharedAmbientBackdrop = this@MainActivity.sharedAmbientBackdrop
+                if (palette.isLiquidGlass) {
+                    liquidGlassContainers.add(this)
+                    scrollGlassContainers.add(this)
+                }
+            }
+        } else {
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
                 setPadding(dp(2), dp(2), dp(2), dp(4))
             }
         }
@@ -5761,7 +5930,7 @@ class MainActivity : AppCompatActivity() {
 
                 val root = JSONObject().apply {
                     put("app", "MusicWallpaper")
-                    put("schema_version", 17)
+                    put("schema_version", 18)
                     put("app_theme_mode", prefs.getInt("app_theme_mode", 0))
                     put("app_ui_style", prefs.getInt("app_ui_style", 0).coerceIn(0, 1))
                     put("top_offset_percent", savedTopOffset)
@@ -5809,7 +5978,14 @@ class MainActivity : AppCompatActivity() {
                     put(BlurVideoWallpaperService.KEY_SHOW_TRACK_METADATA, prefs.getBoolean(BlurVideoWallpaperService.KEY_SHOW_TRACK_METADATA, false))
                     put(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT, prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT, 78).coerceIn(0, 100))
                     put(BlurVideoWallpaperService.KEY_METADATA_ALIGNMENT, prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_ALIGNMENT, 1).coerceIn(0, 2))
-                    put(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE, prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE, 1).coerceIn(0, 2))
+                    put(
+                        BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE,
+                        BlurVideoWallpaperService.normalizeTextSizePercent(prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE, 100))
+                    )
+                    put(
+                        BlurVideoWallpaperService.KEY_METADATA_WIDTH_PERCENT,
+                        prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_WIDTH_PERCENT, 100).coerceIn(40, 100)
+                    )
                     put(BlurVideoWallpaperService.KEY_METADATA_FONT_STYLE, prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_FONT_STYLE, 0).coerceIn(0, 6))
                     put(BlurVideoWallpaperService.KEY_METADATA_ANIMATION, prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_ANIMATION, 0).coerceIn(0, 2))
                     put(BlurVideoWallpaperService.KEY_METADATA_COLOR_MODE, prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_COLOR_MODE, 0).coerceIn(0, 2))
@@ -5823,7 +5999,14 @@ class MainActivity : AppCompatActivity() {
                     put(BlurVideoWallpaperService.KEY_LYRICS_HOME_VERTICAL_PERCENT, prefs.getInt(BlurVideoWallpaperService.KEY_LYRICS_HOME_VERTICAL_PERCENT, 22).coerceIn(0, 100))
                     put(BlurVideoWallpaperService.KEY_LYRICS_HIDE_METADATA, prefs.getBoolean(BlurVideoWallpaperService.KEY_LYRICS_HIDE_METADATA, true))
                     put(BlurVideoWallpaperService.KEY_LYRICS_ALIGNMENT, prefs.getInt(BlurVideoWallpaperService.KEY_LYRICS_ALIGNMENT, 1).coerceIn(0, 2))
-                    put(BlurVideoWallpaperService.KEY_LYRICS_TEXT_SIZE, prefs.getInt(BlurVideoWallpaperService.KEY_LYRICS_TEXT_SIZE, 1).coerceIn(0, 2))
+                    put(
+                        BlurVideoWallpaperService.KEY_LYRICS_TEXT_SIZE,
+                        BlurVideoWallpaperService.normalizeTextSizePercent(prefs.getInt(BlurVideoWallpaperService.KEY_LYRICS_TEXT_SIZE, 100))
+                    )
+                    put(
+                        BlurVideoWallpaperService.KEY_LYRICS_WIDTH_PERCENT,
+                        prefs.getInt(BlurVideoWallpaperService.KEY_LYRICS_WIDTH_PERCENT, 100).coerceIn(40, 100)
+                    )
                     put(BlurVideoWallpaperService.KEY_LYRICS_FONT_STYLE, prefs.getInt(BlurVideoWallpaperService.KEY_LYRICS_FONT_STYLE, 0).coerceIn(0, 6))
                     put(BlurVideoWallpaperService.KEY_LYRICS_COLOR_MODE, prefs.getInt(BlurVideoWallpaperService.KEY_LYRICS_COLOR_MODE, 0).coerceIn(0, 2))
                     put(BlurVideoWallpaperService.KEY_LYRICS_CUSTOM_COLOR, prefs.getInt(BlurVideoWallpaperService.KEY_LYRICS_CUSTOM_COLOR, Color.WHITE))
@@ -6121,9 +6304,19 @@ class MainActivity : AppCompatActivity() {
                 editor.putInt(
                     BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE,
                     if (json.has(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE)) {
-                        json.optInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE, 1).coerceIn(0, 2)
+                        BlurVideoWallpaperService.normalizeTextSizePercent(
+                            json.optInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE, 100)
+                        )
                     } else {
-                        1
+                        100
+                    }
+                )
+                editor.putInt(
+                    BlurVideoWallpaperService.KEY_METADATA_WIDTH_PERCENT,
+                    if (json.has(BlurVideoWallpaperService.KEY_METADATA_WIDTH_PERCENT)) {
+                        json.optInt(BlurVideoWallpaperService.KEY_METADATA_WIDTH_PERCENT, 100).coerceIn(40, 100)
+                    } else {
+                        100
                     }
                 )
                 editor.putInt(
@@ -6234,9 +6427,19 @@ class MainActivity : AppCompatActivity() {
                 editor.putInt(
                     BlurVideoWallpaperService.KEY_LYRICS_TEXT_SIZE,
                     if (json.has(BlurVideoWallpaperService.KEY_LYRICS_TEXT_SIZE)) {
-                        json.optInt(BlurVideoWallpaperService.KEY_LYRICS_TEXT_SIZE, 1).coerceIn(0, 2)
+                        BlurVideoWallpaperService.normalizeTextSizePercent(
+                            json.optInt(BlurVideoWallpaperService.KEY_LYRICS_TEXT_SIZE, 100)
+                        )
                     } else {
-                        1
+                        100
+                    }
+                )
+                editor.putInt(
+                    BlurVideoWallpaperService.KEY_LYRICS_WIDTH_PERCENT,
+                    if (json.has(BlurVideoWallpaperService.KEY_LYRICS_WIDTH_PERCENT)) {
+                        json.optInt(BlurVideoWallpaperService.KEY_LYRICS_WIDTH_PERCENT, 100).coerceIn(40, 100)
+                    } else {
+                        100
                     }
                 )
                 editor.putInt(
@@ -6680,6 +6883,10 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         activeUpdateDialog?.dismiss()
         activeUpdateDialog = null
+        sharedAmbientBackdrop?.release()
+        sharedAmbientBackdrop = null
+        liquidGlassContainers.clear()
+        scrollGlassContainers.clear()
         super.onDestroy()
     }
 
@@ -7681,6 +7888,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (::palette.isInitialized && palette.isLiquidGlass) {
+            LiquidGlassLightController.setWindowFocused(this, hasWindowFocus())
+        }
         updatePermissionStatusUI()
         updateServiceStatusUI()
         syncUpdateNotificationToggle()
@@ -7690,6 +7900,20 @@ class MainActivity : AppCompatActivity() {
         updateCacheSizeUI()
         loadLatestCachedCoverForPreview()
         updateAmbientBackdrop()
+    }
+
+    override fun onPause() {
+        if (::palette.isInitialized && palette.isLiquidGlass) {
+            LiquidGlassLightController.setWindowFocused(this, false)
+        }
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (::palette.isInitialized && palette.isLiquidGlass) {
+            LiquidGlassLightController.setWindowFocused(this, hasFocus)
+        }
     }
 
     private fun isNotificationListenerEnabled(): Boolean {
@@ -7746,21 +7970,22 @@ class MainActivity : AppCompatActivity() {
         val currentRadii = (if (initiallyExpanded) expandedRadii else collapsedRadii).copyOf()
         val currentHeaderRadii = (if (initiallyExpanded) headerExpandedRadii else collapsedRadii).copyOf()
 
-        val cardBgDrawable = createGlassOrTonalBackground(
-            this,
-            palette,
-            if (palette.isLiquidGlass) palette.glassSurfaceBg else palette.cardBg,
-            rBig,
-            currentRadii.copyOf(),
-            drawInnerSheen = true
-        )
-
         val expandedMarginPx = if (groupPosition != AccordionGroupPosition.STANDALONE) dp(5) else 0
         var currentMarginPx = if (initiallyExpanded) expandedMarginPx else 0
 
-        val container = LinearLayout(this).apply {
+        val container = LiquidGlassLinearLayout(
+            context = this,
+            palette = palette,
+            initialCornerRadiusPx = rBig,
+            initialCornerRadii = currentRadii.copyOf(),
+            initialTintColor = if (palette.isLiquidGlass) palette.glassSurfaceBg else palette.cardBg
+        ).apply {
             orientation = LinearLayout.VERTICAL
-            background = cardBgDrawable
+            sharedAmbientBackdrop = this@MainActivity.sharedAmbientBackdrop
+            if (palette.isLiquidGlass) {
+                liquidGlassContainers.add(this)
+                scrollGlassContainers.add(this)
+            }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -7847,7 +8072,7 @@ class MainActivity : AppCompatActivity() {
                         currentRadii[i] = (startRadii[i] + (targetRadii[i] - startRadii[i]) * p).coerceAtLeast(0f)
                         currentHeaderRadii[i] = (startHeaderRadii[i] + (targetHeaderRadii[i] - startHeaderRadii[i]) * p).coerceAtLeast(0f)
                     }
-                    updateDrawableCornerRadii(cardBgDrawable, currentRadii.copyOf())
+                    container.setGlassCornerRadii(currentRadii.copyOf())
                     headerMaskDrawable.cornerRadii = currentHeaderRadii.copyOf()
                     if (groupPosition != AccordionGroupPosition.STANDALONE) {
                         val m = (startMargin + (targetMargin - startMargin) * p).roundToInt().coerceAtLeast(0)
@@ -7868,7 +8093,14 @@ class MainActivity : AppCompatActivity() {
             val measureWidth = container.width
                 .takeIf { it > 0 }
                 ?: (resources.displayMetrics.widthPixels - dp(36)).coerceAtLeast(dp(200))
-            animateExpandCollapse(contentContainer, isExpanded, measureWidth)
+            animateExpandCollapse(contentContainer, isExpanded, measureWidth) {
+                if (palette.isLiquidGlass) {
+                    invalidateVisibleScrollGlassContainers()
+                    scrollEdgeBlurView?.refreshEdgeState()
+                    bottomScrollEdgeBlurView?.refreshEdgeState()
+                    floatingNavBarRef?.invalidateBackdrop()
+                }
+            }
         }
 
         container.addView(headerRow)
@@ -7877,16 +8109,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun createCardLayout(): LinearLayout {
-        return LinearLayout(this).apply {
+        return LiquidGlassLinearLayout(
+            context = this,
+            palette = palette,
+            initialCornerRadiusPx = dp(24).toFloat(),
+            initialTintColor = if (palette.isLiquidGlass) palette.glassSurfaceBg else palette.cardBg
+        ).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = createGlassOrTonalBackground(
-                this@MainActivity,
-                palette,
-                if (palette.isLiquidGlass) palette.glassSurfaceBg else palette.cardBg,
-                dp(24).toFloat(),
-                drawInnerSheen = true
-            )
+            sharedAmbientBackdrop = this@MainActivity.sharedAmbientBackdrop
+            if (palette.isLiquidGlass) {
+                liquidGlassContainers.add(this)
+                scrollGlassContainers.add(this)
+            }
         }
     }
 
