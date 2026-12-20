@@ -39,6 +39,7 @@
     <string name="summary_shadows_tinted">Teñidas</string>
     <string name="summary_anim_motion">%1$s • Zoom: %2$s • Paralaje: %3$s</string>
     <string name="summary_metadata_active">Activo • %1$s • %2$s</string>
+    <string name="summary_metadata_active_target">%1$s • %2$s • %3$s</string>
 
     <string name="section_home_mode_title">Modo de Pantalla de Inicio</string>
     <string name="home_mode_cover">Con Portada</string>
@@ -267,9 +268,15 @@
     <string name="track_transition_speed_slow">Lenta</string>
     <string name="section_metadata_title">Metadatos de la Pista</string>
     <string name="chk_show_metadata_title">Mostrar título, artista y álbum</string>
-    <string name="chk_show_metadata_desc">Muestra la información de la canción actual en Bloqueo (e Inicio en modo Con Portada); omite el álbum si coincide con el título.</string>
+    <string name="chk_show_metadata_desc">Muestra la información de la canción actual en Bloqueo y/o Pantalla de Inicio (modos Con Portada y Difusión); omite el álbum si coincide con el título.</string>
     <string name="slider_metadata_vertical_title">Posición Vertical</string>
     <string name="slider_metadata_vertical_sub">Ajusta la altura del bloque de texto en Bloqueo (e Inicio en modo Con Portada).</string>
+    <string name="metadata_target_title">Dónde mostrar</string>
+    <string name="metadata_lock_vertical_title">Posición Vertical (Bloqueo)</string>
+    <string name="metadata_lock_vertical_sub">Ajusta la altura del bloque de metadatos en la Pantalla de Bloqueo.</string>
+    <string name="metadata_home_vertical_title">Posición Vertical (Inicio)</string>
+    <string name="metadata_home_vertical_sub">Ajusta la altura del bloque de metadatos en la Pantalla de Inicio.</string>
+    <string name="metadata_home_fixed_photo_note">Nota: la Pantalla de Inicio está en modo Foto Fija, por lo que los metadatos se ocultan en Inicio.</string>
     <string name="metadata_alignment_title">Alineación del texto</string>
     <string name="metadata_align_left">Izquierda</string>
     <string name="metadata_align_center">Centro</string>
@@ -404,7 +411,7 @@
     <string name="lyrics_offset_sub">Adelanta (+) o retrasa (-) la letra para ajustarla con precisión a tu reproductor.</string>
     <string name="lyrics_offset_reset">Restablecer a 0 ms</string>
     <string name="chk_lyrics_hide_metadata_title">Ocultar metadatos cuando haya letra</string>
-    <string name="chk_lyrics_hide_metadata_desc">Oculta temporalmente el título y artista en Bloqueo (e Inicio en modo Con Portada) mientras haya letra sincronizada; en pistas instrumentales se muestran los metadatos.</string>
+    <string name="chk_lyrics_hide_metadata_desc">Oculta el título y artista solo en la pantalla donde haya letra sincronizada activa; muestra los metadatos en pistas instrumentales o pantallas sin letra.</string>
     <string name="lyrics_inherit_metadata_note">La fuente, alineación, tamaño y color siguen automáticamente los ajustes de Metadatos.</string>
 
     <string name="ui_style_selector_title">Estilo de la interfaz</string>

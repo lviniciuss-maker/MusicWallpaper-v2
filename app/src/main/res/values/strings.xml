@@ -39,6 +39,7 @@
     <string name="summary_shadows_tinted">Tinted</string>
     <string name="summary_anim_motion">%1$s • Zoom: %2$s • Parallax: %3$s</string>
     <string name="summary_metadata_active">Active • %1$s • %2$s</string>
+    <string name="summary_metadata_active_target">%1$s • %2$s • %3$s</string>
 
     <string name="section_home_mode_title">Home Screen Mode</string>
     <string name="home_mode_cover">With Cover</string>
@@ -267,9 +268,15 @@
     <string name="track_transition_speed_slow">Slow</string>
     <string name="section_metadata_title">Track Metadata</string>
     <string name="chk_show_metadata_title">Show title, artist, and album</string>
-    <string name="chk_show_metadata_desc">Displays the current song info on Lockscreen (and Home in With Cover mode); omits album if identical to title.</string>
+    <string name="chk_show_metadata_desc">Displays the current song info on Lockscreen and/or Home Screen (With Cover and Diffusion modes); omits album if identical to title.</string>
     <string name="slider_metadata_vertical_title">Vertical Position</string>
     <string name="slider_metadata_vertical_sub">Adjusts the vertical placement of the text block on Lockscreen (and Home in With Cover mode).</string>
+    <string name="metadata_target_title">Where to show</string>
+    <string name="metadata_lock_vertical_title">Vertical Position (Lockscreen)</string>
+    <string name="metadata_lock_vertical_sub">Adjusts the height of the metadata block on the Lockscreen.</string>
+    <string name="metadata_home_vertical_title">Vertical Position (Home Screen)</string>
+    <string name="metadata_home_vertical_sub">Adjusts the height of the metadata block on the Home Screen.</string>
+    <string name="metadata_home_fixed_photo_note">Note: Home Screen is set to Fixed Photo mode, so metadata is hidden on the Home Screen.</string>
     <string name="metadata_alignment_title">Text alignment</string>
     <string name="metadata_align_left">Left</string>
     <string name="metadata_align_center">Center</string>
@@ -404,7 +411,7 @@
     <string name="lyrics_offset_sub">Advance (+) or delay (-) lyrics to fine-tune timing with your player.</string>
     <string name="lyrics_offset_reset">Reset to 0 ms</string>
     <string name="chk_lyrics_hide_metadata_title">Hide metadata when lyrics are available</string>
-    <string name="chk_lyrics_hide_metadata_desc">Temporarily hides track title/artist on Lockscreen (and Home in With Cover mode) while synced lyrics are active; falls back to metadata for instrumental tracks.</string>
+    <string name="chk_lyrics_hide_metadata_desc">Hides track title/artist only on the screen where synced lyrics are active; falls back to metadata on instrumental tracks or screens without lyrics.</string>
     <string name="lyrics_inherit_metadata_note">Font, alignment, size, and color automatically follow your Track Metadata settings.</string>
 
     <string name="ui_style_selector_title">Interface style</string>

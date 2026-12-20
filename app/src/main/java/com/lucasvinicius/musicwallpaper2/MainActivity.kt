@@ -472,9 +472,22 @@ class MainActivity : AppCompatActivity() {
             BlurVideoWallpaperService.KEY_SHOW_TRACK_METADATA,
             false
         )
-        var currentMetadataVerticalPercent = prefs.getInt(
+        var currentMetadataScreenTarget = prefs.getInt(
+            BlurVideoWallpaperService.KEY_METADATA_SCREEN_TARGET,
+            0
+        ).coerceIn(0, 2)
+        val legacyMetadataVerticalPercent = prefs.getInt(
             BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT,
             78
+        ).coerceIn(0, 100)
+        var currentMetadataLockVerticalPercent = if (prefs.contains(BlurVideoWallpaperService.KEY_METADATA_LOCK_VERTICAL_PERCENT)) {
+            prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_LOCK_VERTICAL_PERCENT, legacyMetadataVerticalPercent).coerceIn(0, 100)
+        } else {
+            legacyMetadataVerticalPercent
+        }
+        var currentMetadataHomeVerticalPercent = prefs.getInt(
+            BlurVideoWallpaperService.KEY_METADATA_HOME_VERTICAL_PERCENT,
+            22
         ).coerceIn(0, 100)
         var currentMetadataAlignment = prefs.getInt(
             BlurVideoWallpaperService.KEY_METADATA_ALIGNMENT,
@@ -646,7 +659,9 @@ class MainActivity : AppCompatActivity() {
                 lockStaticBgStyle = currentLockStaticBgStyle,
                 lockStaticFluidFrosted = currentLockStaticFluidFrosted,
                 showTrackMetadata = currentShowTrackMetadata,
-                metadataVerticalPercent = currentMetadataVerticalPercent,
+                metadataScreenTarget = currentMetadataScreenTarget,
+                metadataLockVerticalPercent = currentMetadataLockVerticalPercent,
+                metadataHomeVerticalPercent = currentMetadataHomeVerticalPercent,
                 metadataAlignment = currentMetadataAlignment,
                 metadataTextSizePercent = currentMetadataTextSizePercent,
                 metadataWidthPercent = currentMetadataWidthPercent,
@@ -1303,6 +1318,11 @@ class MainActivity : AppCompatActivity() {
             accMetadata.summaryTv.text = if (!currentShowTrackMetadata) {
                 getString(R.string.night_dimmer_off)
             } else {
+                val targetLabel = when (currentMetadataScreenTarget) {
+                    1 -> getString(R.string.lyrics_target_home)
+                    2 -> getString(R.string.lyrics_target_both)
+                    else -> getString(R.string.lyrics_target_lock)
+                }
                 val alignLabel = when (currentMetadataAlignment) {
                     0 -> getString(R.string.metadata_align_left)
                     2 -> getString(R.string.metadata_align_right)
@@ -1317,7 +1337,7 @@ class MainActivity : AppCompatActivity() {
                     6 -> getString(R.string.metadata_font_vinyl)
                     else -> getString(R.string.metadata_font_sans)
                 }
-                getString(R.string.summary_metadata_active, alignLabel, fontLabel)
+                getString(R.string.summary_metadata_active_target, targetLabel, alignLabel, fontLabel)
             }
 
             // 6 — Letras Sincronizadas
@@ -2357,12 +2377,46 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val metadataVerticalSlider = createSliderCard(
-            title = getString(R.string.slider_metadata_vertical_title),
-            subtitle = getString(R.string.slider_metadata_vertical_sub),
+        fun syncPreviewForMetadataStyle() {
+            if (currentMetadataScreenTarget == 0 && isPreviewHomeMode) {
+                isPreviewHomeMode = false
+            } else if (currentMetadataScreenTarget == 1 && !isPreviewHomeMode) {
+                isPreviewHomeMode = true
+            }
+        }
+
+        val metadataTargetTitleTv = TextView(this).apply {
+            text = getString(R.string.metadata_target_title)
+            setTextColor(palette.secondaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(2), dp(4), 0, dp(6))
+        }
+
+        val metadataTargetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val metadataTargetOptions = listOf(
+            Pair(0, getString(R.string.lyrics_target_lock)),
+            Pair(1, getString(R.string.lyrics_target_home)),
+            Pair(2, getString(R.string.lyrics_target_both))
+        )
+        val metadataTargetButtons = mutableListOf<Pair<Int, TextView>>()
+
+        fun styleMetadataTargetButtons(selected: Int) {
+            for ((id, tv) in metadataTargetButtons) {
+                styleM3ChipPill(tv, id == selected)
+            }
+        }
+
+        val metadataLockVerticalSlider = createSliderCard(
+            title = getString(R.string.metadata_lock_vertical_title),
+            subtitle = getString(R.string.metadata_lock_vertical_sub),
             min = 0,
             max = 100,
-            initialValue = currentMetadataVerticalPercent,
+            initialValue = currentMetadataLockVerticalPercent,
             useCardBackground = false,
             onTouchStart = {
                 if (isPreviewHomeMode) {
@@ -2371,15 +2425,100 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         ) { value, fromUser ->
-            currentMetadataVerticalPercent = value
+            currentMetadataLockVerticalPercent = value
             refreshLivePreview()
             if (fromUser) {
                 prefs.edit()
+                    .putInt(BlurVideoWallpaperService.KEY_METADATA_LOCK_VERTICAL_PERCENT, value)
                     .putInt(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT, value)
                     .apply()
                 notifySettingsChanged()
             }
         }
+
+        val metadataHomeVerticalContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val metadataHomeVerticalSlider = createSliderCard(
+            title = getString(R.string.metadata_home_vertical_title),
+            subtitle = getString(R.string.metadata_home_vertical_sub),
+            min = 0,
+            max = 100,
+            initialValue = currentMetadataHomeVerticalPercent,
+            useCardBackground = false,
+            onTouchStart = {
+                if (!isPreviewHomeMode) {
+                    isPreviewHomeMode = true
+                    refreshLivePreview()
+                }
+            }
+        ) { value, fromUser ->
+            currentMetadataHomeVerticalPercent = value
+            refreshLivePreview()
+            if (fromUser) {
+                prefs.edit()
+                    .putInt(BlurVideoWallpaperService.KEY_METADATA_HOME_VERTICAL_PERCENT, value)
+                    .apply()
+                notifySettingsChanged()
+            }
+        }
+
+        val metadataHomeFixedNoteTv = TextView(this).apply {
+            text = getString(R.string.metadata_home_fixed_photo_note)
+            setTextColor(palette.accent)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(dp(2), dp(2), dp(2), dp(6))
+        }
+
+        metadataHomeVerticalContainer.addView(metadataHomeVerticalSlider.container)
+        metadataHomeVerticalContainer.addView(metadataHomeFixedNoteTv)
+
+        fun updateMetadataSubControlsVisibility() {
+            val showLock = (currentMetadataScreenTarget == 0 || currentMetadataScreenTarget == 2)
+            val showHome = (currentMetadataScreenTarget == 1 || currentMetadataScreenTarget == 2)
+            metadataLockVerticalSlider.container.visibility = if (showLock) View.VISIBLE else View.GONE
+            metadataHomeVerticalContainer.visibility = if (showHome) View.VISIBLE else View.GONE
+            metadataHomeFixedNoteTv.visibility = if (showHome && currentLockscreenOnly) View.VISIBLE else View.GONE
+        }
+
+        metadataTargetOptions.forEachIndexed { idx, (targetId, label) ->
+            val pill = TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f
+                ).apply {
+                    if (idx < metadataTargetOptions.lastIndex) marginEnd = dp(6)
+                }
+                setOnClickListener {
+                    if (targetId == 0 && isPreviewHomeMode) {
+                        isPreviewHomeMode = false
+                    } else if (targetId == 1 && !isPreviewHomeMode) {
+                        isPreviewHomeMode = true
+                    }
+                    if (currentMetadataScreenTarget != targetId) {
+                        currentMetadataScreenTarget = targetId
+                        prefs.edit()
+                            .putInt(BlurVideoWallpaperService.KEY_METADATA_SCREEN_TARGET, targetId)
+                            .apply()
+                        styleMetadataTargetButtons(targetId)
+                        updateMetadataSubControlsVisibility()
+                        notifySettingsChanged()
+                        refreshAccordionSummaries()
+                    }
+                    refreshLivePreview()
+                }
+            }
+            metadataTargetButtons.add(Pair(targetId, pill))
+            metadataTargetRow.addView(pill)
+        }
+        styleMetadataTargetButtons(currentMetadataScreenTarget)
+        updateMetadataSubControlsVisibility()
 
         val metadataAlignmentTitleTv = TextView(this).apply {
             text = getString(R.string.metadata_alignment_title)
@@ -2418,9 +2557,7 @@ class MainActivity : AppCompatActivity() {
                     if (idx < metadataAlignmentOptions.lastIndex) marginEnd = dp(6)
                 }
                 setOnClickListener {
-                    if (isPreviewHomeMode) {
-                        isPreviewHomeMode = false
-                    }
+                    syncPreviewForMetadataStyle()
                     if (currentMetadataAlignment != alignId) {
                         currentMetadataAlignment = alignId
                         prefs.edit()
@@ -2447,10 +2584,8 @@ class MainActivity : AppCompatActivity() {
             useCardBackground = false,
             step = 5,
             onTouchStart = {
-                if (isPreviewHomeMode && (currentHomeUseAlbumBlur || currentLockscreenOnly)) {
-                    isPreviewHomeMode = false
-                    refreshLivePreview()
-                }
+                syncPreviewForMetadataStyle()
+                refreshLivePreview()
             }
         ) { value, fromUser ->
             currentMetadataTextSizePercent = value
@@ -2472,10 +2607,8 @@ class MainActivity : AppCompatActivity() {
             useCardBackground = false,
             step = 5,
             onTouchStart = {
-                if (isPreviewHomeMode && (currentHomeUseAlbumBlur || currentLockscreenOnly)) {
-                    isPreviewHomeMode = false
-                    refreshLivePreview()
-                }
+                syncPreviewForMetadataStyle()
+                refreshLivePreview()
             }
         ) { value, fromUser ->
             currentMetadataWidthPercent = value
@@ -2552,9 +2685,7 @@ class MainActivity : AppCompatActivity() {
                     if (idx < metadataFontOptions.lastIndex) marginEnd = dp(6)
                 }
                 setOnClickListener {
-                    if (isPreviewHomeMode) {
-                        isPreviewHomeMode = false
-                    }
+                    syncPreviewForMetadataStyle()
                     if (currentMetadataFontStyle != fontId) {
                         currentMetadataFontStyle = fontId
                         prefs.edit()
@@ -2617,9 +2748,7 @@ class MainActivity : AppCompatActivity() {
                     if (idx < metadataAnimOptions.lastIndex) marginEnd = dp(6)
                 }
                 setOnClickListener {
-                    if (isPreviewHomeMode) {
-                        isPreviewHomeMode = false
-                    }
+                    syncPreviewForMetadataStyle()
                     if (currentMetadataAnimation != animId) {
                         currentMetadataAnimation = animId
                         prefs.edit()
@@ -2712,9 +2841,7 @@ class MainActivity : AppCompatActivity() {
             val opaqueColor = newColor or (0xFF shl 24)
             currentMetadataCustomColor = opaqueColor
             currentMetadataColorMode = 2
-            if (isPreviewHomeMode) {
-                isPreviewHomeMode = false
-            }
+            syncPreviewForMetadataStyle()
             prefs.edit()
                 .putInt(BlurVideoWallpaperService.KEY_METADATA_COLOR_MODE, 2)
                 .putInt(BlurVideoWallpaperService.KEY_METADATA_CUSTOM_COLOR, opaqueColor)
@@ -2771,9 +2898,7 @@ class MainActivity : AppCompatActivity() {
                     if (idx < metadataColorModeOptions.lastIndex) marginEnd = dp(6)
                 }
                 setOnClickListener {
-                    if (isPreviewHomeMode) {
-                        isPreviewHomeMode = false
-                    }
+                    syncPreviewForMetadataStyle()
                     if (currentMetadataColorMode != modeId) {
                         currentMetadataColorMode = modeId
                         prefs.edit()
@@ -2791,7 +2916,13 @@ class MainActivity : AppCompatActivity() {
         }
         styleMetadataColorModeButtons(currentMetadataColorMode)
 
-        metadataOptionsContainer.addView(metadataVerticalSlider.container)
+        metadataOptionsContainer.addView(metadataTargetTitleTv)
+        metadataOptionsContainer.addView(metadataTargetRow)
+        metadataOptionsContainer.addView(createSpacer(8))
+        metadataOptionsContainer.addView(createThinDivider())
+        metadataOptionsContainer.addView(metadataLockVerticalSlider.container)
+        metadataOptionsContainer.addView(metadataHomeVerticalContainer)
+        metadataOptionsContainer.addView(createThinDivider())
         metadataOptionsContainer.addView(metadataAlignmentTitleTv)
         metadataOptionsContainer.addView(metadataAlignmentRow)
         metadataOptionsContainer.addView(createSpacer(8))
@@ -2813,8 +2944,9 @@ class MainActivity : AppCompatActivity() {
         ) { newState ->
             currentShowTrackMetadata = newState
             metadataOptionsContainer.visibility = if (newState) View.VISIBLE else View.GONE
-            if (isPreviewHomeMode) {
-                isPreviewHomeMode = false
+            updateMetadataSubControlsVisibility()
+            if (newState) {
+                syncPreviewForMetadataStyle()
             }
             prefs.edit()
                 .putBoolean(BlurVideoWallpaperService.KEY_SHOW_TRACK_METADATA, newState)
@@ -4018,6 +4150,7 @@ class MainActivity : AppCompatActivity() {
                             .putBoolean("lockscreen_only_mode", targetLockOnly)
                             .apply()
                         applyHomeModeUI(modeId)
+                        updateMetadataSubControlsVisibility()
                         updateLyricsSubControlsVisibility()
                         notifySettingsChanged()
                     }
@@ -4166,7 +4299,9 @@ class MainActivity : AppCompatActivity() {
                 currentNightDimmerStartMin = 1320
                 currentNightDimmerEndMin = 360
                 currentShowTrackMetadata = false
-                currentMetadataVerticalPercent = 78
+                currentMetadataScreenTarget = 0
+                currentMetadataLockVerticalPercent = 78
+                currentMetadataHomeVerticalPercent = 22
                 currentMetadataAlignment = 1
                 currentMetadataTextSizePercent = 100
                 currentMetadataWidthPercent = 100
@@ -4241,8 +4376,12 @@ class MainActivity : AppCompatActivity() {
                 nightDimmerExtraSlider.valueTv.text = "20%"
                 showMetadataRow.switchView.setChecked(false, animate = true)
                 metadataOptionsContainer.visibility = View.GONE
-                metadataVerticalSlider.seekBar.progress = 78
-                metadataVerticalSlider.valueTv.text = "78%"
+                styleMetadataTargetButtons(0)
+                metadataLockVerticalSlider.seekBar.progress = 78
+                metadataLockVerticalSlider.valueTv.text = "78%"
+                metadataHomeVerticalSlider.seekBar.progress = 22
+                metadataHomeVerticalSlider.valueTv.text = "22%"
+                updateMetadataSubControlsVisibility()
                 styleMetadataAlignmentButtons(1)
                 metadataSizeSlider.seekBar.progress = (100 - 60) / 5
                 metadataSizeSlider.valueTv.text = "100%"
@@ -4313,7 +4452,10 @@ class MainActivity : AppCompatActivity() {
                     .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_START_MIN, 1320)
                     .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_END_MIN, 360)
                     .putBoolean(BlurVideoWallpaperService.KEY_SHOW_TRACK_METADATA, false)
+                    .putInt(BlurVideoWallpaperService.KEY_METADATA_SCREEN_TARGET, 0)
                     .putInt(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT, 78)
+                    .putInt(BlurVideoWallpaperService.KEY_METADATA_LOCK_VERTICAL_PERCENT, 78)
+                    .putInt(BlurVideoWallpaperService.KEY_METADATA_HOME_VERTICAL_PERCENT, 22)
                     .putInt(BlurVideoWallpaperService.KEY_METADATA_ALIGNMENT, 1)
                     .putInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE, 100)
                     .putInt(BlurVideoWallpaperService.KEY_METADATA_WIDTH_PERCENT, 100)
@@ -5930,7 +6072,7 @@ class MainActivity : AppCompatActivity() {
 
                 val root = JSONObject().apply {
                     put("app", "MusicWallpaper")
-                    put("schema_version", 18)
+                    put("schema_version", 19)
                     put("app_theme_mode", prefs.getInt("app_theme_mode", 0))
                     put("app_ui_style", prefs.getInt("app_ui_style", 0).coerceIn(0, 1))
                     put("top_offset_percent", savedTopOffset)
@@ -5976,7 +6118,16 @@ class MainActivity : AppCompatActivity() {
                     put(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_END_MIN, prefs.getInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_END_MIN, 360).coerceIn(0, 1439))
                     put(BlurVideoWallpaperService.KEY_ANIMATION_FPS_CAP, prefs.getInt(BlurVideoWallpaperService.KEY_ANIMATION_FPS_CAP, 1).coerceIn(0, 2))
                     put(BlurVideoWallpaperService.KEY_SHOW_TRACK_METADATA, prefs.getBoolean(BlurVideoWallpaperService.KEY_SHOW_TRACK_METADATA, false))
-                    put(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT, prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT, 78).coerceIn(0, 100))
+                    put(BlurVideoWallpaperService.KEY_METADATA_SCREEN_TARGET, prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_SCREEN_TARGET, 0).coerceIn(0, 2))
+                    val savedMetaLegacyV = prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT, 78).coerceIn(0, 100)
+                    val savedMetaLockV = if (prefs.contains(BlurVideoWallpaperService.KEY_METADATA_LOCK_VERTICAL_PERCENT)) {
+                        prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_LOCK_VERTICAL_PERCENT, savedMetaLegacyV).coerceIn(0, 100)
+                    } else {
+                        savedMetaLegacyV
+                    }
+                    put(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT, savedMetaLockV)
+                    put(BlurVideoWallpaperService.KEY_METADATA_LOCK_VERTICAL_PERCENT, savedMetaLockV)
+                    put(BlurVideoWallpaperService.KEY_METADATA_HOME_VERTICAL_PERCENT, prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_HOME_VERTICAL_PERCENT, 22).coerceIn(0, 100))
                     put(BlurVideoWallpaperService.KEY_METADATA_ALIGNMENT, prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_ALIGNMENT, 1).coerceIn(0, 2))
                     put(
                         BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE,
@@ -6286,11 +6437,31 @@ class MainActivity : AppCompatActivity() {
                     }
                 )
                 editor.putInt(
-                    BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT,
-                    if (json.has(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT)) {
-                        json.optInt(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT, 78).coerceIn(0, 100)
+                    BlurVideoWallpaperService.KEY_METADATA_SCREEN_TARGET,
+                    if (json.has(BlurVideoWallpaperService.KEY_METADATA_SCREEN_TARGET)) {
+                        json.optInt(BlurVideoWallpaperService.KEY_METADATA_SCREEN_TARGET, 0).coerceIn(0, 2)
                     } else {
-                        78
+                        0
+                    }
+                )
+                val importedMetaLegacyV = if (json.has(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT)) {
+                    json.optInt(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT, 78).coerceIn(0, 100)
+                } else {
+                    78
+                }
+                val importedMetaLockV = if (json.has(BlurVideoWallpaperService.KEY_METADATA_LOCK_VERTICAL_PERCENT)) {
+                    json.optInt(BlurVideoWallpaperService.KEY_METADATA_LOCK_VERTICAL_PERCENT, importedMetaLegacyV).coerceIn(0, 100)
+                } else {
+                    importedMetaLegacyV
+                }
+                editor.putInt(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT, importedMetaLockV)
+                editor.putInt(BlurVideoWallpaperService.KEY_METADATA_LOCK_VERTICAL_PERCENT, importedMetaLockV)
+                editor.putInt(
+                    BlurVideoWallpaperService.KEY_METADATA_HOME_VERTICAL_PERCENT,
+                    if (json.has(BlurVideoWallpaperService.KEY_METADATA_HOME_VERTICAL_PERCENT)) {
+                        json.optInt(BlurVideoWallpaperService.KEY_METADATA_HOME_VERTICAL_PERCENT, 22).coerceIn(0, 100)
+                    } else {
+                        22
                     }
                 )
                 editor.putInt(
