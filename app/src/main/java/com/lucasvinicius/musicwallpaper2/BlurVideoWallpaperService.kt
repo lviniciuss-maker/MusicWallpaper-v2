@@ -549,6 +549,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var lyricsSlideDirection: Float = 1f
         private var lyricsEnteringFromIntro: Boolean = false
         private var lyricsLineFadeAnimator: ValueAnimator? = null
+        private var isInsideDrawFrame: Boolean = false
         private var pendingLyricsTrackKey: String = ""
         private var pendingLyricsArtist: String = ""
         private var pendingLyricsAlbum: String = ""
@@ -5293,35 +5294,56 @@ class BlurVideoWallpaperService : WallpaperService() {
             return computeLyricsScreenAlpha(getHomeLyricsBlend(effHome)) > 0.01f
         }
 
-        private fun findActiveLyricIndicesAt(positionMs: Long): Pair<Int, Int> {
+        private fun resolveSecondaryActiveIndex(primaryIdx: Int, positionMs: Long): Int {
             val lines = currentLyricsLines
-            if (lines.isEmpty()) return Pair(-1, -1)
-            if (positionMs < lines[0].timeMs) return Pair(-1, -1)
-            var lo = 0
-            var hi = lines.lastIndex
-            var primaryIdx = -1
-            while (lo <= hi) {
-                val mid = (lo + hi) ushr 1
-                if (lines[mid].timeMs <= positionMs) {
-                    primaryIdx = mid
-                    lo = mid + 1
-                } else {
-                    hi = mid - 1
-                }
-            }
-            if (primaryIdx <= 0) return Pair(primaryIdx, -1)
-
+            if (primaryIdx <= 0 || primaryIdx !in lines.indices) return -1
             // Detecta vocal simultâneo (até 2 linhas ativas sobrepostas reais: endMs > lineB.timeMs + 250ms)
             val primaryLine = lines[primaryIdx]
-            var secondaryIdx = -1
             val lookbackStart = (primaryIdx - 2).coerceAtLeast(0)
             for (candIdx in (primaryIdx - 1) downTo lookbackStart) {
                 val cand = lines[candIdx]
                 if (cand.endMs > primaryLine.timeMs + 250L && positionMs <= cand.endMs + 140L) {
-                    secondaryIdx = candIdx
-                    break
+                    return candIdx
                 }
             }
+            return -1
+        }
+
+        private fun findActiveLyricIndicesAt(
+            positionMs: Long,
+            applyBackwardHysteresis: Boolean = false
+        ): Pair<Int, Int> {
+            val lines = currentLyricsLines
+            if (lines.isEmpty()) return Pair(-1, -1)
+            var rawPrimaryIdx = -1
+            if (positionMs >= lines[0].timeMs) {
+                var lo = 0
+                var hi = lines.lastIndex
+                while (lo <= hi) {
+                    val mid = (lo + hi) ushr 1
+                    if (lines[mid].timeMs <= positionMs) {
+                        rawPrimaryIdx = mid
+                        lo = mid + 1
+                    } else {
+                        hi = mid - 1
+                    }
+                }
+            }
+
+            // Histerese contra micro-oscilações negativas de clock na fronteira do verso:
+            // avanços para frente são imediatos; retrocessos exigem recuo real (> 180 ms) para não cancelar a animação.
+            val prevIdx = activeLyricLineIndex
+            val primaryIdx = if (applyBackwardHysteresis &&
+                prevIdx in lines.indices &&
+                rawPrimaryIdx < prevIdx &&
+                positionMs >= lines[prevIdx].timeMs - 180L
+            ) {
+                prevIdx
+            } else {
+                rawPrimaryIdx
+            }
+
+            val secondaryIdx = resolveSecondaryActiveIndex(primaryIdx, positionMs)
             return Pair(primaryIdx, secondaryIdx)
         }
 
@@ -5341,21 +5363,26 @@ class BlurVideoWallpaperService : WallpaperService() {
             val lines = currentLyricsLines
             if (lines.isEmpty()) return false
             val posMs = lyricClock.getEffectivePositionMs(userLyricsOffsetMs)
-            val (primaryIdx, secondaryIdx) = findActiveLyricIndicesAt(posMs)
+            val (primaryIdx, secondaryIdx) = findActiveLyricIndicesAt(posMs, applyBackwardHysteresis = true)
             val primaryActive = primaryIdx in lines.indices && isLineKaraokeActiveAt(lines[primaryIdx], posMs)
             val secondaryActive = secondaryIdx in lines.indices && isLineKaraokeActiveAt(lines[secondaryIdx], posMs)
             return primaryActive || secondaryActive
         }
 
-        private fun startLyricsLineFadeAnimation(direction: Float = 1f, enteringFromIntro: Boolean = false) {
+        private fun startLyricsLineFadeAnimation(
+            direction: Float = 1f,
+            enteringFromIntro: Boolean = false,
+            allowImmediateDraw: Boolean = true
+        ) {
             lyricsLineFadeAnimator?.cancel()
+            lyricsLineFadeAnimator = null
             lyricsSlideDirection = if (direction < 0f) -1f else 1f
             lyricsEnteringFromIntro = enteringFromIntro
             if (!isEngineVisible || isBatterySaverActive()) {
                 lyricsLineTransitionProgress = 1f
                 lyricsEnteringFromIntro = false
                 lyricsTextureDirty = true
-                if (isEngineVisible) {
+                if (isEngineVisible && allowImmediateDraw && !isInsideDrawFrame) {
                     drawFrame(updateTex = false, forceBlurPass = false)
                 }
                 return
@@ -5375,6 +5402,11 @@ class BlurVideoWallpaperService : WallpaperService() {
                         lyricsEnteringFromIntro = false
                     }
                     val now = SystemClock.elapsedRealtime()
+                    if (isInsideDrawFrame) {
+                        // O drawFrame() atual já renderizará o frame inicial em 0f; evita reentrância
+                        if (lastDrawMs == 0L) lastDrawMs = now
+                        return@addUpdateListener
+                    }
                     if (isBoundary || (now - lastDrawMs) >= getAnimationFrameIntervalMs()) {
                         lastDrawMs = now
                         lyricsTextureDirty = true
@@ -5385,15 +5417,56 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
         }
 
-        private fun advanceLyricsStateAndSchedule(triggerDraw: Boolean) {
+        private fun scheduleNextLyricsEvent(
+            posMs: Long,
+            primaryIdx: Int,
+            secondaryIdx: Int,
+            karaokeActive: Boolean
+        ) {
             mainHandler.removeCallbacks(nextLineLyricsRunnable)
             val lines = currentLyricsLines
             if (!userShowSyncedLyrics || lines.isEmpty() || !isEngineVisible) return
 
-            val posMs = lyricClock.getEffectivePositionMs(userLyricsOffsetMs)
+            // Agendamento econômico de bateria:
+            // - Em modo Karaokê ativo dentro de uma linha/x-bg, o loop unificado (animationLoopRunnable) dirige os frames.
+            // - Em Linha-a-linha sem outras animações, acorda com 1 único postDelayed exato no próximo evento.
+            if (isMusicPlaybackPaused || !lyricClock.isActivelyPlaying() || !isLyricsVisibleOnCurrentScreen()) {
+                return
+            }
+
+            val nextWakeIdx = if (primaryIdx < 0) 0 else primaryIdx + 1
+            var earliestTargetMs = if (nextWakeIdx in lines.indices) lines[nextWakeIdx].timeMs else Long.MAX_VALUE
+            if (secondaryIdx in lines.indices) {
+                val secEndWake = lines[secondaryIdx].endMs + 150L
+                if (secEndWake > posMs && secEndWake < earliestTargetMs) {
+                    earliestTargetMs = secEndWake
+                }
+            }
+
+            if (karaokeActive) {
+                updateAnimationLoopState()
+            }
+
+            if (earliestTargetMs != Long.MAX_VALUE) {
+                val speed = lyricClock.getPlaybackSpeed().coerceAtLeast(0.25f)
+                val waitMs = ((earliestTargetMs - posMs) / speed).toLong().coerceAtLeast(40L)
+                mainHandler.postDelayed(nextLineLyricsRunnable, waitMs)
+            }
+        }
+
+        private fun syncActiveLyricsState(
+            posMs: Long,
+            calledFromDrawFrame: Boolean,
+            triggerDraw: Boolean
+        ): Pair<Int, Int> {
+            val lines = currentLyricsLines
+            if (!userShowSyncedLyrics || lines.isEmpty()) {
+                return Pair(-1, -1)
+            }
+
             val prevIdx = activeLyricLineIndex
             val prevSecIdx = activeSecondaryLyricLineIndex
-            val (newIdx, newSecIdx) = findActiveLyricIndicesAt(posMs)
+            val (newIdx, newSecIdx) = findActiveLyricIndicesAt(posMs, applyBackwardHysteresis = true)
             val primaryChanged = (newIdx != prevIdx)
             val secondaryChanged = (newSecIdx != prevSecIdx)
             val lineChanged = primaryChanged || secondaryChanged
@@ -5410,56 +5483,54 @@ class BlurVideoWallpaperService : WallpaperService() {
                 lastRenderedLyricsPosMs = posMs
                 val direction = if (prevIdx >= 0 && newIdx >= 0 && newIdx < prevIdx) -1f else 1f
                 val enteringFromIntro = (prevIdx < 0 && newIdx >= 0)
-                if (newIdx in lines.indices && (triggerDraw || karaokeActive)) {
-                    startLyricsLineFadeAnimation(direction, enteringFromIntro)
+                if (newIdx in lines.indices &&
+                    isEngineVisible &&
+                    !isBatterySaverActive() &&
+                    isLyricsVisibleOnCurrentScreen()
+                ) {
+                    startLyricsLineFadeAnimation(
+                        direction = direction,
+                        enteringFromIntro = enteringFromIntro,
+                        allowImmediateDraw = !calledFromDrawFrame
+                    )
                 } else {
                     lyricsLineFadeAnimator?.cancel()
+                    lyricsLineFadeAnimator = null
                     lyricsLineTransitionProgress = 1f
                     lyricsEnteringFromIntro = false
-                    if (triggerDraw) {
+                    if (triggerDraw && !calledFromDrawFrame && isEngineVisible && !isInsideDrawFrame) {
                         drawFrame(updateTex = false, forceBlurPass = false)
                     }
                 }
             } else if (secondaryChanged) {
+                // Entrada/saída da 2ª linha simultânea apenas remarca a textura sem cancelar a transição principal
                 lyricsTextureDirty = true
                 lastRenderedLyricsPosMs = posMs
-                if (triggerDraw) {
+                if (triggerDraw && !calledFromDrawFrame && isEngineVisible && !isInsideDrawFrame) {
                     drawFrame(updateTex = false, forceBlurPass = false)
                 }
             } else if (karaokeActive && abs(posMs - lastRenderedLyricsPosMs) >= 12L) {
                 lyricsTextureDirty = true
                 lastRenderedLyricsPosMs = posMs
-            }
-
-            if (triggerDraw && isEngineVisible && !lineChanged) {
+                if (triggerDraw && !calledFromDrawFrame && isEngineVisible && !isInsideDrawFrame) {
+                    drawFrame(updateTex = false, forceBlurPass = false)
+                }
+            } else if (triggerDraw && !calledFromDrawFrame && isEngineVisible && !isInsideDrawFrame) {
                 drawFrame(updateTex = false, forceBlurPass = false)
             }
 
-            // Agendamento econômico de bateria:
-            // - Em modo Karaokê ativo dentro de uma linha/x-bg, o loop unificado (animationLoopRunnable) dirige os frames.
-            // - Caso contrário, agenda 1 único postDelayed no próximo evento (próximo verso ou fim da sobreposição).
-            if (isMusicPlaybackPaused || !lyricClock.isActivelyPlaying() || !isLyricsVisibleOnCurrentScreen()) {
-                return
+            if (!calledFromDrawFrame || lineChanged) {
+                scheduleNextLyricsEvent(posMs, newIdx, newSecIdx, karaokeActive)
             }
 
-            val nextWakeIdx = if (newIdx < 0) 0 else newIdx + 1
-            var earliestTargetMs = if (nextWakeIdx in lines.indices) lines[nextWakeIdx].timeMs else Long.MAX_VALUE
-            if (newSecIdx in lines.indices) {
-                val secEndWake = lines[newSecIdx].endMs + 150L
-                if (secEndWake > posMs && secEndWake < earliestTargetMs) {
-                    earliestTargetMs = secEndWake
-                }
-            }
+            return Pair(newIdx, newSecIdx)
+        }
 
-            if (karaokeActive) {
-                updateAnimationLoopState()
-            }
-
-            if (earliestTargetMs != Long.MAX_VALUE) {
-                val speed = lyricClock.getPlaybackSpeed().coerceAtLeast(0.25f)
-                val waitMs = ((earliestTargetMs - posMs) / speed).toLong().coerceAtLeast(40L)
-                mainHandler.postDelayed(nextLineLyricsRunnable, waitMs)
-            }
+        private fun advanceLyricsStateAndSchedule(triggerDraw: Boolean) {
+            mainHandler.removeCallbacks(nextLineLyricsRunnable)
+            if (!userShowSyncedLyrics || currentLyricsLines.isEmpty() || !isEngineVisible) return
+            val posMs = lyricClock.getEffectivePositionMs(userLyricsOffsetMs)
+            syncActiveLyricsState(posMs = posMs, calledFromDrawFrame = false, triggerDraw = triggerDraw)
         }
 
         private fun applyLoadedLyricsEntry(trackKey: String, entry: CachedLyricsEntry) {
@@ -5650,12 +5721,11 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
             val lines = currentLyricsLines
             val posMs = lyricClock.getEffectivePositionMs(userLyricsOffsetMs)
-            val (currentIdx, secondaryIdx) = findActiveLyricIndicesAt(posMs)
-            if (currentIdx != activeLyricLineIndex || secondaryIdx != activeSecondaryLyricLineIndex) {
-                activeLyricLineIndex = currentIdx
-                activeSecondaryLyricLineIndex = secondaryIdx
-                lyricsTextureDirty = true
-            }
+            val (currentIdx, secondaryIdx) = syncActiveLyricsState(
+                posMs = posMs,
+                calledFromDrawFrame = true,
+                triggerDraw = false
+            )
 
             // Antes do primeiro verso, mostra a prévia sutil do primeiro verso apenas se faltar <= 2.5s;
             // fora disso mantém limpo durante intros longas
@@ -6234,8 +6304,11 @@ class BlurVideoWallpaperService : WallpaperService() {
         }
 
         private fun drawFrame(updateTex: Boolean, forceBlurPass: Boolean = false) {
+            if (isInsideDrawFrame) return
             if (eglDisplay == EGL14.EGL_NO_DISPLAY || eglSurface == EGL14.EGL_NO_SURFACE) return
             if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return
+            isInsideDrawFrame = true
+            try {
 
             val eglW = IntArray(1)
             val eglH = IntArray(1)
@@ -6522,6 +6595,9 @@ class BlurVideoWallpaperService : WallpaperService() {
 
             EGL14.eglSwapBuffers(eglDisplay, eglSurface)
             hasRenderedAtLeastOneFrame = true
+            } finally {
+                isInsideDrawFrame = false
+            }
         }
 
         private fun releaseOpenGL() {
