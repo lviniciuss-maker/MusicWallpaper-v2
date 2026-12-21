@@ -396,11 +396,217 @@ internal class LyricsEngine(
         return sb.toString()
     }
 
+    private fun hasTimedChildSpan(el: Element): Boolean {
+        val grandKids = el.childNodes
+        for (g in 0 until grandKids.length) {
+            val gk = grandKids.item(g) as? Element ?: continue
+            val gTag = gk.tagName.substringAfter(":").lowercase(Locale.ROOT)
+            if (gTag == "span" && parseTimestampToMs(getXmlAttrFlexible(gk, "begin", "begin")) != null) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun hasExplicitWordSpacing(rootNode: Node, skipBg: Boolean): Boolean {
+        var foundExplicit = false
+
+        fun inspect(parent: Node) {
+            if (foundExplicit) return
+            val children = parent.childNodes
+            for (c in 0 until children.length) {
+                if (foundExplicit) return
+                val child = children.item(c) ?: continue
+                when (child.nodeType) {
+                    Node.TEXT_NODE, Node.CDATA_SECTION_NODE -> {
+                        val rawText = child.nodeValue ?: ""
+                        if (rawText.any { it.isWhitespace() } &&
+                            !rawText.contains('\n') &&
+                            !rawText.contains('\r')
+                        ) {
+                            foundExplicit = true
+                            return
+                        }
+                    }
+                    Node.ELEMENT_NODE -> {
+                        val el = child as Element
+                        val role = getXmlAttrFlexible(el, "ttm:role", "role").lowercase(Locale.ROOT)
+                        if (role == "x-translation" || role == "x-roman") continue
+                        if (role == "x-bg" && skipBg) continue
+                        val tag = el.tagName.substringAfter(":").lowercase(Locale.ROOT)
+                        if (tag == "span") {
+                            val sBegin = parseTimestampToMs(getXmlAttrFlexible(el, "begin", "begin"))
+                            val sEnd = parseTimestampToMs(getXmlAttrFlexible(el, "end", "end"))
+                            if (sBegin != null && sEnd != null && !hasTimedChildSpan(el)) {
+                                val spanRaw = extractVisibleTextFromElement(el, skipBg = skipBg)
+                                if (spanRaw.isEmpty()) continue
+                                if (spanRaw.first().isWhitespace() ||
+                                    spanRaw.last().isWhitespace() ||
+                                    spanRaw.trim().isEmpty()
+                                ) {
+                                    foundExplicit = true
+                                    return
+                                }
+                            } else {
+                                inspect(el)
+                            }
+                        } else {
+                            inspect(el)
+                        }
+                    }
+                }
+            }
+        }
+
+        inspect(rootNode)
+        return foundExplicit
+    }
+
+    private fun isSingleAlphabeticLetterToken(token: String): Boolean {
+        if (token.length != 1) return false
+        val ch = token[0]
+        if (!ch.isLetter()) return false
+        val code = ch.code
+        // Preserva sistemas de escrita ideográficos/silábicos (CJK, Hiragana, Katakana, Hangul, Bopomofo)
+        if (Character.isIdeographic(code)) return false
+        if (code in 0x1100..0x11FF || // Hangul Jamo
+            code in 0x2E80..0x2FDF || // CJK Radicals
+            code in 0x3040..0x309F || // Hiragana
+            code in 0x30A0..0x30FF || // Katakana
+            code in 0x3100..0x312F || // Bopomofo
+            code in 0x3130..0x318F || // Hangul Compatibility Jamo
+            code in 0x31A0..0x31BF || // Bopomofo Extended
+            code in 0x31F0..0x31FF || // Katakana Phonetic Extensions
+            code in 0x3400..0x4DBF || // CJK Extension A
+            code in 0x4E00..0x9FFF || // CJK Unified Ideographs
+            code in 0xA000..0xA4CF || // Yi
+            code in 0xA960..0xA97F || // Hangul Jamo Extended-A
+            code in 0xAC00..0xD7AF || // Hangul Syllables
+            code in 0xD7B0..0xD7FF || // Hangul Jamo Extended-B
+            code in 0xF900..0xFAFF || // CJK Compatibility Ideographs
+            code in 0xFF65..0xFF9F    // Halfwidth Katakana
+        ) {
+            return false
+        }
+        return true
+    }
+
+    private fun isFullwidthLatinLetter(ch: Char): Boolean {
+        val code = ch.code
+        return code in 0xFF21..0xFF3A || code in 0xFF41..0xFF5A
+    }
+
+    private fun hasCorruptedFullwidthLatin(text: String): Boolean {
+        if (text.isEmpty()) return false
+        var consecutive = 0
+        var total = 0
+        for (i in text.indices) {
+            if (isFullwidthLatinLetter(text[i])) {
+                consecutive++
+                total++
+                if (consecutive >= 6 || total >= 8) return true
+            } else {
+                consecutive = 0
+            }
+        }
+        return false
+    }
+
+    private fun hasCorruptedLyricsText(lines: List<LyricLine>): Boolean {
+        val whitespaceRegex = Regex("""\s+""")
+
+        fun isTokenListCorrupted(tokens: List<String>): Boolean {
+            if (tokens.size < 10) return false
+            var singleAlphaCount = 0
+            for (t in tokens) {
+                if (isSingleAlphabeticLetterToken(t)) {
+                    singleAlphaCount++
+                }
+            }
+            return singleAlphaCount * 10 >= tokens.size * 8
+        }
+
+        fun isEntryCorrupted(text: String, wordList: List<LyricWord>): Boolean {
+            if (hasCorruptedFullwidthLatin(text)) return true
+            if (wordList.isNotEmpty() && isTokenListCorrupted(wordList.map { it.text })) return true
+            val trimmed = text.trim()
+            if (trimmed.isNotEmpty()) {
+                val splitTokens = trimmed.split(whitespaceRegex).filter { it.isNotEmpty() }
+                if (isTokenListCorrupted(splitTokens)) return true
+            }
+            return false
+        }
+
+        for (line in lines) {
+            if (isEntryCorrupted(line.text, line.words)) return true
+            for (bg in line.backgroundVocals) {
+                if (isEntryCorrupted(bg.text, bg.words)) return true
+            }
+        }
+        return false
+    }
+
+    private fun normalizeResidualFullwidthText(text: String): String {
+        var needsNorm = false
+        for (i in text.indices) {
+            val code = text[i].code
+            if (code == 0x3000 || code in 0xFF01..0xFF5E) {
+                needsNorm = true
+                break
+            }
+        }
+        if (!needsNorm) return text
+        val sb = StringBuilder(text.length)
+        for (i in text.indices) {
+            val ch = text[i]
+            val code = ch.code
+            when {
+                code == 0x3000 -> sb.append(' ')
+                code in 0xFF01..0xFF5E -> sb.append((code - 0xFEE0).toChar())
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun normalizeResidualFullwidthLines(lines: List<LyricLine>): List<LyricLine> {
+        if (lines.isEmpty()) return lines
+        return lines.map { line ->
+            val normText = normalizeResidualFullwidthText(line.text)
+            val normWords = if (line.words.isEmpty()) {
+                line.words
+            } else {
+                line.words.map { w ->
+                    val nw = normalizeResidualFullwidthText(w.text)
+                    if (nw === w.text) w else w.copy(text = nw)
+                }
+            }
+            val normBgs = if (line.backgroundVocals.isEmpty()) {
+                line.backgroundVocals
+            } else {
+                line.backgroundVocals.map { bg ->
+                    val nBgText = normalizeResidualFullwidthText(bg.text)
+                    val nBgWords = if (bg.words.isEmpty()) {
+                        bg.words
+                    } else {
+                        bg.words.map { w ->
+                            val nw = normalizeResidualFullwidthText(w.text)
+                            if (nw === w.text) w else w.copy(text = nw)
+                        }
+                    }
+                    bg.copy(text = nBgText, words = nBgWords)
+                }
+            }
+            line.copy(text = normText, words = normWords, backgroundVocals = normBgs)
+        }
+    }
+
     private fun extractTimedWordsFromNode(
         rootNode: Node,
         skipBg: Boolean,
         outBgNodes: MutableList<Element>? = null
     ): List<LyricWord> {
+        val usesExplicitSpacing = hasExplicitWordSpacing(rootNode, skipBg)
         val words = mutableListOf<LyricWord>()
         var curWordBuf = StringBuilder()
         var curSyls = mutableListOf<LyricSyllable>()
@@ -434,7 +640,9 @@ internal class LyricsEngine(
                 when (child.nodeType) {
                     Node.TEXT_NODE, Node.CDATA_SECTION_NODE -> {
                         val rawText = child.nodeValue ?: ""
-                        if (rawText.any { it.isWhitespace() }) {
+                        val isPureXmlIndentation = rawText.isBlank() &&
+                                (rawText.contains('\n') || rawText.contains('\r'))
+                        if (rawText.any { it.isWhitespace() } && !(usesExplicitSpacing && isPureXmlIndentation)) {
                             sawSpaceSinceLastSpan = true
                         }
                     }
@@ -453,17 +661,7 @@ internal class LyricsEngine(
                             val sBegin = parseTimestampToMs(getXmlAttrFlexible(el, "begin", "begin"))
                             val sEnd = parseTimestampToMs(getXmlAttrFlexible(el, "end", "end"))
                             // Se for um span pai que contém sub-spans com timing (ex.: x-bg wrapper), desce nos filhos
-                            var hasTimedChildSpan = false
-                            val grandKids = el.childNodes
-                            for (g in 0 until grandKids.length) {
-                                val gk = grandKids.item(g) as? Element ?: continue
-                                val gTag = gk.tagName.substringAfter(":").lowercase(Locale.ROOT)
-                                if (gTag == "span" && parseTimestampToMs(getXmlAttrFlexible(gk, "begin", "begin")) != null) {
-                                    hasTimedChildSpan = true
-                                    break
-                                }
-                            }
-                            if (sBegin != null && sEnd != null && !hasTimedChildSpan) {
+                            if (sBegin != null && sEnd != null && !hasTimedChildSpan(el)) {
                                 val spanRaw = extractVisibleTextFromElement(el, skipBg = skipBg)
                                 if (spanRaw.isEmpty()) continue
                                 val startsWithWs = spanRaw.first().isWhitespace()
@@ -1197,16 +1395,26 @@ internal class LyricsEngine(
                         "lrc" -> parseLrcLyrics(rawContent)
                         else -> emptyList()
                     }
-                    val wordSynced = lines.any { it.isWordSynced }
-                    val entry = CachedLyricsEntry(
-                        lines = lines,
-                        sourceLabel = src,
-                        isWordSynced = wordSynced,
-                        hasLyrics = lines.isNotEmpty()
-                    )
-                    putInRam(trackKey, entry)
-                    onResult(entry)
-                    return@thread
+                    if (lines.isNotEmpty() && hasCorruptedLyricsText(lines)) {
+                        synchronized(diskCacheLock) {
+                            deleteDiskEntryLocked(trackKey)
+                        }
+                        if (net.isDeviceOffline()) {
+                            return@thread
+                        }
+                    } else {
+                        val normalizedLines = normalizeResidualFullwidthLines(lines)
+                        val wordSynced = normalizedLines.any { it.isWordSynced }
+                        val entry = CachedLyricsEntry(
+                            lines = normalizedLines,
+                            sourceLabel = src,
+                            isWordSynced = wordSynced,
+                            hasLyrics = normalizedLines.isNotEmpty()
+                        )
+                        putInRam(trackKey, entry)
+                        onResult(entry)
+                        return@thread
+                    }
                 }
 
                 val cleanTitle = cleanTitleForLyrics(title)
@@ -1231,12 +1439,13 @@ internal class LyricsEngine(
                     format: String,
                     rawContent: String
                 ) {
-                    val wordSynced = lines.any { it.isWordSynced }
+                    val normalizedLines = normalizeResidualFullwidthLines(lines)
+                    val wordSynced = normalizedLines.any { it.isWordSynced }
                     val entry = CachedLyricsEntry(
-                        lines = lines,
+                        lines = normalizedLines,
                         sourceLabel = sourceLabel,
                         isWordSynced = wordSynced,
-                        hasLyrics = lines.isNotEmpty()
+                        hasLyrics = normalizedLines.isNotEmpty()
                     )
                     putInRam(trackKey, entry)
                     saveToDisk(trackKey, format, rawContent, sourceLabel, wordSynced)
@@ -1335,7 +1544,7 @@ internal class LyricsEngine(
                             val unwrapped = unwrapLyricsPayload(cand.syncedLrc)
                             if (unwrapped != null) {
                                 val lines = if (unwrapped.first == "ttml") parseTtmlLyrics(unwrapped.second) else parseLrcLyrics(unwrapped.second)
-                                if (lines.isNotEmpty()) {
+                                if (lines.isNotEmpty() && !hasCorruptedLyricsText(lines)) {
                                     deliverResult(lines, "BiniLyrics", unwrapped.first, unwrapped.second)
                                     return true
                                 }
@@ -1348,7 +1557,7 @@ internal class LyricsEngine(
                                 val unwrapped = unwrapLyricsPayload(fetched)
                                 if (unwrapped != null) {
                                     val lines = if (unwrapped.first == "ttml") parseTtmlLyrics(unwrapped.second) else parseLrcLyrics(unwrapped.second)
-                                    if (lines.isNotEmpty()) {
+                                    if (lines.isNotEmpty() && !hasCorruptedLyricsText(lines)) {
                                         deliverResult(lines, "BiniLyrics", unwrapped.first, unwrapped.second)
                                         return true
                                     }
@@ -1422,7 +1631,7 @@ internal class LyricsEngine(
                         val ttmlBody = lyricsHttpGet(u, 3500, net)
                         if (!ttmlBody.isNullOrBlank()) {
                             val lines = parseTtmlLyrics(ttmlBody)
-                            if (lines.isNotEmpty()) {
+                            if (lines.isNotEmpty() && !hasCorruptedLyricsText(lines)) {
                                 deliverResult(lines, "lrc.red", "ttml", ttmlBody)
                                 return true
                             }
@@ -1453,7 +1662,7 @@ internal class LyricsEngine(
                     if (betterBody.isBlank()) return false
                     val unwrapped = unwrapLyricsPayload(betterBody) ?: return false
                     val lines = if (unwrapped.first == "ttml") parseTtmlLyrics(unwrapped.second) else parseLrcLyrics(unwrapped.second)
-                    if (lines.isNotEmpty()) {
+                    if (lines.isNotEmpty() && !hasCorruptedLyricsText(lines)) {
                         deliverResult(lines, "BetterLyrics", unwrapped.first, unwrapped.second)
                         return true
                     }
@@ -1510,7 +1719,7 @@ internal class LyricsEngine(
                                 }
                             }
                             val lines = parseKpoeLyrics(body)
-                            if (lines.isNotEmpty()) {
+                            if (lines.isNotEmpty() && !hasCorruptedLyricsText(lines)) {
                                 deliverResult(lines, "LyricsPlus", "kpoe", body)
                                 return true
                             }
@@ -1533,7 +1742,7 @@ internal class LyricsEngine(
                         val ttmlBody = lyricsHttpGet(directUrl, 3500, net)
                         if (!ttmlBody.isNullOrBlank()) {
                             val lines = parseTtmlLyrics(ttmlBody)
-                            if (lines.isNotEmpty()) {
+                            if (lines.isNotEmpty() && !hasCorruptedLyricsText(lines)) {
                                 deliverResult(lines, "lrc.red", "ttml", ttmlBody)
                                 return@thread
                             }
