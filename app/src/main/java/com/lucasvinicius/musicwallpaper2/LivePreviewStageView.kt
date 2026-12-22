@@ -1780,16 +1780,19 @@ internal class LivePreviewStageView(
                 drawBlurGradientTintOverlay(canvas, rect, activeTopMatteTint, activeBotMatteTint)
             } else if (showLockFluidPreview) {
                 // Fundo Animado na Tela de Bloqueio (0 = Fluido | 1 = Giro Suave | 2 = Aurora Radial | 3 = Orbes)
+                // Reativo ao slider de Intensidade do Blur para refletir a definição de sBlurTexture/sSoftBlurTexture
+                val fluidAlphaScale = (0.38f + 0.24f * blurSoftness + if (showLockFluidFrosted) 0.10f else 0f).coerceIn(0.32f, 0.76f)
                 val blob1Rgb = applyLinearSatBoost(activeDominantColor ?: activeFarTopEdge, 0.42f)
                 val blob2Rgb = applyLinearSatBoost(activeFarBotEdge, 0.36f)
                 val blob3Rgb = applyLinearSatBoost(mixRgb(activeTrueTopEdge, activeFarBotEdge, 0.45f), 0.38f)
 
                 fun drawLockFluidBlob(cxFrac: Float, cyFrac: Float, radiusFrac: Float, rgb: Int, peakAlpha: Int) {
+                    val scaledAlpha = (peakAlpha * fluidAlphaScale).toInt().coerceIn(0, 255)
                     val cx = px + pw * cxFrac
                     val cy = py + ph * cyFrac
                     val r = (max(pw, ph) * radiusFrac).coerceAtLeast(1f)
-                    val cCenter = Color.argb(peakAlpha, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
-                    val cMid = Color.argb((peakAlpha * 0.48f).toInt(), Color.red(rgb), Color.green(rgb), Color.blue(rgb))
+                    val cCenter = Color.argb(scaledAlpha, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
+                    val cMid = Color.argb((scaledAlpha * 0.48f).toInt(), Color.red(rgb), Color.green(rgb), Color.blue(rgb))
                     fillPaint.shader = RadialGradient(
                         cx, cy, r,
                         intArrayOf(cCenter, cMid, Color.TRANSPARENT),
@@ -1815,9 +1818,12 @@ internal class LivePreviewStageView(
                         val aCx = px + pw * 0.5f
                         val aCy = coverTop + coverHeight * 0.5f
                         val maxR = hypot(pw, ph) * 0.85f
-                        val ring1 = Color.argb(195, Color.red(blob1Rgb), Color.green(blob1Rgb), Color.blue(blob1Rgb))
-                        val ring2 = Color.argb(175, Color.red(blob3Rgb), Color.green(blob3Rgb), Color.blue(blob3Rgb))
-                        val ring3 = Color.argb(190, Color.red(blob2Rgb), Color.green(blob2Rgb), Color.blue(blob2Rgb))
+                        val r1a = (195f * fluidAlphaScale).toInt().coerceIn(0, 255)
+                        val r2a = (175f * fluidAlphaScale).toInt().coerceIn(0, 255)
+                        val r3a = (190f * fluidAlphaScale).toInt().coerceIn(0, 255)
+                        val ring1 = Color.argb(r1a, Color.red(blob1Rgb), Color.green(blob1Rgb), Color.blue(blob1Rgb))
+                        val ring2 = Color.argb(r2a, Color.red(blob3Rgb), Color.green(blob3Rgb), Color.blue(blob3Rgb))
+                        val ring3 = Color.argb(r3a, Color.red(blob2Rgb), Color.green(blob2Rgb), Color.blue(blob2Rgb))
                         fillPaint.shader = RadialGradient(
                             aCx, aCy, maxR.coerceAtLeast(1f),
                             intArrayOf(ring1, ring2, ring3, ring1, Color.TRANSPARENT),
@@ -1971,12 +1977,14 @@ internal class LivePreviewStageView(
             if (showLockFluidPreview && lockStaticBgStyle == 3) {
                 drawPulsingOrbsPreview(canvas, rect, activeOrbPalette)
             } else if (showLockFluidPreview) {
+                val fbFluidAlphaScale = (0.38f + 0.24f * blurSoftness + if (showLockFluidFrosted) 0.10f else 0f).coerceIn(0.32f, 0.76f)
                 fun drawFallbackFluidBlob(cxFrac: Float, cyFrac: Float, radiusFrac: Float, rgb: Int, peakAlpha: Int) {
+                    val scaledAlpha = (peakAlpha * fbFluidAlphaScale).toInt().coerceIn(0, 255)
                     val cx = px + pw * cxFrac
                     val cy = py + ph * cyFrac
                     val r = (max(pw, ph) * radiusFrac).coerceAtLeast(1f)
-                    val cCenter = Color.argb(peakAlpha, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
-                    val cMid = Color.argb((peakAlpha * 0.48f).toInt(), Color.red(rgb), Color.green(rgb), Color.blue(rgb))
+                    val cCenter = Color.argb(scaledAlpha, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
+                    val cMid = Color.argb((scaledAlpha * 0.48f).toInt(), Color.red(rgb), Color.green(rgb), Color.blue(rgb))
                     fillPaint.shader = RadialGradient(
                         cx, cy, r,
                         intArrayOf(cCenter, cMid, Color.TRANSPARENT),
@@ -1999,9 +2007,12 @@ internal class LivePreviewStageView(
                         val aCx = px + pw * 0.5f
                         val aCy = coverTop + coverHeight * 0.5f
                         val maxR = hypot(pw, ph) * 0.85f
-                        val r1 = Color.argb(185, Color.red(fb1), Color.green(fb1), Color.blue(fb1))
-                        val r2 = Color.argb(165, Color.red(fb3), Color.green(fb3), Color.blue(fb3))
-                        val r3 = Color.argb(185, Color.red(fb2), Color.green(fb2), Color.blue(fb2))
+                        val r1a = (185f * fbFluidAlphaScale).toInt().coerceIn(0, 255)
+                        val r2a = (165f * fbFluidAlphaScale).toInt().coerceIn(0, 255)
+                        val r3a = (185f * fbFluidAlphaScale).toInt().coerceIn(0, 255)
+                        val r1 = Color.argb(r1a, Color.red(fb1), Color.green(fb1), Color.blue(fb1))
+                        val r2 = Color.argb(r2a, Color.red(fb3), Color.green(fb3), Color.blue(fb3))
+                        val r3 = Color.argb(r3a, Color.red(fb2), Color.green(fb2), Color.blue(fb2))
                         fillPaint.shader = RadialGradient(
                             aCx, aCy, maxR.coerceAtLeast(1f),
                             intArrayOf(r1, r2, r3, r1, Color.TRANSPARENT),

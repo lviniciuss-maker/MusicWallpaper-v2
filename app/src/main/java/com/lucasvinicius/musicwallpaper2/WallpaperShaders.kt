@@ -489,6 +489,31 @@ if (uHomeFluidFrosted == 1) {
 return vec4(clamp(litRgb, 0.0, 1.0), 1.0);
 }
 
+vec3 sampleLockFluidBase(
+vec2 sampleUv,
+float blurScale,
+float frostSpreadBoost,
+int frosted
+) {
+vec2 s = vec2(0.012, 0.010) * blurScale * frostSpreadBoost;
+vec3 blurRgb = (
+    texture2D(sBlurTexture, sampleUv).rgb * 0.56 +
+    texture2D(sBlurTexture, mirrorCoords(sampleUv + vec2( s.x,  s.y))).rgb * 0.22 +
+    texture2D(sBlurTexture, mirrorCoords(sampleUv + vec2(-s.x, -s.y))).rgb * 0.22
+);
+float lowBlurMix = (1.0 - smoothstep(0.10, 0.55, blurScale)) * 0.60;
+if (lowBlurMix > 0.001) {
+    vec3 softRgb = texture2D(sSoftBlurTexture, sampleUv).rgb;
+    blurRgb = mix(blurRgb, softRgb, lowBlurMix);
+}
+float farWeight = (0.16 + ((frosted == 1) ? 0.08 : 0.0)) * smoothstep(0.15, 1.0, blurScale);
+if (farWeight > 0.001) {
+    vec3 farRgb = texture2D(sFarBlurTexture, sampleUv).rgb;
+    blurRgb = mix(blurRgb, farRgb, farWeight);
+}
+return blurRgb;
+}
+
 vec3 sampleFluidRgbCore(
 vec2 uv,
 float screenY,
@@ -496,7 +521,9 @@ sampler2D detailBlurTex,
 float blurScale,
 vec2 frostRefract,
 float frostSpreadBoost,
-float fluidTime
+float fluidTime,
+int frosted,
+int isLockFluid
 ) {
 float screenAspect = uResolution.x / max(uResolution.y, 1.0);
 vec2 p = uv - vec2(0.5);
@@ -515,27 +542,35 @@ vec2 warp = vec2(
 vec2 paraA = (uGyroParallax == 1) ? (uParallaxOffset * vec2(0.022, 0.022) * uParallaxStrength) : vec2(0.0);
 vec2 paraB = (uGyroParallax == 1) ? (uParallaxOffset * vec2(0.044, 0.044) * uParallaxStrength) : vec2(0.0);
 
-// Camada A (base atmosférica 64x85, rotação horária lenta)
+// Camada A (rotação horária lenta)
 float angleA = t * 0.14;
 float cA = cos(angleA);
 float sA = sin(angleA);
 vec2 rotA = mat2(cA, -sA, sA, cA) * (pIso + warp);
 vec2 uvA = mirrorCoords(rotA * 0.92 + vec2(0.5) + paraA + frostRefract * 0.55);
-vec3 colA = texture2D(sFarBlurTexture, uvA).rgb;
 
-// Camada B (manchas vivas 256x340, rotação anti-horária + zoom suave 0.82 + órbita circular)
+// Camada B (rotação anti-horária + zoom suave 0.82 + órbita circular)
 float angleB = -t * 0.21;
 float cB = cos(angleB);
 float sB = sin(angleB);
 vec2 orbitB = vec2(cos(t * 0.19), sin(t * 0.17)) * 0.09;
 vec2 rotB = mat2(cB, -sB, sB, cB) * (pIso - warp * 0.75);
 vec2 uvB = mirrorCoords(rotB * 0.82 + vec2(0.5) + orbitB + paraB + frostRefract);
-vec2 bSpread = vec2(0.032, 0.026) * blurScale * frostSpreadBoost;
-vec3 colB = (
-    texture2D(detailBlurTex, uvB).rgb * 0.50 +
-    texture2D(detailBlurTex, mirrorCoords(uvB + vec2( bSpread.x,  bSpread.y))).rgb * 0.25 +
-    texture2D(detailBlurTex, mirrorCoords(uvB + vec2(-bSpread.x, -bSpread.y))).rgb * 0.25
-);
+
+vec3 colA;
+vec3 colB;
+if (isLockFluid == 1) {
+    colA = sampleLockFluidBase(uvA, blurScale, frostSpreadBoost, frosted);
+    colB = sampleLockFluidBase(uvB, blurScale, frostSpreadBoost, frosted);
+} else {
+    colA = texture2D(sFarBlurTexture, uvA).rgb;
+    vec2 bSpread = vec2(0.032, 0.026) * blurScale * frostSpreadBoost;
+    colB = (
+        texture2D(detailBlurTex, uvB).rgb * 0.50 +
+        texture2D(detailBlurTex, mirrorCoords(uvB + vec2( bSpread.x,  bSpread.y))).rgb * 0.25 +
+        texture2D(detailBlurTex, mirrorCoords(uvB + vec2(-bSpread.x, -bSpread.y))).rgb * 0.25
+    );
+}
 
 // Máscara espacial ondulante para fundir e revelar cores secundárias da capa
 float waveField = sin(pIso.x * 3.8 + t * 0.34 + warp.y * 5.0)
@@ -543,9 +578,11 @@ float waveField = sin(pIso.x * 3.8 + t * 0.34 + warp.y * 5.0)
 float mixWeight = smoothstep(-0.65, 0.65, waveField);
 vec3 fluidRgb = mix(colA, colB, 0.28 + 0.54 * mixWeight);
 
-// 5ª amostra leve (mancha secundária atmosférica em contra-órbita para riqueza tonal)
+// 5ª amostra leve (mancha secundária em contra-órbita para riqueza tonal)
 vec2 uvC = mirrorCoords(rotA * 0.72 + vec2(0.5) - orbitB * 1.15 + paraA + frostRefract * 0.55);
-vec3 colC = texture2D(sFarBlurTexture, uvC).rgb;
+vec3 colC = (isLockFluid == 1)
+    ? sampleLockFluidBase(uvC, blurScale, frostSpreadBoost, frosted)
+    : texture2D(sFarBlurTexture, uvC).rgb;
 float accentWave = smoothstep(-0.25, 0.75, sin(pIso.y * 2.9 - t * 0.23 + pIso.x * 2.1));
 fluidRgb = mix(fluidRgb, colC, accentWave * 0.22);
 
@@ -569,7 +606,9 @@ sampler2D detailBlurTex,
 float blurScale,
 vec2 frostRefract,
 float frostSpreadBoost,
-float fluidTime
+float fluidTime,
+int frosted,
+int isLockFluid
 ) {
 float screenAspect = uResolution.x / max(uResolution.y, 1.0);
 vec2 aspectScale = (screenAspect < 1.0)
@@ -587,22 +626,31 @@ vec2 paraB = (uGyroParallax == 1) ? (uParallaxOffset * vec2(0.042, 0.042) * uPar
 
 vec2 rotDetail = mat2(cS, -sS, sS, cS) * pIso;
 vec2 uvDetail = mirrorCoords(rotDetail * breatheScale + vec2(0.5) + paraB + frostRefract);
-vec2 spread = vec2(0.026, 0.022) * blurScale * frostSpreadBoost;
-vec3 detailRgb = (
-    texture2D(detailBlurTex, uvDetail).rgb * 0.52 +
-    texture2D(detailBlurTex, mirrorCoords(uvDetail + vec2( spread.x,  spread.y))).rgb * 0.24 +
-    texture2D(detailBlurTex, mirrorCoords(uvDetail + vec2(-spread.x, -spread.y))).rgb * 0.24
-);
 
 float farAngle = -t * 0.11;
 float cF = cos(farAngle);
 float sF = sin(farAngle);
 vec2 rotFar = mat2(cF, -sF, sF, cF) * pIso;
 vec2 uvFar = mirrorCoords(rotFar * 0.90 + vec2(0.5) + paraA + frostRefract * 0.55);
-vec3 farRgb = texture2D(sFarBlurTexture, uvFar).rgb;
 
+vec3 detailRgb;
+vec3 farRgb;
 float radialBlend = smoothstep(0.10, 0.72, length(pIso));
-vec3 outRgb = mix(detailRgb, farRgb, 0.26 + 0.36 * radialBlend);
+vec3 outRgb;
+if (isLockFluid == 1) {
+    detailRgb = sampleLockFluidBase(uvDetail, blurScale, frostSpreadBoost, frosted);
+    farRgb = sampleLockFluidBase(uvFar, blurScale, frostSpreadBoost, frosted);
+    outRgb = mix(detailRgb, farRgb, 0.24 + 0.32 * radialBlend);
+} else {
+    vec2 spread = vec2(0.026, 0.022) * blurScale * frostSpreadBoost;
+    detailRgb = (
+        texture2D(detailBlurTex, uvDetail).rgb * 0.52 +
+        texture2D(detailBlurTex, mirrorCoords(uvDetail + vec2( spread.x,  spread.y))).rgb * 0.24 +
+        texture2D(detailBlurTex, mirrorCoords(uvDetail + vec2(-spread.x, -spread.y))).rgb * 0.24
+    );
+    farRgb = texture2D(sFarBlurTexture, uvFar).rgb;
+    outRgb = mix(detailRgb, farRgb, 0.26 + 0.36 * radialBlend);
+}
 
 if (uBlurColorTint > 0.001) {
     vec3 topTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(0.09, 0.17));
@@ -624,7 +672,9 @@ sampler2D detailBlurTex,
 float blurScale,
 vec2 frostRefract,
 float frostSpreadBoost,
-float fluidTime
+float fluidTime,
+int frosted,
+int isLockFluid
 ) {
 float screenAspect = uResolution.x / max(uResolution.y, 1.0);
 vec2 aspectScale = (screenAspect < 1.0)
@@ -644,19 +694,27 @@ vec2 paraB = (uGyroParallax == 1) ? (uParallaxOffset * vec2(0.040, 0.040) * uPar
 
 vec2 radialShift = (dir / max(aspectScale, vec2(0.001))) * (ringWave * 0.048);
 vec2 uvFar = mirrorCoords(uv + radialShift * 0.70 + paraA + frostRefract * 0.55);
-vec3 colFar = texture2D(sFarBlurTexture, uvFar).rgb;
 
 float slowRot = t * 0.10;
 float cR = cos(slowRot);
 float sR = sin(slowRot);
 vec2 rotP = mat2(cR, -sR, sR, cR) * dVec;
 vec2 uvDetail = mirrorCoords(rotP * 0.85 + vec2(0.5) + radialShift + paraB + frostRefract);
-vec2 spread = vec2(0.028, 0.024) * blurScale * frostSpreadBoost;
-vec3 colDetail = (
-    texture2D(detailBlurTex, uvDetail).rgb * 0.50 +
-    texture2D(detailBlurTex, mirrorCoords(uvDetail + vec2( spread.x,  spread.y))).rgb * 0.25 +
-    texture2D(detailBlurTex, mirrorCoords(uvDetail + vec2(-spread.x, -spread.y))).rgb * 0.25
-);
+
+vec3 colFar;
+vec3 colDetail;
+if (isLockFluid == 1) {
+    colFar = sampleLockFluidBase(uvFar, blurScale, frostSpreadBoost, frosted);
+    colDetail = sampleLockFluidBase(uvDetail, blurScale, frostSpreadBoost, frosted);
+} else {
+    colFar = texture2D(sFarBlurTexture, uvFar).rgb;
+    vec2 spread = vec2(0.028, 0.024) * blurScale * frostSpreadBoost;
+    colDetail = (
+        texture2D(detailBlurTex, uvDetail).rgb * 0.50 +
+        texture2D(detailBlurTex, mirrorCoords(uvDetail + vec2( spread.x,  spread.y))).rgb * 0.25 +
+        texture2D(detailBlurTex, mirrorCoords(uvDetail + vec2(-spread.x, -spread.y))).rgb * 0.25
+    );
+}
 
 vec3 auroraRgb = mix(colFar, colDetail, 0.28 + 0.54 * ringMask);
 vec3 haloBoost = applySaturationBoost(colDetail, 0.42);
@@ -767,7 +825,8 @@ float blurScale,
 int frosted,
 float frostMask,
 float fluidTime,
-float brightness
+float brightness,
+int isLockFluid
 ) {
 float frostBevel = 0.0;
 float frostFine = 0.0;
@@ -782,8 +841,10 @@ if (frosted == 1 && fm > 0.001) {
     vec2 frostNormal = vec2(hx - h0, hy - h0);
     frostBevel = (h0 - hx) * 0.707 + (h0 - hy) * 0.707;
     frostFine = frostValueNoise(gl_FragCoord.xy * 0.76 + vec2(19.3, 41.7)) - 0.5;
-    frostRefract = frostNormal * (0.045 * fm);
-    frostSpreadBoost = mix(1.0, 1.45, fm);
+    float refractScale = (isLockFluid == 1) ? 0.032 : 0.045;
+    float spreadBoostMax = (isLockFluid == 1) ? 1.22 : 1.45;
+    frostRefract = frostNormal * (refractScale * fm);
+    frostSpreadBoost = mix(1.0, spreadBoostMax, fm);
 }
 
 vec3 fluidRgb;
@@ -795,7 +856,9 @@ if (bgStyle == 1) {
         blurScale,
         frostRefract,
         frostSpreadBoost,
-        fluidTime
+        fluidTime,
+        frosted,
+        isLockFluid
     );
 } else if (bgStyle == 2) {
     fluidRgb = sampleAuroraRadialCore(
@@ -806,7 +869,9 @@ if (bgStyle == 1) {
         blurScale,
         frostRefract,
         frostSpreadBoost,
-        fluidTime
+        fluidTime,
+        frosted,
+        isLockFluid
     );
 } else if (bgStyle == 3) {
     fluidRgb = samplePulsingOrbsCore(
@@ -823,7 +888,9 @@ if (bgStyle == 1) {
         blurScale,
         frostRefract,
         frostSpreadBoost,
-        fluidTime
+        fluidTime,
+        frosted,
+        isLockFluid
     );
 }
 
@@ -895,7 +962,8 @@ if (uHomeUseBlur == 1) {
             uHomeFluidFrosted,
             1.0,
             uHomeFluidTime,
-            uHomeBlurBrightness
+            uHomeBlurBrightness,
+            0
         );
         return vec4(homeAnimatedRgb, 1.0);
     }
@@ -1132,7 +1200,8 @@ if (uHomeAlpha >= 0.999) {
                         uLockStaticFluidFrosted,
                         totalBlurFactor,
                         uLockFluidTime,
-                        1.0
+                        1.0,
+                        1
                     ),
                     1.0
                 );
@@ -1277,7 +1346,8 @@ if (uHomeAlpha >= 0.999) {
                         uLockStaticFluidFrosted,
                         totalBlurFactor,
                         uLockFluidTime,
-                        1.0
+                        1.0,
+                        1
                     ),
                     1.0
                 );
