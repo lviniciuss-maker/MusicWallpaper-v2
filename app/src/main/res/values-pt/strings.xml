@@ -205,6 +205,10 @@
     <string name="status_home_photo_ok">✅ Foto da tela inicial personalizada ativa</string>
     <string name="status_home_video_ok">🎬 Vídeo da tela inicial personalizado ativo (%1$s)</string>
     <string name="status_home_photo_none">ℹ️ Usando o papel de parede de espera como padrão</string>
+    <string name="home_cover_standby_section_title">Papel de Parede de Espera da Tela Inicial (opcional)</string>
+    <string name="home_cover_standby_section_desc">Exibido na Tela Inicial apenas quando não há música tocando. Sem seleção ou ao remover, espelha o papel de parede de espera do Bloqueio.</string>
+    <string name="btn_clear_home_wallpaper">🗑️ Remover Papel de Parede da Tela Inicial</string>
+    <string name="toast_home_wallpaper_cleared">Papel de parede da Tela Inicial removido. Espelhando o Bloqueio.</string>
 
     <string name="card_pos_title">Ajustes da Capa e Blur</string>
     <string name="preview_caption">Prévia da Tela de Bloqueio</string>

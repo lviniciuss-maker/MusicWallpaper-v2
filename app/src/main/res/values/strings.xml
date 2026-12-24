@@ -205,6 +205,10 @@
     <string name="status_home_photo_ok">✅ Custom home screen photo active</string>
     <string name="status_home_video_ok">🎬 Custom home screen video active (%1$s)</string>
     <string name="status_home_photo_none">ℹ️ Using standby wallpaper as fallback</string>
+    <string name="home_cover_standby_section_title">Home Screen Standby Wallpaper (optional)</string>
+    <string name="home_cover_standby_section_desc">Shown on the Home Screen only when no music is playing. Leave empty or remove to mirror the Lockscreen standby wallpaper.</string>
+    <string name="btn_clear_home_wallpaper">🗑️ Remove Home Wallpaper</string>
+    <string name="toast_home_wallpaper_cleared">Home Screen wallpaper removed. Mirroring Lockscreen standby.</string>
 
     <string name="card_pos_title">Artwork &amp; Blur Adjustments</string>
     <string name="preview_caption">Live Lockscreen Preview</string>

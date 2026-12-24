@@ -205,6 +205,10 @@
     <string name="status_home_photo_ok">✅ Foto personalizada de inicio activa</string>
     <string name="status_home_video_ok">🎬 Video personalizado de inicio activo (%1$s)</string>
     <string name="status_home_photo_none">ℹ️ Usando el fondo de espera como respaldo</string>
+    <string name="home_cover_standby_section_title">Fondo de Espera de la Pantalla de Inicio (opcional)</string>
+    <string name="home_cover_standby_section_desc">Se muestra en la Pantalla de Inicio solo cuando no suena música. Sin selección o al quitarlo, replica el fondo de espera del Bloqueo.</string>
+    <string name="btn_clear_home_wallpaper">🗑️ Quitar Fondo de Pantalla de Inicio</string>
+    <string name="toast_home_wallpaper_cleared">Fondo de Pantalla de Inicio eliminado. Replicando el de Bloqueo.</string>
 
     <string name="card_pos_title">Ajustes de Portada y Blur</string>
     <string name="preview_caption">Vista Previa de Pantalla de Bloqueo</string>

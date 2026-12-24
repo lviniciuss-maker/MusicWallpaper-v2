@@ -231,11 +231,13 @@ class MainActivity : AppCompatActivity() {
     private var homePhotoContainer: LinearLayout? = null
     private var homeStatusText: TextView? = null
     private var homePreviewImageView: ImageView? = null
+    private var btnClearHomeWallpaper: Button? = null
 
     private var homeBlurPhotoContainer: LinearLayout? = null
     private var homeBlurFluidSpeedContainer: LinearLayout? = null
     private var homeBlurStatusText: TextView? = null
     private var homeBlurPreviewImageView: ImageView? = null
+    private var btnClearHomeBlurWallpaper: Button? = null
 
     private val pickLockscreenImageRequest = 1001
     private val pickHomeImageRequest = 1002
@@ -4013,6 +4015,20 @@ class MainActivity : AppCompatActivity() {
         homeBlurButtonsRow.addView(btnPickHomeBlurImage)
         homeBlurButtonsRow.addView(btnPickHomeBlurVideo)
 
+        val clearHomeBlurBtn = createSecondaryButton(getString(R.string.btn_clear_home_wallpaper)).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+            visibility = View.GONE
+            setOnClickListener {
+                clearHomeBlurStandbyWallpaper()
+            }
+        }
+        btnClearHomeBlurWallpaper = clearHomeBlurBtn
+
         homeBlurPhotoContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(homeBlurBrightSlider.container)
@@ -4020,15 +4036,33 @@ class MainActivity : AppCompatActivity() {
             addView(homeBlurSectionTitle)
             addView(homeBlurPhotoRow)
             addView(homeBlurButtonsRow)
+            addView(clearHomeBlurBtn)
         }
 
-        // Sub-container 6: Modo "Foto Fixa" (Apenas Tela de Bloqueio)
+        // Sub-container 6: Papel de Parede da Tela Inicial (Modo "Com Capa" em espera e Modo "Foto Fixa")
+        val homeCoverStandbyDivider = createThinDivider().apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(1)
+            ).apply {
+                topMargin = dp(8)
+                bottomMargin = dp(8)
+            }
+        }
+
         val homeSectionTitle = TextView(this).apply {
             text = getString(R.string.home_photo_section_title)
             setTextColor(palette.accent)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setPadding(dp(2), 0, 0, 0)
+        }
+
+        val homeSectionDescTv = TextView(this).apply {
+            text = getString(R.string.home_cover_standby_section_desc)
+            setTextColor(palette.secondaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(dp(2), dp(3), dp(2), 0)
         }
 
         val homePhotoRow = LinearLayout(this).apply {
@@ -4080,11 +4114,28 @@ class MainActivity : AppCompatActivity() {
         homeButtonsRow.addView(btnPickHomeImage)
         homeButtonsRow.addView(btnPickHomeVideo)
 
+        val clearHomeBtn = createSecondaryButton(getString(R.string.btn_clear_home_wallpaper)).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+            visibility = View.GONE
+            setOnClickListener {
+                clearHomeStandbyWallpaper()
+            }
+        }
+        btnClearHomeWallpaper = clearHomeBtn
+
         homePhotoContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            addView(homeCoverStandbyDivider)
             addView(homeSectionTitle)
+            addView(homeSectionDescTv)
             addView(homePhotoRow)
             addView(homeButtonsRow)
+            addView(clearHomeBtn)
         }
 
         homeDetailsCard.addView(homePosSliderContainer)
@@ -4122,7 +4173,14 @@ class MainActivity : AppCompatActivity() {
             homeBlurSliderContainer?.visibility = if (mode == 0 || mode == 1) View.VISIBLE else View.GONE
             homeExpandSliderContainer?.visibility = if (mode == 0) View.VISIBLE else View.GONE
             homeBlurPhotoContainer?.visibility = if (mode == 1) View.VISIBLE else View.GONE
-            homePhotoContainer?.visibility = if (mode == 2) View.VISIBLE else View.GONE
+            homePhotoContainer?.visibility = if (mode == 0 || mode == 2) View.VISIBLE else View.GONE
+            homeCoverStandbyDivider.visibility = if (mode == 0) View.VISIBLE else View.GONE
+            homeSectionTitle.text = if (mode == 0) {
+                getString(R.string.home_cover_standby_section_title)
+            } else {
+                getString(R.string.home_photo_section_title)
+            }
+            homeSectionDescTv.visibility = if (mode == 0) View.VISIBLE else View.GONE
         }
 
         homeModeOptions.forEachIndexed { idx, (modeId, label) ->
@@ -8430,6 +8488,8 @@ class MainActivity : AppCompatActivity() {
                 homeBlurVideoFile.exists() && homeBlurVideoFile.length() > 0L
 
         val homeBlurPngFile = File(filesDir, "home_blur_wallpaper.png")
+        val hasCustomHomeBlur = isHomeBlurVideoActive || homeBlurPngFile.exists()
+        btnClearHomeBlurWallpaper?.visibility = if (hasCustomHomeBlur) View.VISIBLE else View.GONE
         if (isHomeBlurVideoActive) {
             val sizeMb = String.format(Locale.US, "%.1f MB", homeBlurVideoFile.length() / (1024.0 * 1024.0))
             homeBlurStatusText?.text = getString(R.string.status_home_blur_video_ok, sizeMb)
@@ -8456,6 +8516,8 @@ class MainActivity : AppCompatActivity() {
                 homeVideoFile.exists() && homeVideoFile.length() > 0L
 
         val homePngFile = File(filesDir, "home_wallpaper.png")
+        val hasCustomHome = isHomeVideoActive || homePngFile.exists()
+        btnClearHomeWallpaper?.visibility = if (hasCustomHome) View.VISIBLE else View.GONE
         if (isHomeVideoActive) {
             val sizeMb = String.format(Locale.US, "%.1f MB", homeVideoFile.length() / (1024.0 * 1024.0))
             homeStatusText?.text = getString(R.string.status_home_video_ok, sizeMb)
@@ -8474,6 +8536,46 @@ class MainActivity : AppCompatActivity() {
             } else {
                 homePreviewImageView?.setImageDrawable(null)
             }
+        }
+    }
+
+    private fun clearHomeStandbyWallpaper() {
+        try {
+            File(filesDir, "home_wallpaper.png").delete()
+            File(filesDir, BlurVideoWallpaperService.HOME_WALLPAPER_VIDEO_NAME).delete()
+            File(filesDir, BlurVideoWallpaperService.HOME_WALLPAPER_VIDEO_THUMB_NAME).delete()
+            getSharedPreferences("wallpaper_prefs", MODE_PRIVATE)
+                .edit()
+                .putBoolean(BlurVideoWallpaperService.KEY_HOME_WALLPAPER_IS_VIDEO, false)
+                .apply()
+            updatePhotoStatusUI()
+            loadLatestCachedCoverForPreview()
+            Toast.makeText(this, getString(R.string.toast_home_wallpaper_cleared), Toast.LENGTH_SHORT).show()
+            sendBroadcast(Intent("com.lucasvinicius.musicwallpaper2.ACTION_DEFAULT_WALLPAPER_UPDATED").apply {
+                setPackage(packageName)
+            })
+        } catch (_: Throwable) {
+            Toast.makeText(this, getString(R.string.toast_error_generic), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun clearHomeBlurStandbyWallpaper() {
+        try {
+            File(filesDir, "home_blur_wallpaper.png").delete()
+            File(filesDir, BlurVideoWallpaperService.HOME_BLUR_WALLPAPER_VIDEO_NAME).delete()
+            File(filesDir, BlurVideoWallpaperService.HOME_BLUR_WALLPAPER_VIDEO_THUMB_NAME).delete()
+            getSharedPreferences("wallpaper_prefs", MODE_PRIVATE)
+                .edit()
+                .putBoolean(BlurVideoWallpaperService.KEY_HOME_BLUR_WALLPAPER_IS_VIDEO, false)
+                .apply()
+            updatePhotoStatusUI()
+            loadLatestCachedCoverForPreview()
+            Toast.makeText(this, getString(R.string.toast_home_wallpaper_cleared), Toast.LENGTH_SHORT).show()
+            sendBroadcast(Intent("com.lucasvinicius.musicwallpaper2.ACTION_DEFAULT_WALLPAPER_UPDATED").apply {
+                setPackage(packageName)
+            })
+        } catch (_: Throwable) {
+            Toast.makeText(this, getString(R.string.toast_error_generic), Toast.LENGTH_SHORT).show()
         }
     }
 }
