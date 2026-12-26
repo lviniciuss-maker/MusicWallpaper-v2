@@ -79,8 +79,12 @@
     <string name="slider_blur_sub">Apenas na Tela de Bloqueio.</string>
     <string name="slider_home_blur_title">Intensidade do Blur (Tela Inicial)</string>
     <string name="slider_home_blur_sub">Apenas na Tela Inicial (capa e Difusão).</string>
-    <string name="slider_blur_sat_title">Cor da Capa no Blur</string>
-    <string name="slider_blur_sat_sub">Tinge o blur com a cor principal do álbum (Tela de Bloqueio e Tela Inicial).</string>
+    <string name="slider_bg_tone_title">Tom do Fundo (Blur)</string>
+    <string name="slider_bg_tone_sub">Escurece (0%) ou funde com a cor média da capa (100%) ao redor da arte. Toque no valor para voltar a 50%.</string>
+    <string name="bg_tone_dark">Escuro</string>
+    <string name="bg_tone_neutral">Neutro</string>
+    <string name="bg_tone_cover_color">Cor da capa</string>
+    <string name="bg_tone_value_format">%1$d%% · %2$s</string>
     <string name="slider_expand_title">Expansão da Capa (Tela de Bloqueio)</string>
     <string name="slider_expand_sub">Apenas na Tela de Bloqueio (até 95% da tela).</string>
     <string name="slider_home_expand_title">Expansão da Capa (Tela Inicial)</string>
@@ -218,7 +222,6 @@
     <string name="home_pos_label_format">Posição Vertical (Tela Inicial): %1$d%%</string>
     <string name="landscape_pos_label_format">Posição Horizontal (Paisagem / Tablet): %1$d%%</string>
     <string name="blur_label_format">Intensidade do Blur: %1$d%%</string>
-    <string name="blur_sat_label_format">Cor da Capa no Blur: %1$d%%</string>
     <string name="chk_progressive_blur_title">Difusão progressiva à distância (estilo iOS)</string>
     <string name="chk_progressive_blur_desc">Bloqueio (e Início no modo Com Capa). Dissolve o blur distante atrás do relógio e do rodapé em uma névoa lisa.</string>
     <string name="expand_label_format">Expansão da Capa (até 95%% da tela): %1$d%%</string>

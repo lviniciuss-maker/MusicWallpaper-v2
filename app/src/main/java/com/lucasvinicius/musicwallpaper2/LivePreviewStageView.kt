@@ -51,6 +51,7 @@ internal data class DecodedPreviewCover(
     val farTopEdge: Int,
     val farBottomEdge: Int,
     val dominant: Int,
+    val averageColor: Int,
     val topMatteTint: Int,
     val bottomMatteTint: Int,
     val orbColors: IntArray
@@ -223,6 +224,7 @@ internal fun decodeCachedCoverForPreview(file: File?): DecodedPreviewCover? {
             farTopEdge = sampleFarHorizontalEdgeAvg(heavyBlur, edgeY = 0.10f),
             farBottomEdge = sampleFarHorizontalEdgeAvg(heavyBlur, edgeY = 0.90f),
             dominant = sampleDominantAlbumColor(heavyBlur),
+            averageColor = sampleAverageAlbumColor(heavyBlur),
             topMatteTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(softBlur, 0.09f, 0.17f)),
             bottomMatteTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(softBlur, 0.91f, 0.83f)),
             orbColors = extractPreviewOrbPalette(sharp)
@@ -292,6 +294,28 @@ internal fun sampleDominantAlbumColor(src: Bitmap): Int {
         }
     }
     return bestColor
+}
+
+internal fun sampleAverageAlbumColor(src: Bitmap): Int {
+    val w = src.width.coerceAtLeast(1)
+    val h = src.height.coerceAtLeast(1)
+    val points = arrayOf(
+        Pair((w * 0.50f).toInt().coerceIn(0, w - 1), (h * 0.50f).toInt().coerceIn(0, h - 1)),
+        Pair((w * 0.25f).toInt().coerceIn(0, w - 1), (h * 0.35f).toInt().coerceIn(0, h - 1)),
+        Pair((w * 0.75f).toInt().coerceIn(0, w - 1), (h * 0.35f).toInt().coerceIn(0, h - 1)),
+        Pair((w * 0.25f).toInt().coerceIn(0, w - 1), (h * 0.65f).toInt().coerceIn(0, h - 1)),
+        Pair((w * 0.75f).toInt().coerceIn(0, w - 1), (h * 0.65f).toInt().coerceIn(0, h - 1))
+    )
+    var r = 0
+    var g = 0
+    var b = 0
+    for ((px, py) in points) {
+        val c = src.getPixel(px, py)
+        r += Color.red(c)
+        g += Color.green(c)
+        b += Color.blue(c)
+    }
+    return Color.rgb(r / points.size, g / points.size, b / points.size)
 }
 
 internal fun sampleHorizontalEdgeTone(src: Bitmap, yNear: Float, yInner: Float): Int {
@@ -451,7 +475,7 @@ internal class LivePreviewStageView(
     private var homeTopOffsetFrac = 0.20f
     private var lockBlurFrac = 1.00f
     private var homeBlurFrac = 1.00f
-    private var blurColorTintFrac = 0.00f
+    private var bgToneBalanceFrac = 0.50f
     private var progressiveFarBlurEnabled = false
     private var forceSquareCoverEnabled = false
     private var lockExpansionFrac = 0.00f
@@ -503,6 +527,7 @@ internal class LivePreviewStageView(
     private var farTopEdgeAvgColor: Int? = null
     private var farBottomEdgeAvgColor: Int? = null
     private var dominantAlbumColor: Int? = null
+    private var averageAlbumColor: Int? = null
     private var topMatteTintColor: Int? = null
     private var bottomMatteTintColor: Int? = null
     private var orbPaletteColors: IntArray? = null
@@ -516,6 +541,7 @@ internal class LivePreviewStageView(
     private var altFarTopEdgeAvgColor: Int? = null
     private var altFarBottomEdgeAvgColor: Int? = null
     private var altDominantAlbumColor: Int? = null
+    private var altAverageAlbumColor: Int? = null
     private var altTopMatteTintColor: Int? = null
     private var altBottomMatteTintColor: Int? = null
     private var altOrbPaletteColors: IntArray? = null
@@ -708,6 +734,7 @@ internal class LivePreviewStageView(
         farTopAvg: Int?,
         farBottomAvg: Int?,
         dominantColor: Int?,
+        averageColor: Int? = null,
         topMatteTint: Int?,
         bottomMatteTint: Int?,
         orbColors: IntArray? = null,
@@ -720,6 +747,7 @@ internal class LivePreviewStageView(
         altFarTopAvg: Int? = null,
         altFarBottomAvg: Int? = null,
         altDominantColor: Int? = null,
+        altAverageColor: Int? = null,
         altTopMatteTint: Int? = null,
         altBottomMatteTint: Int? = null,
         altOrbColors: IntArray? = null
@@ -732,6 +760,7 @@ internal class LivePreviewStageView(
         farTopEdgeAvgColor = farTopAvg
         farBottomEdgeAvgColor = farBottomAvg
         dominantAlbumColor = dominantColor
+        averageAlbumColor = averageColor
         topMatteTintColor = topMatteTint
         bottomMatteTintColor = bottomMatteTint
         orbPaletteColors = orbColors
@@ -744,6 +773,7 @@ internal class LivePreviewStageView(
         altFarTopEdgeAvgColor = altFarTopAvg
         altFarBottomEdgeAvgColor = altFarBottomAvg
         altDominantAlbumColor = altDominantColor
+        altAverageAlbumColor = altAverageColor
         altTopMatteTintColor = altTopMatteTint
         altBottomMatteTintColor = altBottomMatteTint
         altOrbPaletteColors = altOrbColors
@@ -860,7 +890,7 @@ internal class LivePreviewStageView(
         homeTopOffsetPercent: Int,
         lockBlurPercent: Int,
         homeBlurPercent: Int,
-        blurColorTintPercent: Int,
+        bgToneBalancePercent: Int,
         progressiveFarBlur: Boolean,
         forceSquareCover: Boolean,
         lockExpansionPercent: Int,
@@ -908,7 +938,7 @@ internal class LivePreviewStageView(
         homeTopOffsetFrac = homeTopOffsetPercent.coerceIn(0, 60) / 100f
         lockBlurFrac = lockBlurPercent.coerceIn(20, 100) / 100f
         homeBlurFrac = homeBlurPercent.coerceIn(20, 100) / 100f
-        blurColorTintFrac = blurColorTintPercent.coerceIn(0, 100) / 100f
+        bgToneBalanceFrac = bgToneBalancePercent.coerceIn(0, 100) / 100f
         progressiveFarBlurEnabled = progressiveFarBlur
         forceSquareCoverEnabled = forceSquareCover
         lockExpansionFrac = lockExpansionPercent.coerceIn(0, 100) / 100f
@@ -1071,17 +1101,47 @@ internal class LivePreviewStageView(
         bitmapPaint.alpha = 255
     }
 
-    private fun drawBlurColorTintOverlay(canvas: Canvas, target: RectF, tintColor: Int) {
-        if (blurColorTintFrac <= 0.001f) return
-        val tintAlpha = (blurColorTintFrac * 0.80f * 255f).toInt().coerceIn(0, 255)
+    private fun applyBgToneBalanceToRgb(rgb: Int, avgCoverColor: Int): Int {
+        return when {
+            bgToneBalanceFrac < 0.499f -> {
+                val darkFactor = ((0.5f - bgToneBalanceFrac) * 2f).coerceIn(0f, 1f)
+                val mul = lerp(1f, 0.28f, darkFactor)
+                Color.rgb(
+                    (Color.red(rgb) * mul).toInt().coerceIn(0, 255),
+                    (Color.green(rgb) * mul).toInt().coerceIn(0, 255),
+                    (Color.blue(rgb) * mul).toInt().coerceIn(0, 255)
+                )
+            }
+            bgToneBalanceFrac > 0.501f -> {
+                val tintFactor = ((bgToneBalanceFrac - 0.5f) * 2f).coerceIn(0f, 1f)
+                mixRgb(rgb, avgCoverColor, tintFactor * 0.87f)
+            }
+            else -> rgb
+        }
+    }
+
+    private fun drawBgToneBalanceOverlay(canvas: Canvas, target: RectF, avgCoverColor: Int) {
         fillPaint.shader = null
-        fillPaint.color = Color.argb(
-            tintAlpha,
-            Color.red(tintColor),
-            Color.green(tintColor),
-            Color.blue(tintColor)
-        )
-        canvas.drawRect(target, fillPaint)
+        if (bgToneBalanceFrac < 0.499f) {
+            val darkFactor = ((0.5f - bgToneBalanceFrac) * 2f).coerceIn(0f, 1f)
+            val blackAlpha = ((1f - 0.28f) * darkFactor * 255f).toInt().coerceIn(0, 255)
+            if (blackAlpha > 0) {
+                fillPaint.color = Color.argb(blackAlpha, 0, 0, 0)
+                canvas.drawRect(target, fillPaint)
+            }
+        } else if (bgToneBalanceFrac > 0.501f) {
+            val tintFactor = ((bgToneBalanceFrac - 0.5f) * 2f).coerceIn(0f, 1f)
+            val tintAlpha = (tintFactor * 0.87f * 255f).toInt().coerceIn(0, 255)
+            if (tintAlpha > 0) {
+                fillPaint.color = Color.argb(
+                    tintAlpha,
+                    Color.red(avgCoverColor),
+                    Color.green(avgCoverColor),
+                    Color.blue(avgCoverColor)
+                )
+                canvas.drawRect(target, fillPaint)
+            }
+        }
     }
 
     private fun drawPulsingOrbsPreview(canvas: Canvas, rect: RectF, paletteColors: IntArray) {
@@ -1131,19 +1191,7 @@ internal class LivePreviewStageView(
         canvas.restoreToCount(layerId)
     }
 
-    private fun drawBlurGradientTintOverlay(canvas: Canvas, target: RectF, topColor: Int, bottomColor: Int) {
-        if (blurColorTintFrac <= 0.001f) return
-        val tintAlpha = (blurColorTintFrac * 0.80f * 255f).toInt().coerceIn(0, 255)
-        val topArgb = Color.argb(tintAlpha, Color.red(topColor), Color.green(topColor), Color.blue(topColor))
-        val botArgb = Color.argb(tintAlpha, Color.red(bottomColor), Color.green(bottomColor), Color.blue(bottomColor))
-        fillPaint.shader = LinearGradient(
-            target.left, target.top + target.height() * 0.15f,
-            target.left, target.top + target.height() * 0.85f,
-            topArgb, botArgb, Shader.TileMode.CLAMP
-        )
-        canvas.drawRect(target, fillPaint)
-        fillPaint.shader = null
-    }
+
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -1610,10 +1658,9 @@ internal class LivePreviewStageView(
         val activeFarTopEdge = (if (useAlt) altFarTopEdgeAvgColor else farTopEdgeAvgColor) ?: activeTrueTopEdge
         val activeFarBotEdge = (if (useAlt) altFarBottomEdgeAvgColor else farBottomEdgeAvgColor) ?: activeTrueBotEdge
         val activeDominantColor = if (useAlt) altDominantAlbumColor else dominantAlbumColor
-        val activeTopMatteTint = (if (useAlt) altTopMatteTintColor else topMatteTintColor)
-            ?: if (useAlt) Color.rgb(122, 62, 82) else Color.rgb(66, 86, 118)
-        val activeBotMatteTint = (if (useAlt) altBottomMatteTintColor else bottomMatteTintColor)
-            ?: if (useAlt) Color.rgb(42, 84, 92) else Color.rgb(54, 62, 86)
+        val activeAverageColor = (if (useAlt) altAverageAlbumColor else averageAlbumColor)
+            ?: activeDominantColor
+            ?: if (useAlt) Color.rgb(198, 102, 128) else Color.rgb(138, 114, 212)
         val fallbackOrbPalette = if (useAlt) {
             intArrayOf(
                 Color.parseColor("#FF7A59"),
@@ -1705,7 +1752,7 @@ internal class LivePreviewStageView(
                     }
                 }
             }
-            drawBlurGradientTintOverlay(canvas, rect, activeTopMatteTint, activeBotMatteTint)
+            drawBgToneBalanceOverlay(canvas, rect, activeAverageColor)
             val darkOverlay = ((1f - homeBlurBrightnessFrac) * 255f).toInt().coerceIn(0, 210)
             if (darkOverlay > 0) {
                 fillPaint.color = Color.argb(darkOverlay, 0, 0, 0)
@@ -1777,7 +1824,6 @@ internal class LivePreviewStageView(
             if (showLockFluidPreview && lockStaticBgStyle == 3) {
                 // 3 — Orbes Pulsantes sobre #050506 (Screen Blend)
                 drawPulsingOrbsPreview(canvas, rect, activeOrbPalette)
-                drawBlurGradientTintOverlay(canvas, rect, activeTopMatteTint, activeBotMatteTint)
             } else if (showLockFluidPreview) {
                 // Fundo Animado na Tela de Bloqueio (0 = Fluido | 1 = Giro Suave | 2 = Aurora Radial | 3 = Orbes)
                 // Reativo ao slider de Intensidade do Blur para refletir a definição de sBlurTexture/sSoftBlurTexture
@@ -1840,7 +1886,6 @@ internal class LivePreviewStageView(
                         drawLockFluidBlob(0.76f, 0.12f, 0.44f, blob3Rgb, 135)
                     }
                 }
-                drawBlurGradientTintOverlay(canvas, rect, activeTopMatteTint, activeBotMatteTint)
             } else {
                 val topDarkBorderMask = 1f - smoothstep(0.04f, 0.20f, colorLuma(activeTrueTopEdge))
                 val botDarkBorderMask = 1f - smoothstep(0.04f, 0.20f, colorLuma(activeTrueBotEdge))
@@ -1893,11 +1938,9 @@ internal class LivePreviewStageView(
                     fillPaint.shader = null
                 }
 
-                // Camada de tingimento fosco por borda estilo Apple Music (topo e base independentes)
-                val splitY = coverTop + coverHeight * 0.5f
-                drawBlurColorTintOverlay(canvas, RectF(px, py, px + pw, splitY), activeTopMatteTint)
-                drawBlurColorTintOverlay(canvas, RectF(px, splitY, px + pw, py + ph), activeBotMatteTint)
             }
+
+            drawBgToneBalanceOverlay(canvas, rect, activeAverageColor)
 
             if (showLockFluidFrosted) {
                 canvas.drawRect(rect, frostedGlassPaint)
@@ -1960,10 +2003,9 @@ internal class LivePreviewStageView(
                     (108 + blurSoftness * 10).toInt()
                 )
             }
-            val midTint = mixRgb(activeTopMatteTint, activeBotMatteTint, 0.5f)
-            val topBg = mixRgb(fallbackTopColor, activeTopMatteTint, blurColorTintFrac * 0.80f)
-            val midBg = mixRgb(bgMidColor, midTint, blurColorTintFrac * 0.80f)
-            val botBg = mixRgb(fallbackBotColor, activeBotMatteTint, blurColorTintFrac * 0.80f)
+            val topBg = applyBgToneBalanceToRgb(fallbackTopColor, activeAverageColor)
+            val midBg = applyBgToneBalanceToRgb(bgMidColor, activeAverageColor)
+            val botBg = applyBgToneBalanceToRgb(fallbackBotColor, activeAverageColor)
 
             fillPaint.shader = LinearGradient(
                 px, py, px + pw, py + ph,
@@ -2028,6 +2070,10 @@ internal class LivePreviewStageView(
                         drawFallbackFluidBlob(0.78f, 0.16f, 0.42f, fb3, 145)
                     }
                 }
+            }
+
+            if (showLockFluidPreview) {
+                drawBgToneBalanceOverlay(canvas, rect, activeAverageColor)
             }
 
             if (showLockFluidFrosted) {

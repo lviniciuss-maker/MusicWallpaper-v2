@@ -95,7 +95,7 @@ class MainActivity : AppCompatActivity() {
         val homeTopOffset: Int,
         val blurStrength: Int,
         val homeBlurStrength: Int,
-        val blurColorTint: Int,
+        val bgToneBalancePercent: Int,
         val progressiveFarBlur: Boolean,
         val forceSquareCover: Boolean,
         val coverExpansion: Int,
@@ -113,7 +113,7 @@ class MainActivity : AppCompatActivity() {
             homeTopOffset = 20,
             blurStrength = 100,
             homeBlurStrength = 100,
-            blurColorTint = 0,
+            bgToneBalancePercent = 50,
             progressiveFarBlur = false,
             forceSquareCover = false,
             coverExpansion = 0,
@@ -131,7 +131,7 @@ class MainActivity : AppCompatActivity() {
             homeTopOffset = 20,
             blurStrength = 100,
             homeBlurStrength = 100,
-            blurColorTint = 75,
+            bgToneBalancePercent = 88,
             progressiveFarBlur = true,
             forceSquareCover = false,
             coverExpansion = 0,
@@ -149,7 +149,7 @@ class MainActivity : AppCompatActivity() {
             homeTopOffset = 20,
             blurStrength = 100,
             homeBlurStrength = 100,
-            blurColorTint = 35,
+            bgToneBalancePercent = 68,
             progressiveFarBlur = true,
             forceSquareCover = false,
             coverExpansion = 100,
@@ -167,7 +167,7 @@ class MainActivity : AppCompatActivity() {
             homeTopOffset = 22,
             blurStrength = 85,
             homeBlurStrength = 90,
-            blurColorTint = 25,
+            bgToneBalancePercent = 25,
             progressiveFarBlur = false,
             forceSquareCover = false,
             coverExpansion = 0,
@@ -380,7 +380,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             currentBlurPercent
         }
-        var currentBlurColorTintPercent = prefs.getInt("blur_color_tint_percent", 0).coerceIn(0, 100)
+        var currentBgToneBalancePercent = (BlurVideoWallpaperService.resolveBgToneBalance(prefs) * 100f).roundToInt().coerceIn(0, 100)
         var currentProgressiveFarBlur = prefs.getBoolean("progressive_far_blur_enabled", false)
         var currentForceSquareCover = prefs.getBoolean("force_square_cover", false)
         var currentExpansionPercent = prefs.getInt("cover_expansion_percent", 0).coerceIn(0, 100)
@@ -616,7 +616,7 @@ class MainActivity : AppCompatActivity() {
                         currentHomeOffsetPercent == preset.homeTopOffset &&
                         currentBlurPercent == preset.blurStrength &&
                         currentHomeBlurPercent == preset.homeBlurStrength &&
-                        currentBlurColorTintPercent == preset.blurColorTint &&
+                        currentBgToneBalancePercent == preset.bgToneBalancePercent &&
                         currentProgressiveFarBlur == preset.progressiveFarBlur &&
                         currentForceSquareCover == preset.forceSquareCover &&
                         currentExpansionPercent == preset.coverExpansion &&
@@ -643,7 +643,7 @@ class MainActivity : AppCompatActivity() {
                 homeTopOffsetPercent = currentHomeOffsetPercent,
                 lockBlurPercent = currentBlurPercent,
                 homeBlurPercent = currentHomeBlurPercent,
-                blurColorTintPercent = currentBlurColorTintPercent,
+                bgToneBalancePercent = currentBgToneBalancePercent,
                 progressiveFarBlur = currentProgressiveFarBlur,
                 forceSquareCover = currentForceSquareCover,
                 lockExpansionPercent = currentExpansionPercent,
@@ -1243,7 +1243,7 @@ class MainActivity : AppCompatActivity() {
             )
 
             // 2 — Fundo e Blur
-            accBgBlur.summaryTv.text = if (currentLockStaticFluidBg) {
+            val bgBlurBaseSummary = if (currentLockStaticFluidBg) {
                 val styleName = when (currentLockStaticBgStyle) {
                     1 -> getString(R.string.lock_static_bg_style_spin)
                     2 -> getString(R.string.lock_static_bg_style_aurora)
@@ -1272,6 +1272,11 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     getString(R.string.summary_bg_blur_two, currentBlurPercent, mirroredLabel)
                 }
+            }
+            accBgBlur.summaryTv.text = when {
+                currentBgToneBalancePercent < 50 -> "$bgBlurBaseSummary • ${getString(R.string.bg_tone_dark)} ${currentBgToneBalancePercent}%"
+                currentBgToneBalancePercent > 50 -> "$bgBlurBaseSummary • ${getString(R.string.bg_tone_cover_color)} ${currentBgToneBalancePercent}%"
+                else -> bgBlurBaseSummary
             }
 
             // 3 — Luz, Sombras e Dimmer
@@ -1481,22 +1486,103 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val blurColorTintCard = createSliderCard(
-            title = getString(R.string.slider_blur_sat_title),
-            subtitle = getString(R.string.slider_blur_sat_sub),
+        fun formatBgToneBalanceLabel(percent: Int): String {
+            val clamped = percent.coerceIn(0, 100)
+            val stateLabel = when {
+                clamped < 50 -> getString(R.string.bg_tone_dark)
+                clamped > 50 -> getString(R.string.bg_tone_cover_color)
+                else -> getString(R.string.bg_tone_neutral)
+            }
+            return getString(R.string.bg_tone_value_format, clamped, stateLabel)
+        }
+
+        fun persistBgToneBalance(percent: Int) {
+            val clamped = percent.coerceIn(0, 100)
+            val balanceFloat = clamped / 100f
+            val legacyTint = if (clamped > 50) ((clamped - 50) * 2).coerceIn(0, 100) else 0
+            prefs.edit()
+                .putFloat(BlurVideoWallpaperService.KEY_BG_TONE_BALANCE, balanceFloat)
+                .putInt("blur_color_tint_percent", legacyTint)
+                .apply()
+        }
+
+        val bgToneDarkLegendTv = TextView(this).apply {
+            text = getString(R.string.bg_tone_dark)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            gravity = Gravity.START
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val bgToneNeutralLegendTv = TextView(this).apply {
+            text = getString(R.string.bg_tone_neutral)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val bgToneColorLegendTv = TextView(this).apply {
+            text = getString(R.string.bg_tone_cover_color)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        fun styleBgToneLegend(percent: Int) {
+            val darkActive = percent < 50
+            val neutralActive = percent == 50
+            val colorActive = percent > 50
+            bgToneDarkLegendTv.setTextColor(if (darkActive) palette.accent else palette.mutedText)
+            bgToneDarkLegendTv.typeface = if (darkActive) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.DEFAULT
+            bgToneNeutralLegendTv.setTextColor(if (neutralActive) palette.accent else palette.mutedText)
+            bgToneNeutralLegendTv.typeface = if (neutralActive) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.DEFAULT
+            bgToneColorLegendTv.setTextColor(if (colorActive) palette.accent else palette.mutedText)
+            bgToneColorLegendTv.typeface = if (colorActive) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.DEFAULT
+        }
+
+        val bgToneBalanceCard = createSliderCard(
+            title = getString(R.string.slider_bg_tone_title),
+            subtitle = getString(R.string.slider_bg_tone_sub),
             min = 0,
             max = 100,
-            initialValue = currentBlurColorTintPercent,
-            useCardBackground = false
+            initialValue = currentBgToneBalancePercent,
+            useCardBackground = false,
+            valueFormatter = { v -> formatBgToneBalanceLabel(v) }
         ) { value, fromUser ->
-            currentBlurColorTintPercent = value
+            currentBgToneBalancePercent = value
+            styleBgToneLegend(value)
             refreshLivePreview()
             if (fromUser) {
-                prefs.edit().putInt("blur_color_tint_percent", value).apply()
+                persistBgToneBalance(value)
                 notifySettingsChanged()
                 updatePresetButtonsHighlight()
+                refreshAccordionSummaries()
             }
         }
+
+        fun resetBgToneBalanceToNeutral() {
+            if (currentBgToneBalancePercent == 50) return
+            currentBgToneBalancePercent = 50
+            bgToneBalanceCard.seekBar.progress = 50
+            bgToneBalanceCard.valueTv.text = formatBgToneBalanceLabel(50)
+            styleBgToneLegend(50)
+            persistBgToneBalance(50)
+            refreshLivePreview()
+            notifySettingsChanged()
+            updatePresetButtonsHighlight()
+            refreshAccordionSummaries()
+        }
+
+        bgToneBalanceCard.valueTv.setOnClickListener { resetBgToneBalanceToNeutral() }
+        bgToneNeutralLegendTv.setOnClickListener { resetBgToneBalanceToNeutral() }
+
+        val bgToneLegendRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), 0, dp(2), dp(4))
+            addView(bgToneDarkLegendTv)
+            addView(bgToneNeutralLegendTv)
+            addView(bgToneColorLegendTv)
+        }
+        styleBgToneLegend(currentBgToneBalancePercent)
+        bgToneBalanceCard.container.addView(bgToneLegendRow)
 
         val progressiveBlurRow = createSwitchRow(
             title = getString(R.string.chk_progressive_blur_title),
@@ -1707,7 +1793,7 @@ class MainActivity : AppCompatActivity() {
 
         accBgBlur.contentContainer.addView(blurStrengthCard.container)
         accBgBlur.contentContainer.addView(createThinDivider())
-        accBgBlur.contentContainer.addView(blurColorTintCard.container)
+        accBgBlur.contentContainer.addView(bgToneBalanceCard.container)
         accBgBlur.contentContainer.addView(createThinDivider())
         accBgBlur.contentContainer.addView(progressiveBlurRow.container)
         accBgBlur.contentContainer.addView(createThinDivider())
@@ -4234,7 +4320,7 @@ class MainActivity : AppCompatActivity() {
             currentHomeOffsetPercent = preset.homeTopOffset
             currentBlurPercent = preset.blurStrength
             currentHomeBlurPercent = preset.homeBlurStrength
-            currentBlurColorTintPercent = preset.blurColorTint
+            currentBgToneBalancePercent = preset.bgToneBalancePercent
             currentProgressiveFarBlur = preset.progressiveFarBlur
             currentForceSquareCover = preset.forceSquareCover
             currentExpansionPercent = preset.coverExpansion
@@ -4254,8 +4340,9 @@ class MainActivity : AppCompatActivity() {
             blurStrengthCard.valueTv.text = "${preset.blurStrength}%"
             homeBlurStrengthCard.seekBar.progress = preset.homeBlurStrength - 20
             homeBlurStrengthCard.valueTv.text = "${preset.homeBlurStrength}%"
-            blurColorTintCard.seekBar.progress = preset.blurColorTint
-            blurColorTintCard.valueTv.text = "${preset.blurColorTint}%"
+            bgToneBalanceCard.seekBar.progress = preset.bgToneBalancePercent
+            bgToneBalanceCard.valueTv.text = formatBgToneBalanceLabel(preset.bgToneBalancePercent)
+            styleBgToneLegend(preset.bgToneBalancePercent)
             expandCard.seekBar.progress = preset.coverExpansion
             expandCard.valueTv.text = "${preset.coverExpansion}%"
             homeExpandCard.seekBar.progress = preset.homeCoverExpansion
@@ -4282,7 +4369,8 @@ class MainActivity : AppCompatActivity() {
                 .putInt("home_top_offset_percent", preset.homeTopOffset)
                 .putInt("blur_strength_percent", preset.blurStrength)
                 .putInt("home_blur_strength_percent", preset.homeBlurStrength)
-                .putInt("blur_color_tint_percent", preset.blurColorTint)
+                .putFloat(BlurVideoWallpaperService.KEY_BG_TONE_BALANCE, preset.bgToneBalancePercent / 100f)
+                .putInt("blur_color_tint_percent", if (preset.bgToneBalancePercent > 50) (preset.bgToneBalancePercent - 50) * 2 else 0)
                 .putBoolean("progressive_far_blur_enabled", preset.progressiveFarBlur)
                 .putBoolean("force_square_cover", preset.forceSquareCover)
                 .putInt("cover_expansion_percent", preset.coverExpansion)
@@ -4329,7 +4417,7 @@ class MainActivity : AppCompatActivity() {
                 currentLandscapeHorizontalPercent = 50
                 currentBlurPercent = 100
                 currentHomeBlurPercent = 100
-                currentBlurColorTintPercent = 0
+                currentBgToneBalancePercent = 50
                 currentProgressiveFarBlur = false
                 currentForceSquareCover = false
                 currentExpansionPercent = 0
@@ -4392,8 +4480,9 @@ class MainActivity : AppCompatActivity() {
                 blurStrengthCard.valueTv.text = "100%"
                 homeBlurStrengthCard.seekBar.progress = 80
                 homeBlurStrengthCard.valueTv.text = "100%"
-                blurColorTintCard.seekBar.progress = 0
-                blurColorTintCard.valueTv.text = "0%"
+                bgToneBalanceCard.seekBar.progress = 50
+                bgToneBalanceCard.valueTv.text = formatBgToneBalanceLabel(50)
+                styleBgToneLegend(50)
                 expandCard.seekBar.progress = 0
                 expandCard.valueTv.text = "0%"
                 homeExpandCard.seekBar.progress = 0
@@ -4482,6 +4571,7 @@ class MainActivity : AppCompatActivity() {
                     .putInt("landscape_horizontal_percent", 50)
                     .putInt("blur_strength_percent", 100)
                     .putInt("home_blur_strength_percent", 100)
+                    .putFloat(BlurVideoWallpaperService.KEY_BG_TONE_BALANCE, 0.5f)
                     .putInt("blur_color_tint_percent", 0)
                     .putBoolean("progressive_far_blur_enabled", false)
                     .putBoolean("force_square_cover", false)
@@ -5811,6 +5901,7 @@ class MainActivity : AppCompatActivity() {
                         farTopAvg = coverA?.farTopEdge,
                         farBottomAvg = coverA?.farBottomEdge,
                         dominantColor = coverA?.dominant,
+                        averageColor = coverA?.averageColor,
                         topMatteTint = coverA?.topMatteTint,
                         bottomMatteTint = coverA?.bottomMatteTint,
                         orbColors = coverA?.orbColors,
@@ -5823,6 +5914,7 @@ class MainActivity : AppCompatActivity() {
                         altFarTopAvg = coverB?.farTopEdge,
                         altFarBottomAvg = coverB?.farBottomEdge,
                         altDominantColor = coverB?.dominant,
+                        altAverageColor = coverB?.averageColor,
                         altTopMatteTint = coverB?.topMatteTint,
                         altBottomMatteTint = coverB?.bottomMatteTint,
                         altOrbColors = coverB?.orbColors
@@ -6138,7 +6230,9 @@ class MainActivity : AppCompatActivity() {
                     put("landscape_horizontal_percent", prefs.getInt("landscape_horizontal_percent", 50))
                     put("blur_strength_percent", savedBlurStrength)
                     put("home_blur_strength_percent", savedHomeBlurStrength)
-                    put("blur_color_tint_percent", prefs.getInt("blur_color_tint_percent", 0))
+                    val exportedBgTone = BlurVideoWallpaperService.resolveBgToneBalance(prefs)
+                    put(BlurVideoWallpaperService.KEY_BG_TONE_BALANCE, exportedBgTone.toDouble())
+                    put("blur_color_tint_percent", if (exportedBgTone > 0.5f) ((exportedBgTone - 0.5f) * 200f).roundToInt().coerceIn(0, 100) else 0)
                     put("progressive_far_blur_enabled", prefs.getBoolean("progressive_far_blur_enabled", false))
                     put("force_square_cover", prefs.getBoolean("force_square_cover", false))
                     put("cover_expansion_percent", savedCoverExpansion)
@@ -6304,9 +6398,18 @@ class MainActivity : AppCompatActivity() {
                 } else if (json.has("blur_strength_percent")) {
                     editor.putInt("home_blur_strength_percent", json.optInt("blur_strength_percent", 100).coerceIn(20, 100))
                 }
-                if (json.has("blur_color_tint_percent")) {
-                    editor.putInt("blur_color_tint_percent", json.optInt("blur_color_tint_percent", 0).coerceIn(0, 100))
+                val importedBgTone = when {
+                    json.has(BlurVideoWallpaperService.KEY_BG_TONE_BALANCE) ->
+                        json.optDouble(BlurVideoWallpaperService.KEY_BG_TONE_BALANCE, 0.5).toFloat().coerceIn(0f, 1f)
+                    json.has("blur_color_tint_percent") ->
+                        BlurVideoWallpaperService.migrateLegacyTintToBalance(json.optInt("blur_color_tint_percent", 0))
+                    else -> 0.5f
                 }
+                editor.putFloat(BlurVideoWallpaperService.KEY_BG_TONE_BALANCE, importedBgTone)
+                editor.putInt(
+                    "blur_color_tint_percent",
+                    if (importedBgTone > 0.5f) ((importedBgTone - 0.5f) * 200f).roundToInt().coerceIn(0, 100) else 0
+                )
                 if (json.has("progressive_far_blur_enabled")) {
                     editor.putBoolean("progressive_far_blur_enabled", json.optBoolean("progressive_far_blur_enabled", false))
                 }

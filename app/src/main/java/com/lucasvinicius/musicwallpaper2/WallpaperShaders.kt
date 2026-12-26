@@ -139,7 +139,7 @@ uniform float uTopOffset;
 uniform float uLandscapeHorizontal;
 uniform float uBlurScale;
 uniform float uHomeBlurScale;
-uniform float uBlurColorTint;
+uniform float uBgToneBalance;
 uniform int uProgressiveFarBlur;
 uniform int uForceSquare;
 uniform float uCoverExpansion;
@@ -248,62 +248,28 @@ float mn = min(c.r, min(c.g, c.b));
 return mx - mn;
 }
 
-vec3 sampleHorizontalEdgeTone(float yNear, float yInner) {
-vec3 nearAvg = (
-    texture2D(sBlurTexture, vec2(0.12, yNear)).rgb +
-    texture2D(sBlurTexture, vec2(0.31, yNear)).rgb +
-    texture2D(sBlurTexture, vec2(0.50, yNear)).rgb +
-    texture2D(sBlurTexture, vec2(0.69, yNear)).rgb +
-    texture2D(sBlurTexture, vec2(0.88, yNear)).rgb
-) / 5.0;
-vec3 innerAvg = (
-    texture2D(sBlurTexture, vec2(0.22, yInner)).rgb +
-    texture2D(sBlurTexture, vec2(0.50, yInner)).rgb +
-    texture2D(sBlurTexture, vec2(0.78, yInner)).rgb
-) / 3.0;
-return mix(nearAvg, innerAvg, 0.35);
+vec3 sampleAverageCoverColor() {
+return (
+    texture2D(sFarBlurTexture, vec2(0.50, 0.50)).rgb +
+    texture2D(sFarBlurTexture, vec2(0.25, 0.35)).rgb +
+    texture2D(sFarBlurTexture, vec2(0.75, 0.35)).rgb +
+    texture2D(sFarBlurTexture, vec2(0.25, 0.65)).rgb +
+    texture2D(sFarBlurTexture, vec2(0.75, 0.65)).rgb
+) * 0.20;
 }
 
-vec3 sampleVerticalEdgeTone(float xNear, float xInner) {
-vec3 nearAvg = (
-    texture2D(sBlurTexture, vec2(xNear, 0.12)).rgb +
-    texture2D(sBlurTexture, vec2(xNear, 0.31)).rgb +
-    texture2D(sBlurTexture, vec2(xNear, 0.50)).rgb +
-    texture2D(sBlurTexture, vec2(xNear, 0.69)).rgb +
-    texture2D(sBlurTexture, vec2(xNear, 0.88)).rgb
-) / 5.0;
-vec3 innerAvg = (
-    texture2D(sBlurTexture, vec2(xInner, 0.22)).rgb +
-    texture2D(sBlurTexture, vec2(xInner, 0.50)).rgb +
-    texture2D(sBlurTexture, vec2(xInner, 0.78)).rgb
-) / 3.0;
-return mix(nearAvg, innerAvg, 0.35);
+vec3 applyBgToneBalance(vec3 bgRgb, float balance, float strengthScale) {
+float s = clamp(strengthScale, 0.0, 1.0);
+if (s <= 0.001) return bgRgb;
+if (balance < 0.499) {
+    float darkFactor = clamp((0.5 - balance) * 2.0, 0.0, 1.0) * s;
+    return bgRgb * mix(1.0, 0.28, darkFactor);
+} else if (balance > 0.501) {
+    float tintFactor = clamp((balance - 0.5) * 2.0, 0.0, 1.0) * s;
+    vec3 avgCoverColor = sampleAverageCoverColor();
+    return mix(bgRgb, avgCoverColor, tintFactor * 0.87);
 }
-
-vec3 toAppleMusicMatteTone(vec3 rgb) {
-float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
-float ch = colorChroma(rgb);
-float highChromaMask = smoothstep(0.16, 0.55, ch);
-float satScale = mix(0.92, 0.74, highChromaMask);
-vec3 matte = clamp(mix(vec3(luma), rgb, satScale), 0.0, 1.0);
-
-float mLuma = dot(matte, vec3(0.2126, 0.7152, 0.0722));
-float targetLuma = mLuma;
-if (mLuma > 0.22) {
-    float excess = mLuma - 0.22;
-    targetLuma = 0.22 + 0.24 * (excess / (excess + 0.26));
-}
-float lumaScale = (mLuma > 0.002) ? (targetLuma / mLuma) : 1.0;
-return clamp(matte * lumaScale, 0.0, 1.0);
-}
-
-vec3 blendLivingColorTint(vec3 blurRgb, vec3 tintColor, float strength) {
-if (strength <= 0.001) return blurRgb;
-float blurLuma = dot(blurRgb, vec3(0.2126, 0.7152, 0.0722));
-float motionMod = clamp(0.84 + blurLuma * 0.34, 0.84, 1.18);
-vec3 livingTint = clamp(tintColor * motionMod, 0.0, 1.0);
-float blendWeight = clamp(strength, 0.0, 1.0) * 0.80;
-return mix(blurRgb, livingTint, blendWeight);
+return bgRgb;
 }
 
 vec3 sampleTrueHorizontalEdgeAvg(float edgeV) {
@@ -471,13 +437,7 @@ sum += sampleHomeSilkyBlur(sampleUv + vec2( s2.x,  s2.y)) * 0.09;
 sum += sampleHomeSilkyBlur(sampleUv + vec2(-s2.x,  s2.y)) * 0.09;
 sum += sampleHomeSilkyBlur(sampleUv + vec2( s2.x, -s2.y)) * 0.09;
 sum += sampleHomeSilkyBlur(sampleUv + vec2(-s2.x, -s2.y)) * 0.09;
-vec3 outRgb = sum.rgb;
-if (uBlurColorTint > 0.001) {
-    vec3 topTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(0.09, 0.17));
-    vec3 botTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(0.91, 0.83));
-    vec3 gradTint = mix(topTint, botTint, smoothstep(0.15, 0.85, screenY));
-    outRgb = blendLivingColorTint(outRgb, gradTint, uBlurColorTint);
-}
+vec3 outRgb = applyBgToneBalance(sum.rgb, uBgToneBalance, 1.0);
 vec3 litRgb = outRgb * uHomeBlurBrightness;
 if (uHomeFluidFrosted == 1) {
     // Mesmo vidro fosco acetinado puro do modo Fluido (média 0.0: zero película branca)
@@ -586,13 +546,6 @@ vec3 colC = (isLockFluid == 1)
 float accentWave = smoothstep(-0.25, 0.75, sin(pIso.y * 2.9 - t * 0.23 + pIso.x * 2.1));
 fluidRgb = mix(fluidRgb, colC, accentWave * 0.22);
 
-if (uBlurColorTint > 0.001) {
-    vec3 topTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(0.09, 0.17));
-    vec3 botTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(0.91, 0.83));
-    vec3 gradTint = mix(topTint, botTint, smoothstep(0.15, 0.85, screenY));
-    fluidRgb = blendLivingColorTint(fluidRgb, gradTint, uBlurColorTint);
-}
-
 // Boost controlado de saturação (+30%) e curva suave de contraste estilo Apple Music
 fluidRgb = applySaturationBoost(fluidRgb, 0.30);
 vec3 contrasted = fluidRgb * fluidRgb * (3.0 - 2.0 * fluidRgb);
@@ -650,13 +603,6 @@ if (isLockFluid == 1) {
     );
     farRgb = texture2D(sFarBlurTexture, uvFar).rgb;
     outRgb = mix(detailRgb, farRgb, 0.26 + 0.36 * radialBlend);
-}
-
-if (uBlurColorTint > 0.001) {
-    vec3 topTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(0.09, 0.17));
-    vec3 botTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(0.91, 0.83));
-    vec3 gradTint = mix(topTint, botTint, smoothstep(0.15, 0.85, screenY));
-    outRgb = blendLivingColorTint(outRgb, gradTint, uBlurColorTint);
 }
 
 outRgb = applySaturationBoost(outRgb, 0.28);
@@ -720,13 +666,6 @@ vec3 auroraRgb = mix(colFar, colDetail, 0.28 + 0.54 * ringMask);
 vec3 haloBoost = applySaturationBoost(colDetail, 0.42);
 float crest = smoothstep(0.45, 0.98, ringMask) * (0.45 + 0.55 * secondWave) * exp(-dist * 1.15);
 auroraRgb = mix(auroraRgb, haloBoost, crest * 0.36);
-
-if (uBlurColorTint > 0.001) {
-    vec3 topTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(0.09, 0.17));
-    vec3 botTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(0.91, 0.83));
-    vec3 gradTint = mix(topTint, botTint, smoothstep(0.15, 0.85, screenY));
-    auroraRgb = blendLivingColorTint(auroraRgb, gradTint, uBlurColorTint);
-}
 
 auroraRgb = applySaturationBoost(auroraRgb, 0.32);
 vec3 contrasted = auroraRgb * auroraRgb * (3.0 - 2.0 * auroraRgb);
@@ -804,13 +743,6 @@ col = blendScreenOrb(col, pIso, c3, r3, uOrbColor3, a3);
 float centerDist = length(pIso);
 float centerVignette = 1.0 - 0.16 * (1.0 - smoothstep(0.0, 0.55, centerDist));
 col *= centerVignette;
-
-if (uBlurColorTint > 0.001) {
-    vec3 topTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(0.09, 0.17));
-    vec3 botTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(0.91, 0.83));
-    vec3 gradTint = mix(topTint, botTint, smoothstep(0.15, 0.85, screenY));
-    col = blendLivingColorTint(col, gradTint, uBlurColorTint * 0.45);
-}
 
 return clamp(col, 0.0, 1.0);
 }
@@ -894,6 +826,9 @@ if (bgStyle == 1) {
     );
 }
 
+if (isLockFluid == 0) {
+    fluidRgb = applyBgToneBalance(fluidRgb, uBgToneBalance, 1.0);
+}
 vec3 litRgb = fluidRgb * brightness;
 if (frosted == 1 && fm > 0.001) {
     // Vidro fosco acetinado puro (média 0.0: zero película branca), escalado por frostMask
@@ -1253,19 +1188,9 @@ if (uHomeAlpha >= 0.999) {
             }
         }
 
-        if (uBlurColorTint > 0.001) {
-            vec3 leftTint = toAppleMusicMatteTone(sampleVerticalEdgeTone(0.09, 0.17));
-            vec3 rightTint = toAppleMusicMatteTone(sampleVerticalEdgeTone(0.91, 0.83));
-            float edgeSplit = smoothstep(
-                leftOffset + coverWidthRatio * 0.35,
-                leftOffset + coverWidthRatio * 0.65,
-                vTexCoord.x
-            );
-            vec3 regionTint = mix(leftTint, rightTint, edgeSplit);
-            softBlur.rgb = blendLivingColorTint(softBlur.rgb, regionTint, uBlurColorTint * 0.42);
-            if (uLockStaticFluid == 0) {
-                silkyBlur.rgb = blendLivingColorTint(silkyBlur.rgb, regionTint, uBlurColorTint);
-            }
+        if (abs(uBgToneBalance - 0.5) > 0.001) {
+            softBlur.rgb = applyBgToneBalance(softBlur.rgb, uBgToneBalance, 0.50);
+            silkyBlur.rgb = applyBgToneBalance(silkyBlur.rgb, uBgToneBalance, 1.0);
         }
 
         lockColor = blendCoverToBlur(sharpColor, softBlur, silkyBlur, totalBlurFactor);
@@ -1399,19 +1324,9 @@ if (uHomeAlpha >= 0.999) {
             }
         }
 
-        if (uBlurColorTint > 0.001) {
-            vec3 topTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(0.09, 0.17));
-            vec3 botTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(0.91, 0.83));
-            float edgeSplit = smoothstep(
-                topOffset + targetHeightRatio * 0.35,
-                topOffset + targetHeightRatio * 0.65,
-                screenY
-            );
-            vec3 regionTint = mix(topTint, botTint, edgeSplit);
-            softBlur.rgb = blendLivingColorTint(softBlur.rgb, regionTint, uBlurColorTint * 0.42);
-            if (uLockStaticFluid == 0) {
-                silkyBlur.rgb = blendLivingColorTint(silkyBlur.rgb, regionTint, uBlurColorTint);
-            }
+        if (abs(uBgToneBalance - 0.5) > 0.001) {
+            softBlur.rgb = applyBgToneBalance(softBlur.rgb, uBgToneBalance, 0.50);
+            silkyBlur.rgb = applyBgToneBalance(silkyBlur.rgb, uBgToneBalance, 1.0);
         }
 
         lockColor = blendCoverToBlur(sharpColor, softBlur, silkyBlur, totalBlurFactor);

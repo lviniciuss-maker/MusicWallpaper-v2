@@ -634,7 +634,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var offsetSlideAnimator: ValueAnimator? = null
 
         private var userLandscapeHorizontal = 0.50f
-        private var userBlurColorTint = 0.00f
+        private var userBgToneBalance = 0.50f
         private var userProgressiveFarBlur = false
         private var userForceSquareCover = false
         private var userCoverDim = 0.00f
@@ -1238,7 +1238,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                     updateGyroRegistration()
                     mainHandler.postDelayed(activePollRunnable, 1000L)
                     val needFarOnResume = (homeUseAlbumBlur && !hasReadyHomeBlur()) ||
-                            (userLockStaticFluidBg && displayMode == 1 && !hasValidFarBlurTexture)
+                            (userLockStaticFluidBg && displayMode == 1 && !hasValidFarBlurTexture) ||
+                            (userBgToneBalance > 0.501f && (displayMode == 1 || displayMode == 2) && !hasValidFarBlurTexture)
                     if (userShowSyncedLyrics && currentLyricsLines.isNotEmpty() && !isMusicPlaybackPaused) {
                         lyricsTextureDirty = true
                         advanceLyricsStateAndSchedule(triggerDraw = false)
@@ -1686,7 +1687,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         private fun hasReadyHomeBlur(): Boolean {
             if (!hasValidBlurTexture) return false
             if (needsSeparateHomeBlurFbo() && !hasValidHomeBlurTexture) return false
-            if (userHomeBlurStyle != 0 && !hasValidFarBlurTexture) return false
+            if ((userHomeBlurStyle != 0 || userBgToneBalance > 0.501f) && !hasValidFarBlurTexture) return false
             return true
         }
 
@@ -2374,7 +2375,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                     }
                     updateGyroRegistration()
                     val needFar = (onHomeNow && homeUseAlbumBlur && !hasReadyHomeBlur()) ||
-                            (!onHomeNow && userLockStaticFluidBg && displayMode == 1 && !hasValidFarBlurTexture)
+                            (!onHomeNow && userLockStaticFluidBg && displayMode == 1 && !hasValidFarBlurTexture) ||
+                            (userBgToneBalance > 0.501f && (displayMode == 1 || displayMode == 2) && !hasValidFarBlurTexture)
                     if (userShowSyncedLyrics && currentLyricsLines.isNotEmpty() && isEngineVisible && !isMusicPlaybackPaused) {
                         advanceLyricsStateAndSchedule(triggerDraw = false)
                     }
@@ -2547,8 +2549,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 }
             }
 
-            val blurColorTintPercent = prefs.getInt("blur_color_tint_percent", 0).coerceIn(0, 100)
-            userBlurColorTint = blurColorTintPercent / 100f
+            userBgToneBalance = resolveBgToneBalance(prefs)
 
             userProgressiveFarBlur = prefs.getBoolean("progressive_far_blur_enabled", false)
             userForceSquareCover = prefs.getBoolean("force_square_cover", false)
@@ -6240,7 +6241,11 @@ class BlurVideoWallpaperService : WallpaperService() {
             val activeStaticZoom = if (displayMode == 1 && staticCoverZoomEnabled) currentStaticZoom else 1.0f
             val effectiveFarBlur = if (userProgressiveFarBlur && hasValidFarBlurTexture) 1 else 0
             val effectiveTintedGradients = if (userTintedGradients && hasValidFarBlurTexture) 1 else 0
-            val effectiveBlurColorTint = if (hasValidBlurTexture) userBlurColorTint else 0.0f
+            val effectiveBgToneBalance = when {
+                !hasValidBlurTexture -> 0.5f
+                userBgToneBalance > 0.501f && !hasValidFarBlurTexture -> 0.5f
+                else -> userBgToneBalance
+            }
 
             val rawMainBlurScale = if (homeUseAlbumBlur || lockscreenOnlyMode) userBlurScale else activeBlurScale
             val effectiveBlurScale = getEffectiveBlurScale(rawMainBlurScale)
@@ -6256,7 +6261,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uLandscapeHorizontal"), userLandscapeHorizontal)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uBlurScale"), effectiveBlurScale)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uHomeBlurScale"), effectiveHomeBlurScale)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uBlurColorTint"), effectiveBlurColorTint)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uBgToneBalance"), effectiveBgToneBalance)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uProgressiveFarBlur"), effectiveFarBlur)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uForceSquare"), if (userForceSquareCover) 1 else 0)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uCoverExpansion"), activeCoverExpansion)
@@ -6601,6 +6606,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                     (userTintedGradients && (userClockGradient || userBottomGradient)) ||
                     (homeUseAlbumBlur && userHomeBlurStyle != 0) ||
                     (userLockStaticFluidBg && displayMode == 1) ||
+                    (userBgToneBalance > 0.501f && (displayMode == 1 || displayMode == 2)) ||
                     needsDynamicColorSample ||
                     needsOrbPaletteSample ||
                     needsBgLumaSample
@@ -6754,7 +6760,21 @@ class BlurVideoWallpaperService : WallpaperService() {
 
     companion object {
         const val ACTION_RELOAD_CURRENT_TRACK = "com.lucasvinicius.musicwallpaper2.ACTION_RELOAD_CURRENT_TRACK"
+        const val KEY_BG_TONE_BALANCE = "bg_tone_balance"
         const val KEY_FILM_GRAIN_ENABLED = "film_grain_enabled"
+
+        fun migrateLegacyTintToBalance(legacyPercent: Int): Float {
+            val clamped = legacyPercent.coerceIn(0, 100)
+            return if (clamped <= 0) 0.5f else (0.5f + (clamped / 100f) * 0.5f).coerceIn(0.5f, 1f)
+        }
+
+        fun resolveBgToneBalance(prefs: SharedPreferences): Float {
+            if (prefs.contains(KEY_BG_TONE_BALANCE)) {
+                return prefs.getFloat(KEY_BG_TONE_BALANCE, 0.5f).coerceIn(0f, 1f)
+            }
+            val legacyPercent = prefs.getInt("blur_color_tint_percent", 0).coerceIn(0, 100)
+            return migrateLegacyTintToBalance(legacyPercent)
+        }
         const val KEY_GYRO_PARALLAX_ENABLED = "gyro_parallax_enabled"
         const val KEY_GYRO_PARALLAX_INTENSITY = "gyro_parallax_intensity"
         const val KEY_HOME_BLUR_FLUID_ENABLED = "home_blur_fluid_enabled"
