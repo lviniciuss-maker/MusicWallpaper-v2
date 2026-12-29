@@ -79,6 +79,10 @@
     <string name="slider_blur_sub">Apenas na Tela de Bloqueio.</string>
     <string name="slider_home_blur_title">Intensidade do Blur (Tela Inicial)</string>
     <string name="slider_home_blur_sub">Apenas na Tela Inicial (capa e Difusão).</string>
+    <string name="slider_lock_edge_softness_title">Suavização das Bordas da Capa</string>
+    <string name="slider_lock_edge_softness_sub">Apenas no Bloqueio. 0% corte seco · 35% padrão · 100% dissolução ampla.</string>
+    <string name="slider_home_edge_softness_title">Suavização das Bordas (Tela Inicial)</string>
+    <string name="slider_home_edge_softness_sub">Tela Inicial (modo Com Capa). 0% corte seco · 35% padrão · 100% dissolução ampla.</string>
     <string name="slider_bg_tone_title">Tom do Fundo (Blur)</string>
     <string name="slider_bg_tone_sub">Escurece (0%) ou funde com a cor média da capa (100%) ao redor da arte. Toque no valor para voltar a 50%.</string>
     <string name="bg_tone_dark">Escuro</string>
@@ -133,6 +137,13 @@
 
     <string name="chk_wifi_only_title">Capas animadas apenas no Wi-Fi</string>
     <string name="chk_wifi_only_desc">Economiza dados móveis usando capas estáticas no 4G/5G e reproduzindo vídeos .m3u8 somente conectado ao Wi-Fi.</string>
+    <string name="animated_covers_mode_title">Capas Animadas</string>
+    <string name="animated_covers_always">Sempre</string>
+    <string name="animated_covers_wifi">Apenas Wi-Fi</string>
+    <string name="animated_covers_off">Desativadas (só estáticas HD)</string>
+    <string name="animated_covers_desc_always">Carrega capas animadas oficiais (.m3u8) tanto no Wi-Fi quanto nos dados móveis sempre que disponíveis.</string>
+    <string name="animated_covers_desc_wifi">Economiza dados móveis usando capas estáticas HD no 4G/5G e vídeos (.m3u8) apenas no Wi-Fi.</string>
+    <string name="animated_covers_desc_off">Ignora completamente vídeos .m3u8 e não inicializa o ExoPlayer, buscando apenas capas estáticas em alta resolução.</string>
 
     <string name="chk_battery_saver_title">Pausar animações em Economia de Bateria</string>
     <string name="chk_battery_saver_desc">Congela automaticamente capas animadas em um quadro nítido enquanto o modo Economia de Bateria do Android estiver ativo.</string>
@@ -241,15 +252,23 @@
     <string name="gyro_parallax_intensity_subtle">Suave</string>
     <string name="gyro_parallax_intensity_medium">Médio</string>
     <string name="gyro_parallax_intensity_strong">Intenso</string>
-    <string name="chk_static_zoom_title">Animação suave em capas estáticas (Zoom)</string>
-    <string name="chk_static_zoom_desc">Bloqueio (e Início no modo Com Capa). Aplica efeito lento de aproximação e afastamento quando o álbum não tem capa animada.</string>
+    <string name="chk_static_zoom_title">Animação de zoom sutil na capa</string>
+    <string name="chk_static_zoom_desc">Bloqueio (e Início no modo Com Capa). Aplica efeito lento de aproximação e afastamento em capas estáticas ou em todas as capas (inclusive animadas).</string>
+    <string name="zoom_scope_title">Aplicar zoom em</string>
+    <string name="zoom_scope_static_only">Apenas estáticas</string>
+    <string name="zoom_scope_all_covers">Todas as capas</string>
     <string name="static_zoom_speed_title">Velocidade da animação de zoom</string>
     <string name="static_zoom_speed_fast">Rápida (8s)</string>
     <string name="static_zoom_speed_medium">Média (12s)</string>
     <string name="static_zoom_speed_slow">Lenta (18s)</string>
     <string name="static_zoom_intensity_title">Intensidade do zoom</string>
-    <string name="chk_lock_static_fluid_title">Fundo fluido em capas estáticas</string>
-    <string name="chk_lock_static_fluid_desc">Bloqueio (e Início no modo Com Capa). Substitui o blur espelhado por ondas orgânicas de cor quando o álbum não tem capa animada.</string>
+    <string name="chk_lock_static_fluid_title">Fundo fluido ao redor da capa</string>
+    <string name="chk_lock_static_fluid_desc">Tela de Bloqueio. Substitui o blur espelhado por Fluido, Giro Suave, Aurora ou Orbes em capas estáticas ou também em animadas.</string>
+    <string name="chk_home_cover_fluid_title">Fundo fluido (Tela Inicial)</string>
+    <string name="chk_home_cover_fluid_desc">Fundo Fluido, Giro Suave, Aurora ou Orbes independente para a Tela Inicial no modo Com Capa.</string>
+    <string name="fluid_scope_title">Aplicar em</string>
+    <string name="fluid_scope_static_only">Apenas estáticas</string>
+    <string name="fluid_scope_static_and_animated">Estáticas e animadas</string>
     <string name="lock_static_bg_style_title">Estilo da animação</string>
     <string name="lock_static_bg_style_fluid">Fluido</string>
     <string name="lock_static_bg_style_spin">Giro Suave</string>
@@ -419,7 +438,31 @@
     <string name="lyrics_offset_reset">Zerar para 0 ms</string>
     <string name="chk_lyrics_hide_metadata_title">Ocultar metadados quando houver letra</string>
     <string name="chk_lyrics_hide_metadata_desc">Oculta título e artista apenas na tela onde a letra sincronizada estiver ativa; exibe os metadados normalmente em faixas instrumentais ou telas sem letra.</string>
+    <string name="chk_lyrics_romanize_title">Romanizar letras (Japonês, Coreano, Chinês...)</string>
+    <string name="chk_lyrics_romanize_desc">Substitui alfabetos não-latinos por leitura em letras latinas quando disponível.</string>
     <string name="lyrics_inherit_metadata_note">Fonte, alinhamento, tamanho e cor acompanham automaticamente as configurações de Metadados.</string>
+
+    <string name="lyrics_syllable_anim_title">Animação de sílabas</string>
+    <string name="lyrics_anim_smooth_sweep">Varredura suave</string>
+    <string name="lyrics_anim_zoom_wave">Onda com zoom</string>
+
+    <string name="glow_mode_off">Desligado</string>
+    <string name="glow_mode_subtle">Suave</string>
+    <string name="glow_mode_medium">Médio</string>
+    <string name="glow_mode_intense">Intenso</string>
+    <string name="text_color_mode_white">Branco</string>
+    <string name="text_color_mode_rgb">RGB</string>
+    <string name="text_color_mode_custom">Personalizado</string>
+    <string name="text_color_mode_cover3">3 cores da capa</string>
+    <string name="text_color_speed_title">Velocidade da animação</string>
+    <string name="text_color_speed_static">Estático</string>
+    <string name="text_color_speed_slow">Lento</string>
+    <string name="text_color_speed_medium">Médio</string>
+    <string name="text_color_speed_fast">Rápido</string>
+    <string name="text_color_custom_slots_title">Cores personalizadas (3)</string>
+    <string name="text_color_slot_label">Cor %1$d</string>
+    <string name="metadata_glow_title">Sombra / halo com cor da capa</string>
+    <string name="lyrics_glow_title">Sombra / halo com cor da capa</string>
 
     <string name="ui_style_selector_title">Estilo da interface</string>
     <string name="ui_style_m3e">Material 3 Expressive</string>

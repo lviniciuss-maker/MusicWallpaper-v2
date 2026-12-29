@@ -67,7 +67,8 @@ internal data class LyricBackgroundVocal(
     val endMs: Long,
     val text: String,
     val words: List<LyricWord> = emptyList(),
-    val isWordSynced: Boolean = false
+    val isWordSynced: Boolean = false,
+    val romanizedText: String? = null
 )
 
 internal data class LyricLine(
@@ -77,7 +78,8 @@ internal data class LyricLine(
     val words: List<LyricWord> = emptyList(),
     val isWordSynced: Boolean = false,
     val isOppositeVoice: Boolean = false,
-    val backgroundVocals: List<LyricBackgroundVocal> = emptyList()
+    val backgroundVocals: List<LyricBackgroundVocal> = emptyList(),
+    val romanizedText: String? = null
 )
 
 internal data class CachedLyricsEntry(
@@ -701,6 +703,29 @@ internal class LyricsEngine(
         return words
     }
 
+    private fun extractInlineRomanizedText(node: Node): String? {
+        val sb = StringBuilder()
+        fun walk(n: Node, insideRoman: Boolean) {
+            when (n.nodeType) {
+                Node.TEXT_NODE, Node.CDATA_SECTION_NODE -> {
+                    if (insideRoman) sb.append(n.nodeValue ?: "")
+                }
+                Node.ELEMENT_NODE -> {
+                    val el = n as Element
+                    val role = getXmlAttrFlexible(el, "ttm:role", "role").lowercase(Locale.ROOT)
+                    if (role == "x-translation") return
+                    val nowRoman = insideRoman || role == "x-roman"
+                    val children = el.childNodes
+                    for (i in 0 until children.length) {
+                        walk(children.item(i), nowRoman)
+                    }
+                }
+            }
+        }
+        walk(node, false)
+        return sb.toString().replace(Regex("""\s+"""), " ").trim().takeIf { it.isNotEmpty() }
+    }
+
     private fun parseBackgroundVocalElement(
         bgEl: Element,
         fallbackStartMs: Long,
@@ -708,6 +733,7 @@ internal class LyricsEngine(
     ): LyricBackgroundVocal? {
         val bgBegin = parseTimestampToMs(getXmlAttrFlexible(bgEl, "begin", "begin"))
         val bgEnd = parseTimestampToMs(getXmlAttrFlexible(bgEl, "end", "end"))
+        val bgRoman = extractInlineRomanizedText(bgEl)
         val bgWords = extractTimedWordsFromNode(bgEl, skipBg = false, outBgNodes = null)
         if (bgWords.isNotEmpty()) {
             val joined = bgWords.joinToString(" ") { it.text }.replace(Regex("""\s+"""), " ").trim()
@@ -719,7 +745,8 @@ internal class LyricsEngine(
                 endMs = max(end, start + 100L),
                 text = joined,
                 words = bgWords,
-                isWordSynced = true
+                isWordSynced = true,
+                romanizedText = bgRoman
             )
         }
         val plain = extractVisibleTextFromElement(bgEl, skipBg = false).replace(Regex("""\s+"""), " ").trim()
@@ -731,7 +758,8 @@ internal class LyricsEngine(
             endMs = end,
             text = plain,
             words = emptyList(),
-            isWordSynced = false
+            isWordSynced = false,
+            romanizedText = bgRoman
         )
     }
 
@@ -752,8 +780,9 @@ internal class LyricsEngine(
             return emptyList()
         }
 
-        // Detecta agente principal (v1 ou primeiro agente listado) para identificar duetos
+        // Detecta agente principal (v1 ou primeiro agente listado) e transliterações nativas do TTML
         var primaryAgentId: String? = null
+        val nativeTranslitByKey = HashMap<String, String>()
         val allElements = doc.getElementsByTagName("*")
         for (i in 0 until allElements.length) {
             val el = allElements.item(i) as? Element ?: continue
@@ -764,7 +793,21 @@ internal class LyricsEngine(
                     if (primaryAgentId == null) primaryAgentId = id
                     if (id.equals("v1", ignoreCase = true)) {
                         primaryAgentId = id
-                        break
+                    }
+                }
+            } else if (tag == "transliteration") {
+                val kids = el.childNodes
+                for (k in 0 until kids.length) {
+                    val childEl = kids.item(k) as? Element ?: continue
+                    val cTag = childEl.tagName.substringAfter(":").lowercase(Locale.ROOT)
+                    if (cTag == "text") {
+                        val refKey = getXmlAttrFlexible(childEl, "for", "for")
+                        val txt = extractVisibleTextFromElement(childEl, skipBg = true)
+                            .replace(Regex("""\s+"""), " ")
+                            .trim()
+                        if (refKey.isNotEmpty() && txt.isNotEmpty() && !nativeTranslitByKey.containsKey(refKey)) {
+                            nativeTranslitByKey[refKey] = txt
+                        }
                     }
                 }
             }
@@ -772,15 +815,31 @@ internal class LyricsEngine(
 
         val parsed = mutableListOf<LyricLine>()
         val standaloneBgVocals = mutableListOf<LyricBackgroundVocal>()
+        val standaloneRomanByBegin = HashMap<Long, String>()
         val pNodes = doc.getElementsByTagName("p")
 
         for (i in 0 until pNodes.length) {
             val pEl = pNodes.item(i) as? Element ?: continue
             val pRole = getXmlAttrFlexible(pEl, "ttm:role", "role").lowercase(Locale.ROOT)
-            if (pRole == "x-translation" || pRole == "x-roman") continue
+            if (pRole == "x-translation") continue
 
             val pBegin = parseTimestampToMs(getXmlAttrFlexible(pEl, "begin", "begin"))
             val pEnd = parseTimestampToMs(getXmlAttrFlexible(pEl, "end", "end"))
+
+            if (pRole == "x-roman") {
+                val romTxt = pEl.textContent?.replace(Regex("""\s+"""), " ")?.trim().orEmpty()
+                if (romTxt.isNotEmpty()) {
+                    val keyAttr = getXmlAttrFlexible(pEl, "itunes:key", "key")
+                        .ifEmpty { getXmlAttrFlexible(pEl, "for", "for") }
+                    if (keyAttr.isNotEmpty() && !nativeTranslitByKey.containsKey(keyAttr)) {
+                        nativeTranslitByKey[keyAttr] = romTxt
+                    }
+                    if (pBegin != null && !standaloneRomanByBegin.containsKey(pBegin)) {
+                        standaloneRomanByBegin[pBegin] = romTxt
+                    }
+                }
+                continue
+            }
 
             if (pRole == "x-bg") {
                 val bg = parseBackgroundVocalElement(
@@ -800,6 +859,11 @@ internal class LyricsEngine(
                     primaryAgentId != null &&
                     !agent.equals(primaryAgentId, ignoreCase = true)
 
+            val pKey = getXmlAttrFlexible(pEl, "itunes:key", "key")
+                .ifEmpty { getXmlAttrFlexible(pEl, "xml:id", "id") }
+            val inlineRoman = extractInlineRomanizedText(pEl)
+            val keyedRoman = if (pKey.isNotEmpty()) nativeTranslitByKey[pKey] else null
+
             val inlineBgElements = mutableListOf<Element>()
             val words = extractTimedWordsFromNode(pEl, skipBg = true, outBgNodes = inlineBgElements)
 
@@ -815,6 +879,7 @@ internal class LyricsEngine(
                 val lineStart = pBegin ?: words.first().startMs
                 val maxBgEnd = inlineBgs.maxOfOrNull { it.endMs } ?: 0L
                 val lineEnd = max(max(pEnd ?: words.last().endMs, words.last().endMs), maxBgEnd)
+                val lineRoman = inlineRoman ?: keyedRoman
                 parsed.add(
                     LyricLine(
                         timeMs = lineStart,
@@ -823,7 +888,8 @@ internal class LyricsEngine(
                         words = words,
                         isWordSynced = true,
                         isOppositeVoice = isOpposite,
-                        backgroundVocals = inlineBgs
+                        backgroundVocals = inlineBgs,
+                        romanizedText = lineRoman
                     )
                 )
             } else if (pBegin != null) {
@@ -831,6 +897,7 @@ internal class LyricsEngine(
                 if (isInstrumentalPlaceholderText(plainText)) continue
                 val maxBgEnd = inlineBgs.maxOfOrNull { it.endMs } ?: 0L
                 val lineEnd = max(pEnd ?: (pBegin + 5000L), maxBgEnd)
+                val lineRoman = inlineRoman ?: keyedRoman
                 parsed.add(
                     LyricLine(
                         timeMs = pBegin,
@@ -839,7 +906,8 @@ internal class LyricsEngine(
                         words = emptyList(),
                         isWordSynced = false,
                         isOppositeVoice = isOpposite,
-                        backgroundVocals = inlineBgs
+                        backgroundVocals = inlineBgs,
+                        romanizedText = lineRoman
                     )
                 )
             }
@@ -877,7 +945,8 @@ internal class LyricsEngine(
             val nextStart = if (idx + 1 < parsed.size) parsed[idx + 1].timeMs else cur.timeMs + 5000L
             // Preserva o endMs real das linhas sobrepostas no TTML (sem cortar antes da hora)
             val safeEnd = if (cur.endMs > cur.timeMs) cur.endMs else max(nextStart, cur.timeMs + 500L)
-            finalized.add(cur.copy(endMs = safeEnd))
+            val matchedRoman = cur.romanizedText ?: standaloneRomanByBegin[cur.timeMs]
+            finalized.add(cur.copy(endMs = safeEnd, romanizedText = matchedRoman))
         }
         return finalized
     }
@@ -1072,6 +1141,12 @@ internal class LyricsEngine(
                 val durMs = item.optLong("duration", 0L).coerceAtLeast(0L)
                 val endMs = if (durMs > 0L) startMs + durMs else startMs + 4000L
                 val rawText = item.optString("text", "").replace(Regex("""\s+"""), " ").trim()
+                val kpoeRoman = item.optString("romanized", "")
+                    .ifEmpty { item.optString("transliteration", "") }
+                    .ifEmpty { item.optString("roman", "") }
+                    .replace(Regex("""\s+"""), " ")
+                    .trim()
+                    .takeIf { it.isNotEmpty() }
                 val element = item.optJSONObject("element")
                 val isBgLine = element?.optBoolean("isBackground", false) == true
                 val singer = element?.optString("singer", "")?.trim().orEmpty()
@@ -1166,7 +1241,8 @@ internal class LyricsEngine(
                                 endMs = max(bEnd, bStart + 100L),
                                 text = bgText,
                                 words = chosenWords,
-                                isWordSynced = chosenWords.isNotEmpty()
+                                isWordSynced = chosenWords.isNotEmpty(),
+                                romanizedText = kpoeRoman
                             )
                         )
                     }
@@ -1207,7 +1283,8 @@ internal class LyricsEngine(
                         words = words,
                         isWordSynced = words.isNotEmpty(),
                         isOppositeVoice = isOpposite,
-                        backgroundVocals = inlineBgs
+                        backgroundVocals = inlineBgs,
+                        romanizedText = kpoeRoman
                     )
                 )
             }

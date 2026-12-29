@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
@@ -26,6 +27,7 @@ import android.text.TextUtils
 import android.view.View
 import android.view.animation.LinearInterpolator
 import java.io.File
+import java.text.BreakIterator
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -54,7 +56,9 @@ internal data class DecodedPreviewCover(
     val averageColor: Int,
     val topMatteTint: Int,
     val bottomMatteTint: Int,
-    val orbColors: IntArray
+    val orbColors: IntArray,
+    val vibrantHaloColor: Int,
+    val text3Colors: IntArray
 )
 
 private fun previewOrbHueDistance(h1: Float, h2: Float): Float {
@@ -227,7 +231,9 @@ internal fun decodeCachedCoverForPreview(file: File?): DecodedPreviewCover? {
             averageColor = sampleAverageAlbumColor(heavyBlur),
             topMatteTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(softBlur, 0.09f, 0.17f)),
             bottomMatteTint = toAppleMusicMatteTone(sampleHorizontalEdgeTone(softBlur, 0.91f, 0.83f)),
-            orbColors = extractPreviewOrbPalette(sharp)
+            orbColors = extractPreviewOrbPalette(sharp),
+            vibrantHaloColor = BlurVideoWallpaperService.extractVibrantHaloColorFromBitmap(sharp),
+            text3Colors = BlurVideoWallpaperService.extractText3ColorPaletteFromBitmap(sharp)
         )
     } catch (_: Throwable) {
         null
@@ -475,6 +481,8 @@ internal class LivePreviewStageView(
     private var homeTopOffsetFrac = 0.20f
     private var lockBlurFrac = 1.00f
     private var homeBlurFrac = 1.00f
+    private var lockEdgeSoftnessFrac = 0.35f
+    private var homeEdgeSoftnessFrac = 0.35f
     private var bgToneBalanceFrac = 0.50f
     private var progressiveFarBlurEnabled = false
     private var forceSquareCoverEnabled = false
@@ -492,6 +500,9 @@ internal class LivePreviewStageView(
     private var lockStaticFluidBg = false
     private var lockStaticBgStyle = 0
     private var lockStaticFluidFrosted = false
+    private var homeCoverFluidBg = false
+    private var homeCoverBgStyle = 0
+    private var homeCoverFluidFrosted = false
     private var showTrackMetadata = false
     private var metadataScreenTarget = 0
     private var metadataLockVerticalFrac = 0.78f
@@ -503,10 +514,17 @@ internal class LivePreviewStageView(
     private var metadataAnimation = 0
     private var metadataColorMode = 0
     private var metadataCustomColor = Color.WHITE
+    private var metadataTextColorMode = 0
+    private var metadataTextColorSpeed = 1
+    private var metadataCustomColor1 = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_1
+    private var metadataCustomColor2 = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_2
+    private var metadataCustomColor3 = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_3
+    private var metadataGlowMode = 0
     private var showSyncedLyrics = false
     private var lyricsScreenTarget = 0
     private var lyricsLayoutLines = 2
     private var lyricsSyncMode = 0
+    private var lyricsSyllableAnim = 0
     private var lyricsLockVerticalFrac = 0.76f
     private var lyricsHomeVerticalFrac = 0.22f
     private var lyricsHideMetadata = true
@@ -516,6 +534,12 @@ internal class LivePreviewStageView(
     private var lyricsFontStyle = 0
     private var lyricsColorMode = 0
     private var lyricsCustomColor = Color.WHITE
+    private var lyricsTextColorMode = 0
+    private var lyricsTextColorSpeed = 1
+    private var lyricsCustomColor1 = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_1
+    private var lyricsCustomColor2 = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_2
+    private var lyricsCustomColor3 = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_3
+    private var lyricsGlowMode = 0
     private var homeBlurBrightnessFrac = 0.82f
     private var lockscreenOnlyMode = false
 
@@ -531,6 +555,8 @@ internal class LivePreviewStageView(
     private var topMatteTintColor: Int? = null
     private var bottomMatteTintColor: Int? = null
     private var orbPaletteColors: IntArray? = null
+    private var vibrantHaloColor: Int? = null
+    private var text3Colors: IntArray? = null
     private var customHomeBitmap: Bitmap? = null
 
     private var altSharpCoverBitmap: Bitmap? = null
@@ -545,6 +571,13 @@ internal class LivePreviewStageView(
     private var altTopMatteTintColor: Int? = null
     private var altBottomMatteTintColor: Int? = null
     private var altOrbPaletteColors: IntArray? = null
+    private var altVibrantHaloColor: Int? = null
+    private var altText3Colors: IntArray? = null
+
+    private var previewMetaColorPhase = 0f
+    private var previewLyricsColorPhase = 0f
+    private var lastPreviewColorTickMs = 0L
+    private var textColorAnimator: ValueAnimator? = null
 
     // Estado da demonstração interativa das 8 transições entre músicas
     private var useAlternateDemoCover = false
@@ -718,10 +751,75 @@ internal class LivePreviewStageView(
         return lerp(lerp(a, b, ux), lerp(c, d, ux), uy)
     }
 
+    private fun previewColorSpeedMul(speed: Int): Float = when (speed) {
+        BlurVideoWallpaperService.TEXT_COLOR_SPEED_STATIC -> 0f
+        0 -> 0.55f
+        2 -> 1.85f
+        else -> 1.0f
+    }
+
+    private fun shouldRunPreviewTextColorAnim(): Boolean {
+        if (!isAttachedToWindow || visibility != VISIBLE) return false
+        val metaAnim = shouldDrawPreviewMetadataNow() &&
+                metadataTextColorMode != 0 &&
+                metadataTextColorSpeed != BlurVideoWallpaperService.TEXT_COLOR_SPEED_STATIC
+        val lyrAnim = shouldDrawPreviewLyricsNow() &&
+                lyricsTextColorMode != 0 &&
+                lyricsTextColorSpeed != BlurVideoWallpaperService.TEXT_COLOR_SPEED_STATIC
+        return metaAnim || lyrAnim
+    }
+
+    private fun syncPreviewTextColorAnimator() {
+        if (shouldRunPreviewTextColorAnim()) {
+            if (textColorAnimator?.isRunning != true) {
+                lastPreviewColorTickMs = android.os.SystemClock.elapsedRealtime()
+                textColorAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 1000L
+                    repeatCount = ValueAnimator.INFINITE
+                    interpolator = LinearInterpolator()
+                    addUpdateListener {
+                        if (!shouldRunPreviewTextColorAnim()) {
+                            cancel()
+                            return@addUpdateListener
+                        }
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        val dtSec = ((now - lastPreviewColorTickMs) / 1000f).coerceIn(0f, 0.1f)
+                        lastPreviewColorTickMs = now
+                        if (metadataTextColorMode != 0 && metadataTextColorSpeed != BlurVideoWallpaperService.TEXT_COLOR_SPEED_STATIC) {
+                            previewMetaColorPhase = (previewMetaColorPhase + dtSec * previewColorSpeedMul(metadataTextColorSpeed)) % 312.5f
+                        }
+                        if (lyricsTextColorMode != 0 && lyricsTextColorSpeed != BlurVideoWallpaperService.TEXT_COLOR_SPEED_STATIC) {
+                            previewLyricsColorPhase = (previewLyricsColorPhase + dtSec * previewColorSpeedMul(lyricsTextColorSpeed)) % 312.5f
+                        }
+                        invalidate()
+                    }
+                    start()
+                }
+            }
+        } else {
+            textColorAnimator?.cancel()
+            textColorAnimator = null
+            lastPreviewColorTickMs = 0L
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        syncPreviewTextColorAnimator()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        syncPreviewTextColorAnimator()
+    }
+
     override fun onDetachedFromWindow() {
         demoAnimator?.cancel()
         demoAnimator = null
         isDemoTransitionRunning = false
+        textColorAnimator?.cancel()
+        textColorAnimator = null
+        lastPreviewColorTickMs = 0L
         super.onDetachedFromWindow()
     }
 
@@ -738,6 +836,8 @@ internal class LivePreviewStageView(
         topMatteTint: Int?,
         bottomMatteTint: Int?,
         orbColors: IntArray? = null,
+        vibrantHaloColor: Int? = null,
+        text3Colors: IntArray? = null,
         homePhoto: Bitmap?,
         altSharp: Bitmap? = null,
         altSoftBlurred: Bitmap? = null,
@@ -750,7 +850,9 @@ internal class LivePreviewStageView(
         altAverageColor: Int? = null,
         altTopMatteTint: Int? = null,
         altBottomMatteTint: Int? = null,
-        altOrbColors: IntArray? = null
+        altOrbColors: IntArray? = null,
+        altVibrantHaloColor: Int? = null,
+        altText3Colors: IntArray? = null
     ) {
         sharpCoverBitmap = sharp
         softBlurredCoverBitmap = softBlurred
@@ -764,6 +866,8 @@ internal class LivePreviewStageView(
         topMatteTintColor = topMatteTint
         bottomMatteTintColor = bottomMatteTint
         orbPaletteColors = orbColors
+        this.vibrantHaloColor = vibrantHaloColor
+        this.text3Colors = text3Colors
         customHomeBitmap = homePhoto
         altSharpCoverBitmap = altSharp
         altSoftBlurredCoverBitmap = altSoftBlurred
@@ -777,6 +881,8 @@ internal class LivePreviewStageView(
         altTopMatteTintColor = altTopMatteTint
         altBottomMatteTintColor = altBottomMatteTint
         altOrbPaletteColors = altOrbColors
+        this.altVibrantHaloColor = altVibrantHaloColor
+        this.altText3Colors = altText3Colors
         invalidate()
     }
 
@@ -890,6 +996,8 @@ internal class LivePreviewStageView(
         homeTopOffsetPercent: Int,
         lockBlurPercent: Int,
         homeBlurPercent: Int,
+        lockEdgeSoftnessPercent: Int = 35,
+        homeEdgeSoftnessPercent: Int = 35,
         bgToneBalancePercent: Int,
         progressiveFarBlur: Boolean,
         forceSquareCover: Boolean,
@@ -907,6 +1015,9 @@ internal class LivePreviewStageView(
         lockStaticFluidBg: Boolean,
         lockStaticBgStyle: Int,
         lockStaticFluidFrosted: Boolean,
+        homeCoverFluidBg: Boolean = false,
+        homeCoverBgStyle: Int = 0,
+        homeCoverFluidFrosted: Boolean = false,
         showTrackMetadata: Boolean,
         metadataScreenTarget: Int = 0,
         metadataLockVerticalPercent: Int = 78,
@@ -918,10 +1029,17 @@ internal class LivePreviewStageView(
         metadataAnimation: Int,
         metadataColorMode: Int,
         metadataCustomColor: Int,
+        metadataTextColorMode: Int = 0,
+        metadataTextColorSpeed: Int = 1,
+        metadataCustomColor1: Int = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_1,
+        metadataCustomColor2: Int = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_2,
+        metadataCustomColor3: Int = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_3,
+        metadataGlowMode: Int = 0,
         showSyncedLyrics: Boolean,
         lyricsScreenTarget: Int,
         lyricsLayoutLines: Int,
         lyricsSyncMode: Int,
+        lyricsSyllableAnim: Int = 0,
         lyricsLockVerticalPercent: Int,
         lyricsHomeVerticalPercent: Int,
         lyricsHideMetadata: Boolean,
@@ -931,6 +1049,12 @@ internal class LivePreviewStageView(
         lyricsFontStyle: Int = 0,
         lyricsColorMode: Int = 0,
         lyricsCustomColor: Int = Color.WHITE,
+        lyricsTextColorMode: Int = 0,
+        lyricsTextColorSpeed: Int = 1,
+        lyricsCustomColor1: Int = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_1,
+        lyricsCustomColor2: Int = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_2,
+        lyricsCustomColor3: Int = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_3,
+        lyricsGlowMode: Int = 0,
         homeBlurBrightnessPercent: Int,
         lockscreenOnlyMode: Boolean
     ) {
@@ -938,6 +1062,8 @@ internal class LivePreviewStageView(
         homeTopOffsetFrac = homeTopOffsetPercent.coerceIn(0, 60) / 100f
         lockBlurFrac = lockBlurPercent.coerceIn(20, 100) / 100f
         homeBlurFrac = homeBlurPercent.coerceIn(20, 100) / 100f
+        lockEdgeSoftnessFrac = lockEdgeSoftnessPercent.coerceIn(0, 100) / 100f
+        homeEdgeSoftnessFrac = homeEdgeSoftnessPercent.coerceIn(0, 100) / 100f
         bgToneBalanceFrac = bgToneBalancePercent.coerceIn(0, 100) / 100f
         progressiveFarBlurEnabled = progressiveFarBlur
         forceSquareCoverEnabled = forceSquareCover
@@ -955,6 +1081,9 @@ internal class LivePreviewStageView(
         this.lockStaticFluidBg = lockStaticFluidBg
         this.lockStaticBgStyle = lockStaticBgStyle.coerceIn(0, 3)
         this.lockStaticFluidFrosted = lockStaticFluidFrosted
+        this.homeCoverFluidBg = homeCoverFluidBg
+        this.homeCoverBgStyle = homeCoverBgStyle.coerceIn(0, 3)
+        this.homeCoverFluidFrosted = homeCoverFluidFrosted
         this.showTrackMetadata = showTrackMetadata
         this.metadataScreenTarget = metadataScreenTarget.coerceIn(0, 2)
         this.metadataLockVerticalFrac = metadataLockVerticalPercent.coerceIn(0, 100) / 100f
@@ -966,10 +1095,17 @@ internal class LivePreviewStageView(
         this.metadataAnimation = metadataAnimation.coerceIn(0, 2)
         this.metadataColorMode = metadataColorMode.coerceIn(0, 2)
         this.metadataCustomColor = metadataCustomColor
+        this.metadataTextColorMode = metadataTextColorMode.coerceIn(0, 3)
+        this.metadataTextColorSpeed = metadataTextColorSpeed.coerceIn(0, 3)
+        this.metadataCustomColor1 = metadataCustomColor1 or (0xFF shl 24)
+        this.metadataCustomColor2 = metadataCustomColor2 or (0xFF shl 24)
+        this.metadataCustomColor3 = metadataCustomColor3 or (0xFF shl 24)
+        this.metadataGlowMode = metadataGlowMode.coerceIn(0, 3)
         this.showSyncedLyrics = showSyncedLyrics
         this.lyricsScreenTarget = lyricsScreenTarget.coerceIn(0, 2)
         this.lyricsLayoutLines = lyricsLayoutLines.coerceIn(1, 3)
         this.lyricsSyncMode = lyricsSyncMode.coerceIn(0, 1)
+        this.lyricsSyllableAnim = lyricsSyllableAnim.coerceIn(0, 1)
         this.lyricsLockVerticalFrac = lyricsLockVerticalPercent.coerceIn(0, 100) / 100f
         this.lyricsHomeVerticalFrac = lyricsHomeVerticalPercent.coerceIn(0, 100) / 100f
         this.lyricsHideMetadata = lyricsHideMetadata
@@ -979,6 +1115,12 @@ internal class LivePreviewStageView(
         this.lyricsFontStyle = lyricsFontStyle.coerceIn(0, 6)
         this.lyricsColorMode = lyricsColorMode.coerceIn(0, 2)
         this.lyricsCustomColor = lyricsCustomColor
+        this.lyricsTextColorMode = lyricsTextColorMode.coerceIn(0, 3)
+        this.lyricsTextColorSpeed = lyricsTextColorSpeed.coerceIn(0, 3)
+        this.lyricsCustomColor1 = lyricsCustomColor1 or (0xFF shl 24)
+        this.lyricsCustomColor2 = lyricsCustomColor2 or (0xFF shl 24)
+        this.lyricsCustomColor3 = lyricsCustomColor3 or (0xFF shl 24)
+        this.lyricsGlowMode = lyricsGlowMode.coerceIn(0, 3)
         homeBlurBrightnessFrac = homeBlurBrightnessPercent.coerceIn(40, 100) / 100f
         this.lockscreenOnlyMode = lockscreenOnlyMode
         if (isDemoTransitionRunning) {
@@ -986,6 +1128,7 @@ internal class LivePreviewStageView(
             isDemoTransitionRunning = false
             demoProgress = 1f
         }
+        syncPreviewTextColorAnimator()
         invalidate()
     }
 
@@ -1813,15 +1956,27 @@ internal class LivePreviewStageView(
         val coverHeight = targetHeightRatio * ph
         val coverBottom = coverTop + coverHeight
 
-        val fadeBand = lerp(0.15f, 0.045f, activeExpansionFrac) * coverHeight
-        val bottomFadeBand = lerp(0.18f, 0.06f, activeExpansionFrac) * coverHeight
+        val activeEdgeSoftnessFrac = if (isHomePreview) homeEdgeSoftnessFrac else lockEdgeSoftnessFrac
+        fun computePreviewEdgeBand(baseBand: Float, maxBand: Float): Float {
+            val s = activeEdgeSoftnessFrac.coerceIn(0f, 1f)
+            return if (s <= 0.35f) {
+                lerp(0.002f, baseBand, s / 0.35f)
+            } else {
+                lerp(baseBand, max(baseBand, maxBand), (s - 0.35f) / 0.65f)
+            }
+        }
+        val baseTopBand = lerp(0.15f, 0.045f, activeExpansionFrac)
+        val baseBotBand = lerp(0.18f, 0.06f, activeExpansionFrac)
+        val fadeBand = computePreviewEdgeBand(baseTopBand, 0.25f) * coverHeight
+        val bottomFadeBand = computePreviewEdgeBand(baseBotBand, 0.25f) * coverHeight
 
-        val showLockFluidPreview = !isHomePreview && lockStaticFluidBg
-        val showLockFluidFrosted = showLockFluidPreview && lockStaticFluidFrosted
+        val showLockFluidPreview = if (isHomePreview) homeCoverFluidBg else lockStaticFluidBg
+        val activeCoverFluidStyle = if (isHomePreview) homeCoverBgStyle else lockStaticBgStyle
+        val showLockFluidFrosted = showLockFluidPreview && (if (isHomePreview) homeCoverFluidFrosted else lockStaticFluidFrosted)
         if (realSharp != null && !realSharp.isRecycled && realBlur != null && !realBlur.isRecycled) {
             drawReactiveBlurBackground(canvas, rect, activeBlurFrac, realSoftBlur, realBlur)
 
-            if (showLockFluidPreview && lockStaticBgStyle == 3) {
+            if (showLockFluidPreview && activeCoverFluidStyle == 3) {
                 // 3 — Orbes Pulsantes sobre #050506 (Screen Blend)
                 drawPulsingOrbsPreview(canvas, rect, activeOrbPalette)
             } else if (showLockFluidPreview) {
@@ -1849,7 +2004,7 @@ internal class LivePreviewStageView(
                     fillPaint.shader = null
                 }
 
-                when (lockStaticBgStyle) {
+                when (activeCoverFluidStyle) {
                     1 -> {
                         // 1 — Giro Suave (Diffuse Spin)
                         canvas.save()
@@ -1954,30 +2109,35 @@ internal class LivePreviewStageView(
             bitmapPaint.colorFilter = null
             drawBitmapCenterCrop(canvas, realSharp, dstRect, bitmapPaint)
 
-            val topFadeEndFrac = if (topOffset > 0.005f) (fadeBand / coverHeight).coerceIn(0.01f, 0.45f) else 0f
-            val bottomFadeStartFrac = if ((topOffset + targetHeightRatio) < 0.995f) {
-                (1f - (bottomFadeBand / coverHeight)).coerceIn(0.55f, 0.99f)
-            } else {
-                1f
-            }
+            val topFadeEndFrac = if (topOffset > 0.005f && activeEdgeSoftnessFrac > 0.005f) {
+                (fadeBand / coverHeight).coerceIn(0.004f, 0.45f)
+            } else 0f
+            val bottomFadeStartFrac = if ((topOffset + targetHeightRatio) < 0.995f && activeEdgeSoftnessFrac > 0.005f) {
+                (1f - (bottomFadeBand / coverHeight)).coerceIn(0.55f, 0.996f)
+            } else 1f
+            val midAlpha = if (activeEdgeSoftnessFrac > 0.35f) {
+                val tHigh = ((activeEdgeSoftnessFrac - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                (lerp(0.55f, 0.72f, tHigh) * 255f).toInt().coerceIn(0, 255)
+            } else 140
+            val midBlack = Color.argb(midAlpha, 0, 0, 0)
 
             val colors = when {
                 topFadeEndFrac > 0f && bottomFadeStartFrac < 1f ->
-                    intArrayOf(Color.TRANSPARENT, Color.BLACK, Color.BLACK, Color.TRANSPARENT)
+                    intArrayOf(Color.TRANSPARENT, midBlack, Color.BLACK, Color.BLACK, midBlack, Color.TRANSPARENT)
                 topFadeEndFrac > 0f ->
-                    intArrayOf(Color.TRANSPARENT, Color.BLACK, Color.BLACK)
+                    intArrayOf(Color.TRANSPARENT, midBlack, Color.BLACK, Color.BLACK)
                 bottomFadeStartFrac < 1f ->
-                    intArrayOf(Color.BLACK, Color.BLACK, Color.TRANSPARENT)
+                    intArrayOf(Color.BLACK, Color.BLACK, midBlack, Color.TRANSPARENT)
                 else ->
                     intArrayOf(Color.BLACK, Color.BLACK)
             }
             val positions = when {
                 topFadeEndFrac > 0f && bottomFadeStartFrac < 1f ->
-                    floatArrayOf(0f, topFadeEndFrac, bottomFadeStartFrac, 1f)
+                    floatArrayOf(0f, topFadeEndFrac * 0.48f, topFadeEndFrac, bottomFadeStartFrac, 1f - (1f - bottomFadeStartFrac) * 0.48f, 1f)
                 topFadeEndFrac > 0f ->
-                    floatArrayOf(0f, topFadeEndFrac, 1f)
+                    floatArrayOf(0f, topFadeEndFrac * 0.48f, topFadeEndFrac, 1f)
                 bottomFadeStartFrac < 1f ->
-                    floatArrayOf(0f, bottomFadeStartFrac, 1f)
+                    floatArrayOf(0f, bottomFadeStartFrac, 1f - (1f - bottomFadeStartFrac) * 0.48f, 1f)
                 else ->
                     floatArrayOf(0f, 1f)
             }
@@ -2016,7 +2176,7 @@ internal class LivePreviewStageView(
             canvas.drawRect(rect, fillPaint)
             fillPaint.shader = null
 
-            if (showLockFluidPreview && lockStaticBgStyle == 3) {
+            if (showLockFluidPreview && activeCoverFluidStyle == 3) {
                 drawPulsingOrbsPreview(canvas, rect, activeOrbPalette)
             } else if (showLockFluidPreview) {
                 val fbFluidAlphaScale = (0.38f + 0.24f * blurSoftness + if (showLockFluidFrosted) 0.10f else 0f).coerceIn(0.32f, 0.76f)
@@ -2039,7 +2199,7 @@ internal class LivePreviewStageView(
                 val fb1 = if (useAlt) Color.parseColor("#FF7A59") else Color.parseColor("#5C7AEA")
                 val fb2 = if (useAlt) Color.parseColor("#2EC4B6") else Color.parseColor("#F2789F")
                 val fb3 = if (useAlt) Color.parseColor("#E83E8C") else Color.parseColor("#A66CFF")
-                when (lockStaticBgStyle) {
+                when (activeCoverFluidStyle) {
                     1 -> {
                         drawFallbackFluidBlob(0.32f, 0.20f, 0.64f, fb1, 195)
                         drawFallbackFluidBlob(0.68f, 0.80f, 0.64f, fb2, 195)
@@ -2114,14 +2274,14 @@ internal class LivePreviewStageView(
             }
             canvas.restore()
 
-            if (topOffset > 0.005f) {
+            if (topOffset > 0.005f && activeEdgeSoftnessFrac > 0.005f) {
                 fillPaint.shader = LinearGradient(
                     px, coverTop - 1f, px, coverTop + fadeBand,
                     topBg, Color.TRANSPARENT, Shader.TileMode.CLAMP
                 )
                 canvas.drawRect(px, coverTop - 1f, px + pw, coverTop + fadeBand, fillPaint)
             }
-            if ((topOffset + targetHeightRatio) < 0.995f) {
+            if ((topOffset + targetHeightRatio) < 0.995f && activeEdgeSoftnessFrac > 0.005f) {
                 fillPaint.shader = LinearGradient(
                     px, coverBottom - bottomFadeBand, px, coverBottom + 1f,
                     Color.TRANSPARENT, botBg, Shader.TileMode.CLAMP
@@ -2198,6 +2358,51 @@ internal class LivePreviewStageView(
             .setMaxLines(maxLines)
             .setEllipsize(TextUtils.TruncateAt.END)
             .build()
+    }
+
+    private fun samplePreviewTextGradientColor(
+        normX: Float,
+        mode: Int,
+        phase: Float,
+        c0: Int,
+        c1: Int,
+        c2: Int,
+        alpha: Int
+    ): Int {
+        val raw = normX * 0.85f - phase * 0.32f
+        val f = raw - kotlin.math.floor(raw.toDouble()).toFloat()
+        val rgb = if (mode == 1) {
+            Color.HSVToColor(floatArrayOf((f * 360f) % 360f, 0.78f, 1.0f))
+        } else {
+            val p = f * 3f
+            when {
+                p < 1f -> mixRgb(c0, c1, smoothstep(0f, 1f, p))
+                p < 2f -> mixRgb(c1, c2, smoothstep(0f, 1f, p - 1f))
+                else -> mixRgb(c2, c0, smoothstep(0f, 1f, p - 2f))
+            }
+        }
+        return Color.argb(alpha.coerceIn(0, 255), Color.red(rgb), Color.green(rgb), Color.blue(rgb))
+    }
+
+    private fun buildPreviewAnimatedTextShader(
+        spanWidth: Float,
+        mode: Int,
+        phase: Float,
+        c0: Int,
+        c1: Int,
+        c2: Int,
+        alpha: Int
+    ): Shader? {
+        if (mode == 0 || spanWidth <= 1f) return null
+        val stops = 7
+        val colors = IntArray(stops)
+        val positions = FloatArray(stops)
+        for (i in 0 until stops) {
+            val frac = i.toFloat() / (stops - 1).toFloat()
+            positions[i] = frac
+            colors[i] = samplePreviewTextGradientColor(frac, mode, phase, c0, c1, c2, alpha)
+        }
+        return LinearGradient(0f, 0f, spanWidth, 0f, colors, positions, Shader.TileMode.CLAMP)
     }
 
     private fun drawPreviewTrackMetadata(
@@ -2296,47 +2501,68 @@ internal class LivePreviewStageView(
             else -> px + sideMargin + (availWidth - boxWidthPx) * 0.5f
         }
 
-        val previewAccentBase = when (metadataColorMode) {
-            1 -> {
-                val dom = (if (useAlt) altDominantAlbumColor else dominantAlbumColor)
-                    ?: if (useAlt) Color.parseColor("#FF8C6B") else Color.parseColor("#9AB6FF")
-                ArtworkFetcher.boostColorReadabilityHsl(dom, 0.82f)
+        val activeCover3 = (if (useAlt) altText3Colors else text3Colors)
+            ?: if (useAlt) {
+                intArrayOf(Color.parseColor("#FF8C6B"), Color.parseColor("#FF66B2"), Color.parseColor("#6CF0E4"))
+            } else {
+                intArrayOf(Color.parseColor("#8FA8FF"), Color.parseColor("#C896FF"), Color.parseColor("#FF9CC2"))
             }
-            2 -> metadataCustomColor
-            else -> Color.WHITE
-        }
-        val titleRgb = previewAccentBase
-        val artistRgb = if (metadataColorMode == 1) mixRgb(previewAccentBase, Color.WHITE, 0.16f) else previewAccentBase
-        val albumRgb = if (metadataColorMode == 1) mixRgb(previewAccentBase, Color.WHITE, 0.28f) else previewAccentBase
-        val artistBaseAlpha = if (metadataColorMode == 0) 217f else 224f
-        val albumBaseAlpha = if (metadataColorMode == 0) 166f else 179f
 
-        val shadowR = 1.6f * density
-        val shadowDy = 0.6f * density
+        val shadowR = if (metadataGlowMode != 0) 0.65f * density else 1.6f * density
+        val shadowDy = if (metadataGlowMode != 0) 0.30f * density else 0.6f * density
         val shadowCol = Color.argb((195f * safeAlpha).toInt().coerceIn(0, 255), 0, 0, 0)
+
+        val effMetaPhase = if (metadataTextColorSpeed == BlurVideoWallpaperService.TEXT_COLOR_SPEED_STATIC) 0f else previewMetaColorPhase
+        val metaShaderTitle = buildPreviewAnimatedTextShader(
+            spanWidth = boxWidthPx.toFloat(),
+            mode = metadataTextColorMode,
+            phase = effMetaPhase,
+            c0 = if (metadataTextColorMode == 3) activeCover3[0] else metadataCustomColor1,
+            c1 = if (metadataTextColorMode == 3) activeCover3[1] else metadataCustomColor2,
+            c2 = if (metadataTextColorMode == 3) activeCover3[2] else metadataCustomColor3,
+            alpha = (255f * safeAlpha).toInt().coerceIn(0, 255)
+        )
+        val metaShaderArtist = buildPreviewAnimatedTextShader(
+            spanWidth = boxWidthPx.toFloat(),
+            mode = metadataTextColorMode,
+            phase = effMetaPhase + 0.25f,
+            c0 = if (metadataTextColorMode == 3) activeCover3[0] else metadataCustomColor1,
+            c1 = if (metadataTextColorMode == 3) activeCover3[1] else metadataCustomColor2,
+            c2 = if (metadataTextColorMode == 3) activeCover3[2] else metadataCustomColor3,
+            alpha = (224f * safeAlpha).toInt().coerceIn(0, 255)
+        )
+        val metaShaderAlbum = buildPreviewAnimatedTextShader(
+            spanWidth = boxWidthPx.toFloat(),
+            mode = metadataTextColorMode,
+            phase = effMetaPhase + 0.50f,
+            c0 = if (metadataTextColorMode == 3) activeCover3[0] else metadataCustomColor1,
+            c1 = if (metadataTextColorMode == 3) activeCover3[1] else metadataCustomColor2,
+            c2 = if (metadataTextColorMode == 3) activeCover3[2] else metadataCustomColor3,
+            alpha = (176f * safeAlpha).toInt().coerceIn(0, 255)
+        )
 
         metaTitlePaint.typeface = resolvedTitleTf
         metaTitlePaint.letterSpacing = resolvedSpacing
         metaTitlePaint.textSize = titleSize
         metaTitlePaint.textAlign = Paint.Align.LEFT
-        metaTitlePaint.shader = null
-        metaTitlePaint.color = Color.argb((255f * safeAlpha).toInt().coerceIn(0, 255), Color.red(titleRgb), Color.green(titleRgb), Color.blue(titleRgb))
+        metaTitlePaint.shader = metaShaderTitle
+        metaTitlePaint.color = Color.argb((255f * safeAlpha).toInt().coerceIn(0, 255), 255, 255, 255)
         metaTitlePaint.setShadowLayer(shadowR, 0f, shadowDy, shadowCol)
 
         metaArtistPaint.typeface = resolvedBodyTf
         metaArtistPaint.letterSpacing = resolvedSpacing
         metaArtistPaint.textSize = artistSize
         metaArtistPaint.textAlign = Paint.Align.LEFT
-        metaArtistPaint.shader = null
-        metaArtistPaint.color = Color.argb((artistBaseAlpha * safeAlpha).toInt().coerceIn(0, 255), Color.red(artistRgb), Color.green(artistRgb), Color.blue(artistRgb))
+        metaArtistPaint.shader = metaShaderArtist
+        metaArtistPaint.color = Color.argb((217f * safeAlpha).toInt().coerceIn(0, 255), 255, 255, 255)
         metaArtistPaint.setShadowLayer(shadowR, 0f, shadowDy, shadowCol)
 
         metaAlbumPaint.typeface = resolvedBodyTf
         metaAlbumPaint.letterSpacing = resolvedSpacing
         metaAlbumPaint.textSize = albumSize
         metaAlbumPaint.textAlign = Paint.Align.LEFT
-        metaAlbumPaint.shader = null
-        metaAlbumPaint.color = Color.argb((albumBaseAlpha * safeAlpha).toInt().coerceIn(0, 255), Color.red(albumRgb), Color.green(albumRgb), Color.blue(albumRgb))
+        metaAlbumPaint.shader = metaShaderAlbum
+        metaAlbumPaint.color = Color.argb((166f * safeAlpha).toInt().coerceIn(0, 255), 255, 255, 255)
         metaAlbumPaint.setShadowLayer(shadowR, 0f, shadowDy, shadowCol)
 
         val titleMaxLines = if (metadataWidthPercent <= 65) 3 else 2
@@ -2351,18 +2577,67 @@ internal class LivePreviewStageView(
         val maxTop = (ph * 0.94f - totalBlockH).coerceAtLeast(minTop)
         var curY = py + minTop + (maxTop - minTop) * metaVFrac + ph * offsetYFrac
 
+        val rawMetaHalo = (if (useAlt) altVibrantHaloColor else vibrantHaloColor)
+            ?: (if (useAlt) altDominantAlbumColor else dominantAlbumColor)
+            ?: if (useAlt) Color.parseColor("#FF6B57") else Color.parseColor("#6D8BFF")
+        val isMetaMono = BlurVideoWallpaperService.isHaloColorMonochrome(rawMetaHalo)
+        val metaMonoAtten = if (isMetaMono) 0.50f else 1.0f
+        val activeHaloRgb = BlurVideoWallpaperService.clampVibrantHaloColor(rawMetaHalo, metadataGlowMode.coerceAtLeast(1))
+
+        fun drawPreviewGlowBehind(
+            textStr: String,
+            refPaint: TextPaint,
+            maxLines: Int,
+            yPos: Float,
+            strengthScale: Float
+        ) {
+            if (metadataGlowMode == 0 || textStr.isEmpty()) return
+            val hr = Color.red(activeHaloRgb)
+            val hg = Color.green(activeHaloRgb)
+            val hb = Color.blue(activeHaloRgb)
+            val (outerDp, coreDp, baseOuterA, baseCoreA) = when (metadataGlowMode) {
+                1 -> floatArrayOf(2.6f, 1.1f, 118f, 105f)
+                2 -> floatArrayOf(3.8f, 1.5f, 152f, 135f)
+                else -> floatArrayOf(5.0f, 1.9f, 186f, 165f)
+            }
+            val outerR = (outerDp * density * strengthScale).coerceAtLeast(1f)
+            val coreR = (coreDp * density * strengthScale).coerceAtLeast(0.75f)
+            val outerA = (baseOuterA * strengthScale * safeAlpha * metaMonoAtten).toInt().coerceIn(0, 225)
+            val coreA = (baseCoreA * strengthScale * safeAlpha * metaMonoAtten).toInt().coerceIn(0, 210)
+
+            val gp = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                textSize = refPaint.textSize
+                typeface = refPaint.typeface
+                letterSpacing = refPaint.letterSpacing
+                color = Color.argb(outerA, hr, hg, hb)
+                maskFilter = BlurMaskFilter(outerR, BlurMaskFilter.Blur.NORMAL)
+            }
+            val outerL = buildPreviewStaticLayout(textStr, gp, boxWidthPx, alignment, maxLines)
+            canvas.save()
+            canvas.translate(boxLeftX, yPos)
+            outerL.draw(canvas)
+            gp.color = Color.argb(coreA, hr, hg, hb)
+            gp.maskFilter = BlurMaskFilter(coreR, BlurMaskFilter.Blur.NORMAL)
+            val coreL = buildPreviewStaticLayout(textStr, gp, boxWidthPx, alignment, maxLines)
+            coreL.draw(canvas)
+            canvas.restore()
+        }
+
+        drawPreviewGlowBehind(titleText, metaTitlePaint, titleMaxLines, curY, 1.0f)
         canvas.save()
         canvas.translate(boxLeftX, curY)
         titleLayout.draw(canvas)
         canvas.restore()
         curY += titleLayout.height + lineGap1
 
+        drawPreviewGlowBehind(artistText, metaArtistPaint, artistMaxLines, curY, 0.80f)
         canvas.save()
         canvas.translate(boxLeftX, curY)
         artistLayout.draw(canvas)
         canvas.restore()
         curY += artistLayout.height + lineGap2
 
+        drawPreviewGlowBehind(albumText, metaAlbumPaint, 1, curY, 0.68f)
         canvas.save()
         canvas.translate(boxLeftX, curY)
         albumLayout.draw(canvas)
@@ -2479,21 +2754,22 @@ internal class LivePreviewStageView(
         val activeMaxLines = if (lyricsWidthPercent <= 70) 3 else 2
         val secondaryMaxLines = if (lyricsWidthPercent <= 70 && lyricsLayoutLines <= 2) 2 else 1
 
-        val baseRgb = when (lyricsColorMode) {
-            1 -> {
-                val dom = (if (useAlt) altDominantAlbumColor else dominantAlbumColor)
-                    ?: if (useAlt) Color.parseColor("#FF8C6B") else Color.parseColor("#9AB6FF")
-                ArtworkFetcher.boostColorReadabilityHsl(dom, 0.82f)
+        val activeCover3 = (if (useAlt) altText3Colors else text3Colors)
+            ?: if (useAlt) {
+                intArrayOf(Color.parseColor("#FF8C6B"), Color.parseColor("#FF66B2"), Color.parseColor("#6CF0E4"))
+            } else {
+                intArrayOf(Color.parseColor("#8FA8FF"), Color.parseColor("#C896FF"), Color.parseColor("#FF9CC2"))
             }
-            2 -> lyricsCustomColor
-            else -> Color.WHITE
-        }
-        val br = Color.red(baseRgb)
-        val bg = Color.green(baseRgb)
-        val bb = Color.blue(baseRgb)
+        val lyrC0 = if (lyricsTextColorMode == 3) activeCover3[0] else lyricsCustomColor1
+        val lyrC1 = if (lyricsTextColorMode == 3) activeCover3[1] else lyricsCustomColor2
+        val lyrC2 = if (lyricsTextColorMode == 3) activeCover3[2] else lyricsCustomColor3
 
-        val shadowR = 1.6f * density
-        val shadowDy = 0.6f * density
+        val br = 255
+        val bg = 255
+        val bb = 255
+
+        val shadowR = if (lyricsGlowMode != 0) 0.65f * density else 1.6f * density
+        val shadowDy = if (lyricsGlowMode != 0) 0.30f * density else 0.6f * density
         val hasPrev = (lyricsLayoutLines == 3)
         val hasNext = (lyricsLayoutLines >= 2)
 
@@ -2509,8 +2785,13 @@ internal class LivePreviewStageView(
         metaTitlePaint.letterSpacing = resolvedSpacing
         metaTitlePaint.textSize = activeSize
         metaTitlePaint.textAlign = Paint.Align.LEFT
-        metaTitlePaint.shader = null
-        metaTitlePaint.color = if (lyricsSyncMode == 1) Color.argb(107, br, bg, bb) else Color.argb(255, br, bg, bb)
+        val effLyricsPhase = if (lyricsTextColorSpeed == BlurVideoWallpaperService.TEXT_COLOR_SPEED_STATIC) 0f else previewLyricsColorPhase
+        metaTitlePaint.shader = if (lyricsSyncMode == 0) {
+            buildPreviewAnimatedTextShader(boxWidthPx.toFloat(), lyricsTextColorMode, effLyricsPhase, lyrC0, lyrC1, lyrC2, 255)
+        } else {
+            null
+        }
+        metaTitlePaint.color = if (lyricsSyncMode == 1) Color.argb(90, br, bg, bb) else Color.argb(255, br, bg, bb)
         metaTitlePaint.setShadowLayer(shadowR, 0f, shadowDy, Color.argb(195, 0, 0, 0))
 
         metaArtistPaint.typeface = resolvedBodyTf
@@ -2518,7 +2799,7 @@ internal class LivePreviewStageView(
         metaArtistPaint.textSize = secSize
         metaArtistPaint.textAlign = Paint.Align.LEFT
         metaArtistPaint.shader = null
-        metaArtistPaint.color = Color.argb(115, br, bg, bb)
+        metaArtistPaint.color = Color.argb(110, br, bg, bb)
         metaArtistPaint.setShadowLayer(shadowR, 0f, shadowDy, Color.argb(160, 0, 0, 0))
 
         val showPreviewBgVocal = (lyricsSyncMode == 1 && lyricsLayoutLines >= 2)
@@ -2527,6 +2808,7 @@ internal class LivePreviewStageView(
         val bgVocalPaint = if (showPreviewBgVocal) {
             TextPaint(metaArtistPaint).apply {
                 textSize = activeSize * 0.78f
+                shader = buildPreviewAnimatedTextShader(boxWidthPx.toFloat(), lyricsTextColorMode, effLyricsPhase + 0.3f, lyrC0, lyrC1, lyrC2, 185)
                 color = Color.argb(178, br, bg, bb)
                 setShadowLayer(shadowR, 0f, shadowDy, Color.argb(165, 0, 0, 0))
             }
@@ -2556,21 +2838,207 @@ internal class LivePreviewStageView(
             curY += prevLayout.height + lineGap
         }
 
+        val rawLyrHalo = (if (useAlt) altVibrantHaloColor else vibrantHaloColor)
+            ?: (if (useAlt) altDominantAlbumColor else dominantAlbumColor)
+            ?: if (useAlt) Color.parseColor("#FF6B57") else Color.parseColor("#6D8BFF")
+        val isLyrMono = BlurVideoWallpaperService.isHaloColorMonochrome(rawLyrHalo)
+        val lyrMonoAtten = if (isLyrMono) 0.50f else 1.0f
+        val activeHaloRgb = BlurVideoWallpaperService.clampVibrantHaloColor(rawLyrHalo, lyricsGlowMode.coerceAtLeast(1))
+        val hr = Color.red(activeHaloRgb)
+        val hg = Color.green(activeHaloRgb)
+        val hb = Color.blue(activeHaloRgb)
+
+        fun drawPreviewLyricsGlowPass(
+            textStr: String,
+            refPaint: TextPaint,
+            maxLines: Int,
+            strengthScale: Float
+        ) {
+            if (lyricsGlowMode == 0 || textStr.isEmpty()) return
+            val (outerDp, coreDp, baseOuterA, baseCoreA) = when (lyricsGlowMode) {
+                1 -> floatArrayOf(2.6f, 1.1f, 118f, 105f)
+                2 -> floatArrayOf(3.8f, 1.5f, 152f, 135f)
+                else -> floatArrayOf(5.0f, 1.9f, 186f, 165f)
+            }
+            val outerR = (outerDp * density * strengthScale).coerceAtLeast(1f)
+            val coreR = (coreDp * density * strengthScale).coerceAtLeast(0.75f)
+            val outerA = (baseOuterA * strengthScale * lyrMonoAtten).toInt().coerceIn(0, 225)
+            val coreA = (baseCoreA * strengthScale * lyrMonoAtten).toInt().coerceIn(0, 210)
+            val gp = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                textSize = refPaint.textSize
+                typeface = refPaint.typeface
+                letterSpacing = refPaint.letterSpacing
+                color = Color.argb(outerA, hr, hg, hb)
+                maskFilter = BlurMaskFilter(outerR, BlurMaskFilter.Blur.NORMAL)
+            }
+            buildPreviewStaticLayout(textStr, gp, boxWidthPx, alignment, maxLines).draw(canvas)
+            gp.color = Color.argb(coreA, hr, hg, hb)
+            gp.maskFilter = BlurMaskFilter(coreR, BlurMaskFilter.Blur.NORMAL)
+            buildPreviewStaticLayout(textStr, gp, boxWidthPx, alignment, maxLines).draw(canvas)
+        }
+
+        fun drawPreviewSmoothRevealedGlow(clampedSung: Float, feather: Float, clipLeft: Float, clipRight: Float) {
+            if (lyricsGlowMode == 0 || clampedSung <= 0.01f) return
+            val glowPad = 12f * density
+            val lastRow = activeLayout.lineCount - 1
+            for (row in 0 until activeLayout.lineCount) {
+                val rowStart = activeLayout.getLineStart(row)
+                val rowEnd = activeLayout.getLineEnd(row)
+                if (clampedSung <= rowStart.toFloat()) break
+                val gTop = if (row == 0) -glowPad else activeLayout.getLineTop(row).toFloat()
+                val nextRowSung = (row + 1 < activeLayout.lineCount) && (clampedSung > activeLayout.getLineStart(row + 1).toFloat())
+                val gBot = if (row == lastRow) {
+                    activeLayout.height.toFloat() + glowPad
+                } else if (!nextRowSung) {
+                    activeLayout.getLineBottom(row).toFloat() + glowPad * 0.55f
+                } else {
+                    activeLayout.getLineBottom(row).toFloat()
+                }
+                if (clampedSung >= rowEnd.toFloat()) {
+                    if (!nextRowSung && row < lastRow) {
+                        val layerId = canvas.saveLayer(clipLeft, gTop, clipRight, gBot, null)
+                        drawPreviewLyricsGlowPass(activeText, metaTitlePaint, activeMaxLines, 1.0f)
+                        maskPaint.shader = LinearGradient(
+                            0f, activeLayout.getLineBottom(row).toFloat() - 2f, 0f, gBot,
+                            Color.BLACK, Color.TRANSPARENT, Shader.TileMode.CLAMP
+                        )
+                        canvas.drawRect(clipLeft, gTop, clipRight, gBot, maskPaint)
+                        maskPaint.shader = null
+                        canvas.restoreToCount(layerId)
+                    } else {
+                        canvas.save()
+                        canvas.clipRect(clipLeft, gTop, clipRight, gBot)
+                        drawPreviewLyricsGlowPass(activeText, metaTitlePaint, activeMaxLines, 1.0f)
+                        canvas.restore()
+                    }
+                } else {
+                    val wholeIdx = clampedSung.toInt().coerceIn(rowStart, (rowEnd - 1).coerceAtLeast(rowStart))
+                    val frac = (clampedSung - wholeIdx.toFloat()).coerceIn(0f, 1f)
+                    val x0 = activeLayout.getPrimaryHorizontal(wholeIdx)
+                    val nextIdx = (wholeIdx + 1).coerceAtMost(activeText.length)
+                    val x1 = if (nextIdx < rowEnd) activeLayout.getPrimaryHorizontal(nextIdx) else activeLayout.getLineRight(row)
+                    val splitX = x0 + (x1 - x0) * frac
+                    val layerId = canvas.saveLayer(clipLeft, gTop, clipRight, gBot, null)
+                    drawPreviewLyricsGlowPass(activeText, metaTitlePaint, activeMaxLines, 1.0f)
+                    maskPaint.shader = LinearGradient(
+                        splitX - feather * 1.4f, 0f, splitX + feather * 0.65f, 0f,
+                        Color.BLACK, Color.TRANSPARENT, Shader.TileMode.CLAMP
+                    )
+                    canvas.drawRect(clipLeft, gTop, clipRight, gBot, maskPaint)
+                    maskPaint.shader = null
+                    canvas.restoreToCount(layerId)
+                    break
+                }
+            }
+        }
+
         canvas.save()
         canvas.translate(boxLeftX, curY)
-        activeLayout.draw(canvas)
-        if (lyricsSyncMode == 1 && activeText.isNotEmpty()) {
+        if (lyricsSyncMode == 1 && lyricsSyllableAnim == 1 && activeText.isNotEmpty()) {
+            // Demonstração visual de "Onda com zoom": futuras palavras em cinza (~32%) e 0.90x + onda letra por letra
+            val waveHeadIdx = (activeText.length * 0.64f).toInt().coerceIn(4, activeText.length)
+            val waveWindow = 5
+            val feather = (8f * density).coerceAtLeast(3f)
+            val clipLeft = -(boxLeftX - px)
+            val clipRight = boxWidthPx + sideMargin
+            drawPreviewSmoothRevealedGlow(waveHeadIdx.toFloat(), feather, clipLeft, clipRight)
+
+            val fm = metaTitlePaint.fontMetrics
+            val glyphPaint = TextPaint(metaTitlePaint).apply {
+                shader = null
+            }
+            val breakIter = BreakIterator.getCharacterInstance(locale)
+            val spanW = boxWidthPx.toFloat().coerceAtLeast(1f)
+            for (row in 0 until activeLayout.lineCount) {
+                val rowStart = activeLayout.getLineStart(row)
+                val rowEnd = activeLayout.getLineEnd(row)
+                val rowText = activeText.substring(rowStart, rowEnd)
+                val lineLeft = activeLayout.getLineLeft(row)
+                val baselineY = activeLayout.getLineBaseline(row).toFloat()
+                val pivotY = baselineY + (fm.ascent + fm.descent) * 0.42f
+                breakIter.setText(rowText)
+                var s = breakIter.first()
+                var e = breakIter.next()
+                while (e != BreakIterator.DONE) {
+                    val gIdx = rowStart + s
+                    val gStr = rowText.substring(s, e)
+                    if (gStr.isNotBlank()) {
+                        val prefixW = if (s > 0) metaTitlePaint.measureText(rowText, 0, s) else 0f
+                        val nextW = metaTitlePaint.measureText(rowText, 0, e)
+                        val gx = lineLeft + prefixW
+                        val adv = (nextW - prefixW).coerceAtLeast(1f)
+                        val pxCenter = gx + adv * 0.5f
+
+                        if (gIdx >= waveHeadIdx) {
+                            // Próximas palavras em cinza suave (~32%) e escala 0.90x
+                            glyphPaint.color = Color.argb(82, 216, 220, 228)
+                            glyphPaint.setShadowLayer(shadowR, 0f, shadowDy, Color.argb(88, 0, 0, 0))
+                            canvas.save()
+                            canvas.scale(0.90f, 0.90f, pxCenter, pivotY)
+                            canvas.drawText(gStr, gx, baselineY, glyphPaint)
+                            canvas.restore()
+                        } else {
+                            val distFromHead = waveHeadIdx - 1 - gIdx
+                            val u = if (distFromHead >= waveWindow) 1f else ((distFromHead + 1).toFloat() / (waveWindow + 1).toFloat()).coerceIn(0.18f, 1f)
+                            val aLin = (u / 0.55f).coerceIn(0f, 1f)
+                            val alphaEase = aLin * aLin * (3f - 2f * aLin)
+                            val alphaFrac = 0.32f + 0.68f * alphaEase
+                            val scaleG = if (u < 0.52f) {
+                                0.90f + (1.10f - 0.90f) * (u / 0.52f)
+                            } else {
+                                1.10f + (1.0f - 1.10f) * ((u - 0.52f) / 0.48f)
+                            }
+                            val invU = 1f - u
+                            val dyG = invU * invU * (activeSize * 0.11f)
+                            val gAlpha = (255f * alphaFrac).toInt().coerceIn(0, 255)
+                            val activeGlyphColor = if (lyricsTextColorMode != 0) {
+                                samplePreviewTextGradientColor(
+                                    (pxCenter / spanW).coerceIn(0f, 1f),
+                                    lyricsTextColorMode,
+                                    effLyricsPhase,
+                                    lyrC0,
+                                    lyrC1,
+                                    lyrC2,
+                                    gAlpha
+                                )
+                            } else {
+                                Color.argb(gAlpha, br, bg, bb)
+                            }
+                            glyphPaint.color = activeGlyphColor
+                            glyphPaint.setShadowLayer(shadowR, 0f, shadowDy, Color.argb((190f * alphaFrac).toInt().coerceIn(0, 255), 0, 0, 0))
+                            canvas.save()
+                            canvas.translate(0f, dyG)
+                            canvas.scale(scaleG, scaleG, pxCenter, pivotY)
+                            canvas.drawText(gStr, gx, baselineY, glyphPaint)
+                            canvas.restore()
+                        }
+                    }
+                    s = e
+                    e = breakIter.next()
+                }
+            }
+        } else if (lyricsSyncMode == 1 && activeText.isNotEmpty()) {
             // Simula karaokê sílaba-a-sílaba por linha (~62% do verso ativo cantado)
             val fullColor = Color.argb(255, br, bg, bb)
-            val transparentColor = Color.argb(0, br, bg, bb)
-            val sungPaint = TextPaint(metaTitlePaint).apply {
-                color = fullColor
-                setShadowLayer(shadowR, 0f, shadowDy, Color.argb(175, 0, 0, 0))
-            }
             val clampedSung = (activeText.length * 0.62f).coerceIn(0f, activeText.length.toFloat())
             val feather = (8f * density).coerceAtLeast(3f)
             val clipLeft = -(boxLeftX - px)
             val clipRight = boxWidthPx + sideMargin
+
+            // Halo colorido contínuo e suave atrás apenas do trecho já cantado
+            drawPreviewSmoothRevealedGlow(clampedSung, feather, clipLeft, clipRight)
+
+            activeLayout.draw(canvas)
+
+            val sungShaderFull = buildPreviewAnimatedTextShader(boxWidthPx.toFloat(), lyricsTextColorMode, effLyricsPhase, lyrC0, lyrC1, lyrC2, 255)
+            val sungPaint = TextPaint(metaTitlePaint).apply {
+                color = fullColor
+                if (lyricsGlowMode != 0) {
+                    clearShadowLayer()
+                } else {
+                    setShadowLayer(shadowR, 0f, shadowDy, Color.argb(175, 0, 0, 0))
+                }
+            }
             for (row in 0 until activeLayout.lineCount) {
                 val rowStart = activeLayout.getLineStart(row)
                 val rowEnd = activeLayout.getLineEnd(row)
@@ -2578,7 +3046,7 @@ internal class LivePreviewStageView(
                 val rowTop = activeLayout.getLineTop(row).toFloat() - 2f
                 val rowBot = activeLayout.getLineBottom(row).toFloat() + 2f
                 if (clampedSung >= rowEnd.toFloat()) {
-                    sungPaint.shader = null
+                    sungPaint.shader = sungShaderFull
                     val fullRowLayout = buildPreviewStaticLayout(activeText, sungPaint, boxWidthPx, alignment, activeMaxLines)
                     canvas.save()
                     canvas.clipRect(clipLeft, rowTop, clipRight, rowBot)
@@ -2591,25 +3059,31 @@ internal class LivePreviewStageView(
                     val nextIdx = (wholeIdx + 1).coerceAtMost(activeText.length)
                     val x1 = if (nextIdx < rowEnd) activeLayout.getPrimaryHorizontal(nextIdx) else activeLayout.getLineRight(row)
                     val splitX = x0 + (x1 - x0) * frac
-                    sungPaint.shader = LinearGradient(
-                        splitX - feather, 0f, splitX + feather * 0.35f, 0f,
-                        fullColor, transparentColor, Shader.TileMode.CLAMP
-                    )
+                    val sweepLayerId = canvas.saveLayer(clipLeft, rowTop, clipRight, rowBot, null)
+                    sungPaint.shader = sungShaderFull
                     val sweepLayout = buildPreviewStaticLayout(activeText, sungPaint, boxWidthPx, alignment, activeMaxLines)
-                    canvas.save()
-                    canvas.clipRect(clipLeft, rowTop, clipRight, rowBot)
                     sweepLayout.draw(canvas)
-                    canvas.restore()
+                    maskPaint.shader = LinearGradient(
+                        splitX - feather, 0f, splitX + feather * 0.35f, 0f,
+                        Color.BLACK, Color.TRANSPARENT, Shader.TileMode.CLAMP
+                    )
+                    canvas.drawRect(clipLeft, rowTop, clipRight, rowBot, maskPaint)
+                    maskPaint.shader = null
+                    canvas.restoreToCount(sweepLayerId)
                     break
                 }
             }
+        } else {
+            drawPreviewLyricsGlowPass(activeText, metaTitlePaint, activeMaxLines, 1.0f)
+            activeLayout.draw(canvas)
         }
         canvas.restore()
         curY += activeLayout.height
-        if (bgVocalLayout != null) {
+        if (bgVocalLayout != null && bgVocalPaint != null) {
             curY += bgGap
             canvas.save()
             canvas.translate(boxLeftX, curY)
+            drawPreviewLyricsGlowPass(bgVocalText, bgVocalPaint, 1, 0.72f)
             bgVocalLayout.draw(canvas)
             canvas.restore()
             curY += bgVocalLayout.height

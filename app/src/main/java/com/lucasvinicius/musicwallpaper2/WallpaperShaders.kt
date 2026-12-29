@@ -143,6 +143,7 @@ uniform float uBgToneBalance;
 uniform int uProgressiveFarBlur;
 uniform int uForceSquare;
 uniform float uCoverExpansion;
+uniform float uEdgeSoftness;
 uniform float uCoverDim;
 uniform int uClockGradient;
 uniform int uBottomGradient;
@@ -153,7 +154,7 @@ uniform float uHomeAlpha;
 uniform int uHomeUseBlur;
 uniform int uHomeBlurStyle;
 uniform int uHomeFluidFrosted;
-uniform int uLockStaticFluid;
+uniform float uCoverFluidMix;
 uniform int uLockStaticBgStyle;
 uniform int uLockStaticFluidFrosted;
 uniform float uHomeFluidTime;
@@ -173,15 +174,72 @@ uniform int uShowMetadata;
 uniform vec2 uMetadataUvBounds;
 uniform float uMetadataAlpha;
 uniform float uMetadataOffsetY;
+uniform int uMetaColorAnimMode;
+uniform float uMetaColorTime;
+uniform vec3 uMetaColor0;
+uniform vec3 uMetaColor1;
+uniform vec3 uMetaColor2;
 uniform int uShowLyrics;
 uniform vec2 uLyricsUvBounds;
 uniform float uLyricsAlpha;
+uniform int uLyricsColorAnimMode;
+uniform float uLyricsColorTime;
+uniform vec3 uLyricsColor0;
+uniform vec3 uLyricsColor1;
+uniform vec3 uLyricsColor2;
 
 const bool STRETCH_1X1_VERTICALLY = false;
 
 float interleavedGradientNoise(vec2 fragCoord) {
 vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
 return fract(magic.z * fract(dot(fragCoord, magic.xy)));
+}
+
+vec3 textHsv2rgb(vec3 c) {
+    vec3 p = abs(fract(c.xxx + vec3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
+    return c.z * mix(vec3(1.0), clamp(p - 1.0, 0.0, 1.0), c.y);
+}
+
+vec3 sampleAnimatedTextGradient(vec2 uv, int mode, float t, vec3 c0, vec3 c1, vec3 c2) {
+    float wave = uv.x * 0.85 + uv.y * 0.22 - t * 0.32;
+    if (mode == 1) {
+        return textHsv2rgb(vec3(fract(wave), 0.78, 1.0));
+    }
+    float phase = fract(wave) * 3.0;
+    if (phase < 1.0) {
+        return mix(c0, c1, smoothstep(0.0, 1.0, phase));
+    } else if (phase < 2.0) {
+        return mix(c1, c2, smoothstep(0.0, 1.0, phase - 1.0));
+    } else {
+        return mix(c2, c0, smoothstep(0.0, 1.0, phase - 2.0));
+    }
+}
+
+vec4 applyAnimatedTextColor(
+    vec4 premultTex,
+    vec2 uv,
+    int mode,
+    float t,
+    vec3 c0,
+    vec3 c1,
+    vec3 c2,
+    float alphaLow,
+    float alphaHigh
+) {
+    if (mode == 0 || premultTex.a <= 0.004) return premultTex;
+    vec3 straight = clamp(premultTex.rgb / max(premultTex.a, 0.001), 0.0, 1.0);
+    float luma = dot(straight, vec3(0.2126, 0.7152, 0.0722));
+    float maxC = max(straight.r, max(straight.g, straight.b));
+    float minC = min(straight.r, min(straight.g, straight.b));
+    float chroma = maxC - minC;
+    float aMask = smoothstep(alphaLow, alphaHigh, premultTex.a);
+    float lMask = smoothstep(0.54, 0.84, luma);
+    float cMask = 1.0 - smoothstep(0.08, 0.24, chroma);
+    float glyphMask = aMask * lMask * cMask;
+    if (glyphMask <= 0.001) return premultTex;
+    vec3 gradCol = sampleAnimatedTextGradient(uv, mode, t, c0, c1, c2);
+    vec3 tintedStraight = mix(straight, gradCol * maxC, glyphMask);
+    return vec4(tintedStraight * premultTex.a, premultTex.a);
 }
 
 float frostHash(vec2 p) {
@@ -206,14 +264,30 @@ float c = clamp(t, 0.0, 1.0);
 return c * c * c * (c * (c * 6.0 - 15.0) + 10.0);
 }
 
+float computeEdgeFadeBand(float baseBand, float maxBand, float softness) {
+float s = clamp(softness, 0.0, 1.0);
+if (s <= 0.35) {
+    return mix(0.002, baseBand, s / 0.35);
+}
+float t = (s - 0.35) / 0.65;
+return mix(baseBand, max(baseBand, maxBand), t);
+}
+
+float shapeEdgeBlurMask(float baseMask, float softness) {
+if (softness <= 0.351) return baseMask;
+float tHigh = clamp((softness - 0.35) / 0.65, 0.0, 1.0);
+float shapeExp = mix(1.0, 1.45, tHigh);
+return pow(clamp(baseMask, 0.0, 1.0), shapeExp);
+}
+
 float edgeBlurMaskStart(float coord, float startEdge, float bandSize) {
 float t = clamp((coord - startEdge) / max(bandSize, 0.0001), 0.0, 1.0);
-return 1.0 - smootherCurve(t);
+return shapeEdgeBlurMask(1.0 - smootherCurve(t), uEdgeSoftness);
 }
 
 float edgeBlurMaskEnd(float coord, float endEdge, float bandSize) {
 float t = clamp((endEdge - coord) / max(bandSize, 0.0001), 0.0, 1.0);
-return 1.0 - smootherCurve(t);
+return shapeEdgeBlurMask(1.0 - smootherCurve(t), uEdgeSoftness);
 }
 
 float stretchMirroredVertical(float rawV) {
@@ -1096,7 +1170,7 @@ if (uHomeAlpha >= 0.999) {
         }
 
         vec2 sharpUv = vec2(clamp(fitU, 0.0, 1.0), clamp(fitV, 0.0, 1.0));
-        if (uMode == 1 && uStaticZoom > 1.0001) {
+        if ((uMode == 1 || uMode == 2) && uStaticZoom > 1.0001) {
             sharpUv = (sharpUv - vec2(0.5)) / uStaticZoom + vec2(0.5);
         }
         vec2 mirrorUv = vec2(fitU, fitV);
@@ -1106,7 +1180,7 @@ if (uHomeAlpha >= 0.999) {
             mirrorUv += uParallaxOffset * vec2(0.036, 0.036) * uParallaxStrength;
         }
 
-        float sideFadeBand = 0.22;
+        float sideFadeBand = computeEdgeFadeBand(0.22, 0.32, uEdgeSoftness);
         float leftBlurMask = 0.0;
         if (leftOffset > 0.005) {
             leftBlurMask = edgeBlurMaskStart(vTexCoord.x, leftOffset, coverWidthRatio * sideFadeBand);
@@ -1121,30 +1195,9 @@ if (uHomeAlpha >= 0.999) {
         vec4 softBlur = texture2D(sSoftBlurTexture, mirrorCoords(sharpUv));
         vec4 silkyBlur;
 
-        if (uLockStaticFluid == 1) {
-            if (totalBlurFactor > 0.001) {
-                vec2 lockCenterScreen = vec2(leftOffset + coverWidthRatio * 0.5, 0.5);
-                silkyBlur = vec4(
-                    sampleFluidRgb(
-                        vec2(vTexCoord.x, screenY),
-                        screenY,
-                        lockCenterScreen,
-                        uLockStaticBgStyle,
-                        sBlurTexture,
-                        uBlurScale,
-                        uLockStaticFluidFrosted,
-                        totalBlurFactor,
-                        uLockFluidTime,
-                        1.0,
-                        1
-                    ),
-                    1.0
-                );
-            } else {
-                silkyBlur = sharpColor;
-            }
-        } else {
-            silkyBlur = sampleSilkyBlur(mirrorUv);
+        vec4 mirroredSilky = sharpColor;
+        if (uCoverFluidMix < 0.999) {
+            mirroredSilky = sampleSilkyBlur(mirrorUv);
 
             float distLeft = (leftOffset > 0.005) ? max(leftOffset - vTexCoord.x, 0.0) : 0.0;
             float distRight = (rightLimit < 0.995) ? max(vTexCoord.x - rightLimit, 0.0) : 0.0;
@@ -1174,7 +1227,7 @@ if (uHomeAlpha >= 0.999) {
                         if (darkBorderMask > 0.001) {
                             farBlur.rgb = mix(farBlur.rgb, trueEdgeAvg, darkBorderMask * 0.85);
                         }
-                        silkyBlur = mix(silkyBlur, farBlur, farMix);
+                        mirroredSilky = mix(mirroredSilky, farBlur, farMix);
                     }
                 }
 
@@ -1183,9 +1236,38 @@ if (uHomeAlpha >= 0.999) {
                     vec3 localEdge = texture2D(sSoftBlurTexture, vec2(edgeAnchorU, localY)).rgb;
                     vec3 darkAnchor = mix(localEdge, trueEdgeAvg, 0.72);
                     float dampMix = smoothstep(0.0, 0.16, distOutside) * darkBorderMask * 0.86;
-                    silkyBlur.rgb = mix(silkyBlur.rgb, darkAnchor, dampMix);
+                    mirroredSilky.rgb = mix(mirroredSilky.rgb, darkAnchor, dampMix);
                 }
             }
+        }
+
+        vec4 fluidSilky = sharpColor;
+        if (uCoverFluidMix > 0.001 && totalBlurFactor > 0.001) {
+            vec2 lockCenterScreen = vec2(leftOffset + coverWidthRatio * 0.5, 0.5);
+            fluidSilky = vec4(
+                sampleFluidRgb(
+                    vec2(vTexCoord.x, screenY),
+                    screenY,
+                    lockCenterScreen,
+                    uLockStaticBgStyle,
+                    sBlurTexture,
+                    uBlurScale,
+                    uLockStaticFluidFrosted,
+                    totalBlurFactor * uCoverFluidMix,
+                    uLockFluidTime,
+                    1.0,
+                    1
+                ),
+                1.0
+            );
+        }
+
+        if (uCoverFluidMix <= 0.001) {
+            silkyBlur = mirroredSilky;
+        } else if (uCoverFluidMix >= 0.999) {
+            silkyBlur = fluidSilky;
+        } else {
+            silkyBlur = mix(mirroredSilky, fluidSilky, uCoverFluidMix);
         }
 
         if (abs(uBgToneBalance - 0.5) > 0.001) {
@@ -1195,7 +1277,8 @@ if (uHomeAlpha >= 0.999) {
 
         lockColor = blendCoverToBlur(sharpColor, softBlur, silkyBlur, totalBlurFactor);
         lockDither = 1.0;
-        lockGrain = (uLockStaticFluidFrosted == 1) ? 0.0 : totalBlurFactor;
+        float landFrostFactor = (uLockStaticFluidFrosted == 1) ? uCoverFluidMix : 0.0;
+        lockGrain = totalBlurFactor * (1.0 - landFrostFactor);
 
         lockColor.rgb *= (1.0 - uCoverDim);
         lockColor.rgb = applyEdgeGradients(lockColor.rgb, screenY);
@@ -1230,7 +1313,7 @@ if (uHomeAlpha >= 0.999) {
         float mirrorV = (stretchMirroredVertical(rawMainV) - 0.5) * scaleY + 0.5;
 
         vec2 sharpUv = vec2(centeredX, clamp(mainV, 0.0, 1.0));
-        if (uMode == 1 && uStaticZoom > 1.0001) {
+        if ((uMode == 1 || uMode == 2) && uStaticZoom > 1.0001) {
             sharpUv = (sharpUv - vec2(0.5)) / uStaticZoom + vec2(0.5);
         }
         vec2 mirrorUv = vec2(centeredX, mirrorV);
@@ -1240,8 +1323,10 @@ if (uHomeAlpha >= 0.999) {
             mirrorUv += uParallaxOffset * vec2(0.036, 0.036) * uParallaxStrength;
         }
 
-        float fadeBand = mix(0.15, 0.045, uCoverExpansion);
-        float bottomFadeBand = mix(0.18, 0.06, uCoverExpansion);
+        float baseTopBand = mix(0.15, 0.045, uCoverExpansion);
+        float baseBotBand = mix(0.18, 0.06, uCoverExpansion);
+        float fadeBand = computeEdgeFadeBand(baseTopBand, 0.25, uEdgeSoftness);
+        float bottomFadeBand = computeEdgeFadeBand(baseBotBand, 0.25, uEdgeSoftness);
 
         float topBlurMask = 0.0;
         if (topOffset > 0.005) {
@@ -1257,30 +1342,9 @@ if (uHomeAlpha >= 0.999) {
         vec4 softBlur = texture2D(sSoftBlurTexture, mirrorCoords(sharpUv));
         vec4 silkyBlur;
 
-        if (uLockStaticFluid == 1) {
-            if (totalBlurFactor > 0.001) {
-                vec2 lockCenterScreen = vec2(0.5, topOffset + targetHeightRatio * 0.5);
-                silkyBlur = vec4(
-                    sampleFluidRgb(
-                        vec2(vTexCoord.x, screenY),
-                        screenY,
-                        lockCenterScreen,
-                        uLockStaticBgStyle,
-                        sBlurTexture,
-                        uBlurScale,
-                        uLockStaticFluidFrosted,
-                        totalBlurFactor,
-                        uLockFluidTime,
-                        1.0,
-                        1
-                    ),
-                    1.0
-                );
-            } else {
-                silkyBlur = sharpColor;
-            }
-        } else {
-            silkyBlur = sampleSilkyBlur(mirrorUv);
+        vec4 mirroredSilky = sharpColor;
+        if (uCoverFluidMix < 0.999) {
+            mirroredSilky = sampleSilkyBlur(mirrorUv);
 
             float distTop = (topOffset > 0.005) ? max(topOffset - screenY, 0.0) : 0.0;
             float distBot = (bottomLimit < 0.995) ? max(screenY - bottomLimit, 0.0) : 0.0;
@@ -1310,7 +1374,7 @@ if (uHomeAlpha >= 0.999) {
                         if (darkBorderMask > 0.001) {
                             farBlur.rgb = mix(farBlur.rgb, trueEdgeAvg, darkBorderMask * 0.85);
                         }
-                        silkyBlur = mix(silkyBlur, farBlur, farMix);
+                        mirroredSilky = mix(mirroredSilky, farBlur, farMix);
                     }
                 }
 
@@ -1319,9 +1383,38 @@ if (uHomeAlpha >= 0.999) {
                     vec3 localEdge = texture2D(sSoftBlurTexture, vec2(localX, edgeAnchorV)).rgb;
                     vec3 darkAnchor = mix(localEdge, trueEdgeAvg, 0.72);
                     float dampMix = smoothstep(0.0, 0.18, distOutside) * darkBorderMask * 0.86;
-                    silkyBlur.rgb = mix(silkyBlur.rgb, darkAnchor, dampMix);
+                    mirroredSilky.rgb = mix(mirroredSilky.rgb, darkAnchor, dampMix);
                 }
             }
+        }
+
+        vec4 fluidSilky = sharpColor;
+        if (uCoverFluidMix > 0.001 && totalBlurFactor > 0.001) {
+            vec2 lockCenterScreen = vec2(0.5, topOffset + targetHeightRatio * 0.5);
+            fluidSilky = vec4(
+                sampleFluidRgb(
+                    vec2(vTexCoord.x, screenY),
+                    screenY,
+                    lockCenterScreen,
+                    uLockStaticBgStyle,
+                    sBlurTexture,
+                    uBlurScale,
+                    uLockStaticFluidFrosted,
+                    totalBlurFactor * uCoverFluidMix,
+                    uLockFluidTime,
+                    1.0,
+                    1
+                ),
+                1.0
+            );
+        }
+
+        if (uCoverFluidMix <= 0.001) {
+            silkyBlur = mirroredSilky;
+        } else if (uCoverFluidMix >= 0.999) {
+            silkyBlur = fluidSilky;
+        } else {
+            silkyBlur = mix(mirroredSilky, fluidSilky, uCoverFluidMix);
         }
 
         if (abs(uBgToneBalance - 0.5) > 0.001) {
@@ -1331,7 +1424,8 @@ if (uHomeAlpha >= 0.999) {
 
         lockColor = blendCoverToBlur(sharpColor, softBlur, silkyBlur, totalBlurFactor);
         lockDither = 1.0;
-        lockGrain = (uLockStaticFluidFrosted == 1) ? 0.0 : totalBlurFactor;
+        float portFrostFactor = (uLockStaticFluidFrosted == 1) ? uCoverFluidMix : 0.0;
+        lockGrain = totalBlurFactor * (1.0 - portFrostFactor);
 
         lockColor.rgb *= (1.0 - uCoverDim);
         lockColor.rgb = applyEdgeGradients(lockColor.rgb, screenY);
@@ -1364,8 +1458,20 @@ if (uShowMetadata == 1 && (uMode == 1 || uMode == 2) && uMetadataAlpha > 0.001) 
     float metaTop = uMetadataUvBounds.x + uMetadataOffsetY;
     float metaBot = uMetadataUvBounds.y + uMetadataOffsetY;
     if (screenY >= metaTop && screenY <= metaBot) {
-        float metaV = (screenY - metaTop) / max(metaBot - metaTop, 0.0001);
-        vec4 metaColor = texture2D(sMetadataTexture, vec2(vTexCoord.x, clamp(metaV, 0.0, 1.0)));
+        float metaV = clamp((screenY - metaTop) / max(metaBot - metaTop, 0.0001), 0.0, 1.0);
+        vec2 metaUv = vec2(vTexCoord.x, metaV);
+        vec4 metaColor = texture2D(sMetadataTexture, metaUv);
+        metaColor = applyAnimatedTextColor(
+            metaColor,
+            metaUv,
+            uMetaColorAnimMode,
+            uMetaColorTime,
+            uMetaColor0,
+            uMetaColor1,
+            uMetaColor2,
+            0.46,
+            0.66
+        );
         float mAlpha = clamp(metaColor.a * uMetadataAlpha, 0.0, 1.0);
         finalColor.rgb = clamp(metaColor.rgb * uMetadataAlpha + finalColor.rgb * (1.0 - mAlpha), 0.0, 1.0);
     }
@@ -1375,8 +1481,20 @@ if (uShowLyrics == 1 && (uMode == 1 || uMode == 2) && uLyricsAlpha > 0.001) {
     float lyrTop = uLyricsUvBounds.x;
     float lyrBot = uLyricsUvBounds.y;
     if (screenY >= lyrTop && screenY <= lyrBot) {
-        float lyrV = (screenY - lyrTop) / max(lyrBot - lyrTop, 0.0001);
-        vec4 lyrColor = texture2D(sLyricsTexture, vec2(vTexCoord.x, clamp(lyrV, 0.0, 1.0)));
+        float lyrV = clamp((screenY - lyrTop) / max(lyrBot - lyrTop, 0.0001), 0.0, 1.0);
+        vec2 lyrUv = vec2(vTexCoord.x, lyrV);
+        vec4 lyrColor = texture2D(sLyricsTexture, lyrUv);
+        lyrColor = applyAnimatedTextColor(
+            lyrColor,
+            lyrUv,
+            uLyricsColorAnimMode,
+            uLyricsColorTime,
+            uLyricsColor0,
+            uLyricsColor1,
+            uLyricsColor2,
+            0.50,
+            0.70
+        );
         float lAlpha = clamp(lyrColor.a * uLyricsAlpha, 0.0, 1.0);
         finalColor.rgb = clamp(lyrColor.rgb * uLyricsAlpha + finalColor.rgb * (1.0 - lAlpha), 0.0, 1.0);
     }
