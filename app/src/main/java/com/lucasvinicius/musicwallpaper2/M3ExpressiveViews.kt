@@ -3054,9 +3054,10 @@ internal class FloatingNavPillBar(
     private val inactiveIconColor: Int = withAlpha(palette.primaryText, 0.78f)
 
     private val density = resources.displayMetrics.density
-    private val padPx = (6f * density).roundToInt()
-    private val slotSizePx = (48f * density).roundToInt()
-    private val slotGapPx = (8f * density).roundToInt()
+    private val compactFiveSlotMode = labels.size >= 5
+    private val padPx = ((if (compactFiveSlotMode) 5f else 6f) * density).roundToInt()
+    private val slotSizePx = ((if (compactFiveSlotMode) 46f else 48f) * density).roundToInt()
+    private val slotGapPx = ((if (compactFiveSlotMode) 6f else 8f) * density).roundToInt()
 
     private val indicatorView: View
     private val iconsRow: LinearLayout
@@ -3174,7 +3175,9 @@ internal class FloatingNavPillBar(
             // 2: Mídia (nota musical)
             "M9.5,17.5 V6.2 L19.5,4.2 V15.5 M9.5,17.5 A2.5,2.5 0 1,1 4.5,17.5 A2.5,2.5 0 1,1 9.5,17.5 M19.5,15.5 A2.5,2.5 0 1,1 14.5,15.5 A2.5,2.5 0 1,1 19.5,15.5",
             // 3: Sistema (sliders / tune — 3 barras horizontais com marcadores)
-            "M4,6 H7 M11,6 H20 M11,6 A2,2 0 1,1 7,6 A2,2 0 1,1 11,6 M4,12 H13 M17,12 H20 M17,12 A2,2 0 1,1 13,12 A2,2 0 1,1 17,12 M4,18 H8 M12,18 H20 M12,18 A2,2 0 1,1 8,18 A2,2 0 1,1 12,18"
+            "M4,6 H7 M11,6 H20 M11,6 A2,2 0 1,1 7,6 A2,2 0 1,1 11,6 M4,12 H13 M17,12 H20 M17,12 A2,2 0 1,1 13,12 A2,2 0 1,1 17,12 M4,18 H8 M12,18 H20 M12,18 A2,2 0 1,1 8,18 A2,2 0 1,1 12,18",
+            // 4: AOD (lua crescente minimalista + brilho sutil AMOLED)
+            "M19.2,14.6 A7.6,7.6 0 1,1 9.4,4.8 A6.1,6.1 0 0,0 19.2,14.6 Z M16.5,5.5 V8.5 M15,7 H18"
         )
 
         val rippleColor = withAlpha(palette.accent, 0.16f)

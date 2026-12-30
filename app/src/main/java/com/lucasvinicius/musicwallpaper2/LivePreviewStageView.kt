@@ -494,6 +494,8 @@ internal class LivePreviewStageView(
     private var tintedGradientsEnabled = false
     private var filmGrainEnabled = false
     private var isHomePreview = false
+    private var isAodPreview = false
+    private var aodBrightnessPercent = AodPreferences.DEFAULT_BRIGHTNESS_PERCENT
     private var homeUseAlbumBlur = false
     private var homeBlurStyle = 0
     private var homeBlurFluidFrosted = false
@@ -760,6 +762,10 @@ internal class LivePreviewStageView(
 
     private fun shouldRunPreviewTextColorAnim(): Boolean {
         if (!isAttachedToWindow || visibility != VISIBLE) return false
+        if (isAodPreview) {
+            return lyricsTextColorMode != 0 &&
+                    lyricsTextColorSpeed != BlurVideoWallpaperService.TEXT_COLOR_SPEED_STATIC
+        }
         val metaAnim = shouldDrawPreviewMetadataNow() &&
                 metadataTextColorMode != 0 &&
                 metadataTextColorSpeed != BlurVideoWallpaperService.TEXT_COLOR_SPEED_STATIC
@@ -1056,7 +1062,9 @@ internal class LivePreviewStageView(
         lyricsCustomColor3: Int = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_3,
         lyricsGlowMode: Int = 0,
         homeBlurBrightnessPercent: Int,
-        lockscreenOnlyMode: Boolean
+        lockscreenOnlyMode: Boolean,
+        isAodMode: Boolean = false,
+        aodBrightnessPercent: Int = AodPreferences.DEFAULT_BRIGHTNESS_PERCENT
     ) {
         lockTopOffsetFrac = lockTopOffsetPercent.coerceIn(0, 60) / 100f
         homeTopOffsetFrac = homeTopOffsetPercent.coerceIn(0, 60) / 100f
@@ -1123,6 +1131,8 @@ internal class LivePreviewStageView(
         this.lyricsGlowMode = lyricsGlowMode.coerceIn(0, 3)
         homeBlurBrightnessFrac = homeBlurBrightnessPercent.coerceIn(40, 100) / 100f
         this.lockscreenOnlyMode = lockscreenOnlyMode
+        this.isAodPreview = isAodMode
+        this.aodBrightnessPercent = AodPreferences.sanitizeBrightnessPercent(aodBrightnessPercent)
         if (isDemoTransitionRunning) {
             demoAnimator?.cancel()
             isDemoTransitionRunning = false
@@ -1354,7 +1364,20 @@ internal class LivePreviewStageView(
 
         val useAltStage = useAlternateDemoCover
         val stageBlur = if (useAltStage) altBlurredCoverBitmap else blurredCoverBitmap
-        if (stageBlur != null && !stageBlur.isRecycled) {
+        if (isAodPreview) {
+            fillPaint.shader = LinearGradient(
+                0f, 0f, w, h,
+                intArrayOf(
+                    Color.parseColor("#0A0B10"),
+                    Color.parseColor("#131520"),
+                    Color.parseColor("#08090D")
+                ),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(stageRect, fillPaint)
+            fillPaint.shader = null
+        } else if (stageBlur != null && !stageBlur.isRecycled) {
             bitmapPaint.colorFilter = null
             bitmapPaint.alpha = 255
             drawBitmapCenterCrop(canvas, stageBlur, stageRect, bitmapPaint)
@@ -1419,7 +1442,8 @@ internal class LivePreviewStageView(
 
         val prevBmp = prevDemoBitmap
         val nextBmp = nextDemoBitmap
-        if (isDemoTransitionRunning &&
+        if (!isAodPreview &&
+            isDemoTransitionRunning &&
             demoProgress < 0.999f &&
             prevBmp != null && !prevBmp.isRecycled &&
             nextBmp != null && !nextBmp.isRecycled
@@ -1764,6 +1788,10 @@ internal class LivePreviewStageView(
         val py = rect.top
 
         val useAlt = useAlternateDemoCover
+        if (isAodPreview) {
+            drawAodPreviewContent(canvas, rect, density, useAlt)
+            return
+        }
         val realSharp = if (useAlt) altSharpCoverBitmap else sharpCoverBitmap
         val realSoftBlur = if (useAlt) altSoftBlurredCoverBitmap else softBlurredCoverBitmap
         val realBlur = if (useAlt) altBlurredCoverBitmap else blurredCoverBitmap
@@ -3180,5 +3208,113 @@ internal class LivePreviewStageView(
             RectF(cx - pillW * 0.5f, pillTop, cx + pillW * 0.5f, pillTop + pillH),
             pillH, pillH, pillPaint
         )
+    }
+
+    private fun dimAodPreviewRgb(rgb: Int, dimFactor: Float, alpha: Int): Int {
+        val f = dimFactor.coerceIn(0.40f, 1.0f)
+        return Color.argb(
+            alpha.coerceIn(0, 255),
+            (Color.red(rgb) * f).toInt().coerceIn(0, 255),
+            (Color.green(rgb) * f).toInt().coerceIn(0, 255),
+            (Color.blue(rgb) * f).toInt().coerceIn(0, 255)
+        )
+    }
+
+    private fun drawAodPreviewContent(
+        canvas: Canvas,
+        rect: RectF,
+        density: Float,
+        useAlt: Boolean
+    ) {
+        val pw = rect.width()
+        val ph = rect.height()
+        val px = rect.left
+        val py = rect.top
+        val cx = rect.centerX()
+
+        // Fundo AMOLED preto absoluto (#000000)
+        fillPaint.shader = null
+        fillPaint.color = Color.BLACK
+        canvas.drawRect(rect, fillPaint)
+
+        // Câmera discreta no topo
+        fillPaint.color = Color.parseColor("#FF101014")
+        canvas.drawCircle(cx, py + 5.5f * density, 1.8f * density, fillPaint)
+
+        val dimFactor = AodPreferences.brightnessPercentToContentDimFactor(aodBrightnessPercent)
+
+        // 1. Relógio minimalista + data/bateria compacta
+        clockPaint.typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
+        clockPaint.clearShadowLayer()
+        clockPaint.textSize = (ph * 0.135f).coerceIn(11f * density, 22f * density)
+        clockPaint.color = dimAodPreviewRgb(Color.WHITE, dimFactor, 236)
+        val clockY = py + ph * 0.23f
+        canvas.drawText("10:00", cx, clockY, clockPaint)
+
+        clockPaint.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+        clockPaint.textSize = (ph * 0.036f).coerceIn(3.5f * density, 6.2f * density)
+        clockPaint.color = dimAodPreviewRgb(Color.rgb(200, 206, 216), dimFactor, 188)
+        val dateSample = try {
+            context.getString(R.string.preview_date_sample)
+        } catch (_: Throwable) {
+            "Sat, Nov 21"
+        }
+        canvas.drawText("$dateSample • 84%", cx, clockY + ph * 0.055f, clockPaint)
+
+        // Restaura typeface padrão do relógio da prévia normal
+        clockPaint.typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+
+        // 2. Bloco central de letras sincronizadas respeitando estilo + brilho do AOD
+        val lyricsLayerAlpha = (dimFactor * 255f).toInt().coerceIn(95, 255)
+        val lyrLayerId = canvas.saveLayerAlpha(rect, lyricsLayerAlpha)
+        val savedLockV = lyricsLockVerticalFrac
+        val savedHomeFlag = isHomePreview
+        val savedShowLyr = showSyncedLyrics
+        val savedTarget = lyricsScreenTarget
+        lyricsLockVerticalFrac = 0.56f
+        isHomePreview = false
+        showSyncedLyrics = true
+        lyricsScreenTarget = 0
+        drawPreviewSyncedLyrics(canvas, rect, density, useAlt)
+        lyricsLockVerticalFrac = savedLockV
+        isHomePreview = savedHomeFlag
+        showSyncedLyrics = savedShowLyr
+        lyricsScreenTarget = savedTarget
+        canvas.restoreToCount(lyrLayerId)
+
+        // 3. Metadados discretos na base (título + artista pequenos)
+        val titleText = if (useAlt) "Midnight Echo" else "Super Shy"
+        val artistText = if (useAlt) "Aurora Wave" else "NewJeans"
+        val sidePad = pw * 0.10f
+        val metaW = (pw - sidePad * 2f).toInt().coerceAtLeast(16)
+
+        metaTitlePaint.apply {
+            shader = null
+            clearShadowLayer()
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            letterSpacing = 0f
+            textSize = (ph * 0.036f).coerceIn(3.6f * density, 6.4f * density)
+            color = dimAodPreviewRgb(Color.WHITE, dimFactor, 178)
+        }
+        metaArtistPaint.apply {
+            shader = null
+            clearShadowLayer()
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+            letterSpacing = 0f
+            textSize = (ph * 0.030f).coerceIn(3.1f * density, 5.4f * density)
+            color = dimAodPreviewRgb(Color.rgb(200, 206, 216), dimFactor, 128)
+        }
+
+        val tLayout = buildPreviewStaticLayout(titleText, metaTitlePaint, metaW, Layout.Alignment.ALIGN_CENTER, 1)
+        val aLayout = buildPreviewStaticLayout(artistText, metaArtistPaint, metaW, Layout.Alignment.ALIGN_CENTER, 1)
+        val blockH = tLayout.height + aLayout.height + 1.5f * density
+        val baseTop = rect.bottom - ph * 0.10f - blockH
+
+        canvas.save()
+        canvas.translate(px + sidePad, baseTop)
+        tLayout.draw(canvas)
+        canvas.translate(0f, tLayout.height + 1.5f * density)
+        aLayout.draw(canvas)
+        canvas.restore()
     }
 }

@@ -14,6 +14,7 @@ import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -186,6 +187,7 @@ class MainActivity : AppCompatActivity() {
 
     private var activeTabIndex = 0
     private var isPreviewHomeMode = false
+    private var isPreviewAodMode = false
 
     @Volatile
     private var isUpdateCheckInProgress = false
@@ -247,7 +249,9 @@ class MainActivity : AppCompatActivity() {
     private val pickLockscreenVideoRequest = 1006
     private val pickHomeVideoRequest = 1007
     private val pickHomeBlurVideoRequest = 1008
+    private val spotifyLoginRequest = 1009
     private val requestPostNotificationsCode = 2001
+    private var refreshSpotifyCardUi: (() -> Unit)? = null
     private val maxStandbyVideoBytes = 50L * 1024L * 1024L
 
     private val githubOwner = "lviniciuss-maker"
@@ -275,6 +279,152 @@ class MainActivity : AppCompatActivity() {
         val packageName: String,
         val icon: Drawable
     )
+
+    private data class RootLayoutBundle(
+        val rootWrapper: FrameLayout,
+        val mainRoot: LinearLayout,
+        val fixedTopContainer: LinearLayout,
+        val contentScrollView: ScrollView,
+        val scrollInnerLayout: LinearLayout
+    )
+
+    // Estado de preferências da UI (promovido de onCreate para eliminar MethodTooLargeException)
+    private var currentThemeMode: Int = 0
+    private var currentUiStyle: Int = 0
+    private var isLiquidGlassUi: Boolean = false
+    private var hasGyroscope: Boolean = false
+    private var currentAppVersion: String = "5.0"
+
+    private var currentOffsetPercent: Int = 20
+    private var currentHomeOffsetPercent: Int = 20
+    private var currentLandscapeHorizontalPercent: Int = 50
+    private var currentBlurPercent: Int = 100
+    private var currentHomeBlurPercent: Int = 100
+    private var currentLockEdgeSoftnessPercent: Int = 35
+    private var currentHomeEdgeSoftnessPercent: Int = 35
+    private var currentBgToneBalancePercent: Int = 50
+    private var currentProgressiveFarBlur: Boolean = false
+    private var currentForceSquareCover: Boolean = false
+    private var currentExpansionPercent: Int = 0
+    private var currentHomeExpansionPercent: Int = 0
+    private var currentDimPercent: Int = 0
+    private var currentClockGradient: Boolean = false
+    private var currentBottomGradient: Boolean = false
+    private var currentTintedGradients: Boolean = false
+    private var currentFilmGrainEnabled: Boolean = false
+    private var currentGyroParallaxEnabled: Boolean = false
+    private var currentGyroParallaxIntensity: Int = 0
+    private var currentStaticZoomEnabled: Boolean = false
+    private var currentCoverZoomOnAnimated: Boolean = false
+    private var currentStaticZoomCycleSec: Int = 12
+    private var currentStaticZoomIntensityPercent: Int = 6
+    private var currentHomeBlurBrightness: Int = 82
+    private var currentHomeBlurStyle: Int = 0
+    private var currentHomeBlurFluidSpeed: Int = 1
+    private var currentHomeBlurFluidFrosted: Boolean = false
+    private var currentLockStaticFluidBg: Boolean = false
+    private var currentLockStaticBgStyle: Int = 0
+    private var currentLockStaticFluidSpeed: Int = 1
+    private var currentLockStaticFluidFrosted: Boolean = false
+    private var currentLockFluidOnAnimated: Boolean = false
+    private var currentHomeCoverFluidBg: Boolean = false
+    private var currentHomeCoverBgStyle: Int = 0
+    private var currentHomeCoverFluidSpeed: Int = 1
+    private var currentHomeCoverFluidFrosted: Boolean = false
+    private var currentHomeCoverFluidOnAnimated: Boolean = false
+    private var currentTrackTransitionStyle: Int = 0
+    private var currentTrackTransitionRandom: Boolean = false
+    private var lastPreviewRandomStyle: Int = -1
+    private var currentTrackTransitionSpeed: Int = 1
+    private var currentNightDimmerMode: Int = 0
+    private var currentNightDimmerExtra: Int = 20
+    private var currentNightDimmerStartMin: Int = 1320
+    private var currentNightDimmerEndMin: Int = 360
+    private var currentAnimationFpsCap: Int = 1
+    private var currentShowTrackMetadata: Boolean = false
+    private var currentMetadataScreenTarget: Int = 0
+    private var currentMetadataLockVerticalPercent: Int = 78
+    private var currentMetadataHomeVerticalPercent: Int = 22
+    private var currentMetadataAlignment: Int = 1
+    private var currentMetadataTextSizePercent: Int = 100
+    private var currentMetadataWidthPercent: Int = 100
+    private var currentMetadataFontStyle: Int = 0
+    private var currentMetadataAnimation: Int = 0
+    private var currentMetadataColorMode: Int = 0
+    private var currentMetadataCustomColor: Int = Color.WHITE
+    private var currentMetadataTextColorMode: Int = 0
+    private var currentMetadataTextColorSpeed: Int = 1
+    private val currentMetadataCustomColors: IntArray = intArrayOf(
+        BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_1,
+        BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_2,
+        BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_3
+    )
+    private var activeMetadataCustomSlot: Int = 0
+    private var currentMetadataGlowMode: Int = 0
+    private var currentShowSyncedLyrics: Boolean = false
+    private var currentLyricsScreenTarget: Int = 0
+    private var currentLyricsLayoutLines: Int = 2
+    private var currentLyricsSyncMode: Int = 0
+    private var currentLyricsSyllableAnim: Int = 0
+    private var currentLyricsOffsetMs: Int = 0
+    private var currentLyricsLockVerticalPercent: Int = 76
+    private var currentLyricsHomeVerticalPercent: Int = 22
+    private var currentLyricsHideMetadata: Boolean = true
+    private var currentLyricsRomanize: Boolean = false
+    private var currentLyricsAlignment: Int = 1
+    private var currentLyricsTextSizePercent: Int = 100
+    private var currentLyricsWidthPercent: Int = 100
+    private var currentLyricsFontStyle: Int = 0
+    private var currentLyricsColorMode: Int = 0
+    private var currentLyricsCustomColor: Int = Color.WHITE
+    private var currentLyricsTextColorMode: Int = 0
+    private var currentLyricsTextColorSpeed: Int = 1
+    private val currentLyricsCustomColors: IntArray = intArrayOf(
+        BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_1,
+        BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_2,
+        BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_3
+    )
+    private var activeLyricsCustomSlot: Int = 0
+    private var currentLyricsGlowMode: Int = 0
+    private var currentCacheLimitMb: Int = 200
+    private var savedUpdateNotif: Boolean = false
+    private var currentSearchMode: Int = 0
+    private var currentAnimatedCoversMode: Int = 0
+    private var savedPauseOnBatterySaver: Boolean = true
+    private var savedKeepLastCover: Boolean = false
+    private var savedPauseCoverOnMusicPause: Boolean = false
+    private var currentPauseDelaySec: Int = 5
+    private var currentHomeUseAlbumBlur: Boolean = false
+    private var currentLockscreenOnly: Boolean = false
+    private var savedPixelColors: Boolean = false
+    private var currentAodBrightnessPercent: Int = AodPreferences.DEFAULT_BRIGHTNESS_PERCENT
+
+    // Referências compartilhadas entre abas/acordeões/presets/reset
+    private var previewSegmentedBar: M3SegmentedBar? = null
+    private val presetButtons = mutableListOf<Pair<VisualPreset, TextView>>()
+    private var tabContainers: List<LinearLayout> = emptyList()
+    private var contentScrollViewRef: ScrollView? = null
+
+    private var accCoverFramingRef: AccordionCard? = null
+    private var accBgBlurRef: AccordionCard? = null
+    private var accLightShadowsRef: AccordionCard? = null
+    private var accAnimMotionRef: AccordionCard? = null
+    private var accMetadataRef: AccordionCard? = null
+    private var accLyricsRef: AccordionCard? = null
+
+    private val presetApplyUiCallbacks = mutableListOf<(VisualPreset, Boolean) -> Unit>()
+    private val resetUiCallbacks = mutableListOf<() -> Unit>()
+    private var onUpdateMetadataSubControls: (() -> Unit)? = null
+    private var onUpdateLyricsSubControls: (() -> Unit)? = null
+
+    // Referências do sistema Novidades da Versão + Dot Badges (3 níveis)
+    private var activeWhatsNewDialog: AlertDialog? = null
+    private var navBarBadgesOverlay: WhatsNewUi.NavBarBadgesOverlayView? = null
+    private val whatsNewBadgeViews = mutableMapOf<String, View>()
+    private val whatsNewAccordionBadgeViews = mutableMapOf<String, View>()
+    private val whatsNewAccordionExpanders = mutableMapOf<String, () -> Unit>()
+    private val whatsNewTargetViews = mutableMapOf<String, View>()
+
 
 
     private fun extractSeedColorFromLatestCover(): Int? {
@@ -335,8 +485,10 @@ class MainActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
         outState.putInt("active_tab_index", activeTabIndex)
         outState.putBoolean("is_preview_home_mode", isPreviewHomeMode)
+        outState.putBoolean("is_preview_aod_mode", isPreviewAodMode)
         outState.putBoolean("suppress_next_auto_update_check", suppressNextAutoUpdateCheck)
     }
+
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -345,15 +497,16 @@ class MainActivity : AppCompatActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
         if (savedInstanceState != null) {
-            activeTabIndex = savedInstanceState.getInt("active_tab_index", 0).coerceIn(0, 3)
+            activeTabIndex = savedInstanceState.getInt("active_tab_index", 0).coerceIn(0, 4)
             isPreviewHomeMode = savedInstanceState.getBoolean("is_preview_home_mode", false)
+            isPreviewAodMode = savedInstanceState.getBoolean("is_preview_aod_mode", false)
             suppressNextAutoUpdateCheck = savedInstanceState.getBoolean("suppress_next_auto_update_check", false)
         }
 
         val prefs = getSharedPreferences("wallpaper_prefs", MODE_PRIVATE)
-        val currentThemeMode = prefs.getInt("app_theme_mode", 0).coerceIn(0, 2)
-        val currentUiStyle = prefs.getInt("app_ui_style", 0).coerceIn(0, 1)
-        val isLiquidGlass = (currentUiStyle == 1)
+        val shouldAutoOpenWhatsNew = WhatsNewStore.initialize(this, prefs)
+        loadInitialUiState(prefs)
+        val isLiquidGlass = isLiquidGlassUi
         val isDark = resolveIsDarkTheme(currentThemeMode)
         val coverSeedColor = extractSeedColorFromLatestCover()
         palette = buildPalette(isDark, coverSeedColor, isLiquidGlass)
@@ -364,132 +517,266 @@ class MainActivity : AppCompatActivity() {
         insetsController.isAppearanceLightStatusBars = !isDark
         insetsController.isAppearanceLightNavigationBars = !isDark
 
-        val sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        val hasGyroscope = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null
+        presetButtons.clear()
+        presetApplyUiCallbacks.clear()
+        resetUiCallbacks.clear()
+        onUpdateMetadataSubControls = null
+        onUpdateLyricsSubControls = null
+        whatsNewBadgeViews.clear()
+        whatsNewAccordionBadgeViews.clear()
+        whatsNewAccordionExpanders.clear()
+        whatsNewTargetViews.clear()
 
-        var currentOffsetPercent = prefs.getInt("top_offset_percent", 20).coerceIn(0, 60)
-        var currentHomeOffsetPercent = if (prefs.contains("home_top_offset_percent")) {
+        val rootBundle = initRootAndAmbientLayer(isLiquidGlass)
+        val rootWrapper = rootBundle.rootWrapper
+        val mainRoot = rootBundle.mainRoot
+        val fixedTopContainer = rootBundle.fixedTopContainer
+        val contentScrollView = rootBundle.contentScrollView
+        val scrollInnerLayout = rootBundle.scrollInnerLayout
+        contentScrollViewRef = contentScrollView
+
+        buildTopHeaderAndPreview(fixedTopContainer, isLiquidGlass)
+        buildStatusBarCard(fixedTopContainer, isLiquidGlass)
+
+        val tabLockContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val tabHomeContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val tabMediaContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val tabSystemContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val tabAodContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        tabContainers = listOf(
+            tabLockContainer,
+            tabHomeContainer,
+            tabMediaContainer,
+            tabSystemContainer,
+            tabAodContainer
+        )
+
+        val floatingNavBar = buildFloatingNavBar(contentScrollView, isLiquidGlass)
+
+        buildLockTab(tabLockContainer, prefs, isLiquidGlass)
+        buildHomeTab(tabHomeContainer, prefs, isLiquidGlass)
+        buildMediaTab(tabMediaContainer, prefs, isLiquidGlass)
+        buildSystemTab(tabSystemContainer, prefs)
+        buildAodTab(tabAodContainer, prefs)
+
+        updatePresetButtonsHighlight()
+        refreshAccordionSummaries()
+
+        // =========================================================================
+        // MONTAGEM FINAL DA HIERARQUIA
+        // =========================================================================
+        scrollInnerLayout.addView(tabLockContainer)
+        scrollInnerLayout.addView(tabHomeContainer)
+        scrollInnerLayout.addView(tabMediaContainer)
+        scrollInnerLayout.addView(tabSystemContainer)
+        scrollInnerLayout.addView(tabAodContainer)
+        contentScrollView.addView(scrollInnerLayout)
+
+        mainRoot.addView(fixedTopContainer)
+        if (isLiquidGlass) {
+            contentScrollView.layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            val scrollWrapper = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+                )
+            }
+            val topEdgeBlur = ScrollEdgeBlurView(this, palette.isDark, palette.bg, ScrollBlurEdge.TOP).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    dp(28),
+                    Gravity.TOP
+                )
+            }
+            scrollEdgeBlurView = topEdgeBlur
+            scrollWrapper.addView(contentScrollView)
+            scrollWrapper.addView(topEdgeBlur)
+            topEdgeBlur.bindScrollView(contentScrollView) {
+                invalidateVisibleScrollGlassContainers()
+                floatingNavBarRef?.invalidateBackdrop()
+            }
+            mainRoot.addView(scrollWrapper)
+        } else {
+            scrollEdgeBlurView = null
+            bottomScrollEdgeBlurView = null
+            mainRoot.addView(contentScrollView)
+        }
+        rootWrapper.addView(mainRoot)
+        if (isLiquidGlass) {
+            val bottomEdgeBlur = ScrollEdgeBlurView(this, palette.isDark, palette.bg, ScrollBlurEdge.BOTTOM).apply {
+                isClickable = false
+                isFocusable = false
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    dp(76),
+                    Gravity.BOTTOM
+                )
+            }
+            bottomScrollEdgeBlurView = bottomEdgeBlur
+            bottomEdgeBlur.bindScrollView(contentScrollView)
+            rootWrapper.addView(bottomEdgeBlur)
+        }
+        rootWrapper.addView(floatingNavBar)
+        setContentView(rootWrapper)
+
+        applyActiveTab(activeTabIndex, syncPreview = (savedInstanceState == null), animateBar = false)
+        updatePreviewModePills(animate = false)
+        refreshLivePreview()
+        updatePhotoStatusUI()
+        updatePermissionStatusUI()
+        updateServiceStatusUI()
+        syncUpdateNotificationToggle()
+        updateDiagnosticUI()
+        updateCacheSizeUI()
+        loadLatestCachedCoverForPreview()
+        updateAmbientBackdrop()
+        refreshWhatsNewBadges()
+        if (shouldAutoOpenWhatsNew && savedInstanceState == null) {
+            rootWrapper.post {
+                if (!isFinishing && !isDestroyed) {
+                    showWhatsNewDialog(isManualReopen = false)
+                }
+            }
+        }
+    }
+
+
+    private fun loadInitialUiState(prefs: SharedPreferences) {
+        currentThemeMode = prefs.getInt("app_theme_mode", 0).coerceIn(0, 2)
+        currentUiStyle = prefs.getInt("app_ui_style", 0).coerceIn(0, 1)
+        isLiquidGlassUi = (currentUiStyle == 1)
+
+        val sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        hasGyroscope = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null
+
+        currentOffsetPercent = prefs.getInt("top_offset_percent", 20).coerceIn(0, 60)
+        currentHomeOffsetPercent = if (prefs.contains("home_top_offset_percent")) {
             prefs.getInt("home_top_offset_percent", currentOffsetPercent).coerceIn(0, 60)
         } else {
             currentOffsetPercent
         }
-        var currentLandscapeHorizontalPercent = prefs.getInt("landscape_horizontal_percent", 50).coerceIn(0, 100)
-        var currentBlurPercent = prefs.getInt("blur_strength_percent", 100).coerceIn(20, 100)
-        var currentHomeBlurPercent = if (prefs.contains("home_blur_strength_percent")) {
+        currentLandscapeHorizontalPercent = prefs.getInt("landscape_horizontal_percent", 50).coerceIn(0, 100)
+        currentBlurPercent = prefs.getInt("blur_strength_percent", 100).coerceIn(20, 100)
+        currentHomeBlurPercent = if (prefs.contains("home_blur_strength_percent")) {
             prefs.getInt("home_blur_strength_percent", currentBlurPercent).coerceIn(20, 100)
         } else {
             currentBlurPercent
         }
-        var currentLockEdgeSoftnessPercent = prefs.getInt(BlurVideoWallpaperService.KEY_LOCK_EDGE_SOFTNESS_PERCENT, 35).coerceIn(0, 100)
-        var currentHomeEdgeSoftnessPercent = BlurVideoWallpaperService.resolveHomeEdgeSoftnessPercent(prefs)
-        var currentBgToneBalancePercent = (BlurVideoWallpaperService.resolveBgToneBalance(prefs) * 100f).roundToInt().coerceIn(0, 100)
-        var currentProgressiveFarBlur = prefs.getBoolean("progressive_far_blur_enabled", false)
-        var currentForceSquareCover = prefs.getBoolean("force_square_cover", false)
-        var currentExpansionPercent = prefs.getInt("cover_expansion_percent", 0).coerceIn(0, 100)
-        var currentHomeExpansionPercent = if (prefs.contains("home_cover_expansion_percent")) {
+        currentLockEdgeSoftnessPercent = prefs.getInt(BlurVideoWallpaperService.KEY_LOCK_EDGE_SOFTNESS_PERCENT, 35).coerceIn(0, 100)
+        currentHomeEdgeSoftnessPercent = BlurVideoWallpaperService.resolveHomeEdgeSoftnessPercent(prefs)
+        currentBgToneBalancePercent = (BlurVideoWallpaperService.resolveBgToneBalance(prefs) * 100f).roundToInt().coerceIn(0, 100)
+        currentProgressiveFarBlur = prefs.getBoolean("progressive_far_blur_enabled", false)
+        currentForceSquareCover = prefs.getBoolean("force_square_cover", false)
+        currentExpansionPercent = prefs.getInt("cover_expansion_percent", 0).coerceIn(0, 100)
+        currentHomeExpansionPercent = if (prefs.contains("home_cover_expansion_percent")) {
             prefs.getInt("home_cover_expansion_percent", currentExpansionPercent).coerceIn(0, 100)
         } else {
             currentExpansionPercent
         }
-        var currentDimPercent = prefs.getInt("cover_dim_percent", 0).coerceIn(0, 40)
-        var currentClockGradient = prefs.getBoolean("clock_top_gradient", false)
-        var currentBottomGradient = prefs.getBoolean("bottom_footer_gradient", false)
-        var currentTintedGradients = prefs.getBoolean("tinted_edge_gradients", false)
-        var currentFilmGrainEnabled = prefs.getBoolean(BlurVideoWallpaperService.KEY_FILM_GRAIN_ENABLED, false)
-        var currentGyroParallaxEnabled = hasGyroscope &&
+        currentDimPercent = prefs.getInt("cover_dim_percent", 0).coerceIn(0, 40)
+        currentClockGradient = prefs.getBoolean("clock_top_gradient", false)
+        currentBottomGradient = prefs.getBoolean("bottom_footer_gradient", false)
+        currentTintedGradients = prefs.getBoolean("tinted_edge_gradients", false)
+        currentFilmGrainEnabled = prefs.getBoolean(BlurVideoWallpaperService.KEY_FILM_GRAIN_ENABLED, false)
+        currentGyroParallaxEnabled = hasGyroscope &&
                 prefs.getBoolean(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_ENABLED, false)
-        var currentGyroParallaxIntensity = prefs.getInt(
+        currentGyroParallaxIntensity = prefs.getInt(
             BlurVideoWallpaperService.KEY_GYRO_PARALLAX_INTENSITY,
             0
         ).coerceIn(0, 2)
-        var currentStaticZoomEnabled = prefs.getBoolean("static_cover_zoom_enabled", false)
-        var currentCoverZoomOnAnimated = prefs.getBoolean(BlurVideoWallpaperService.KEY_COVER_ZOOM_ON_ANIMATED, false)
-        var currentStaticZoomCycleSec = prefs.getInt("static_cover_zoom_cycle_sec", 12).let {
+        currentStaticZoomEnabled = prefs.getBoolean("static_cover_zoom_enabled", false)
+        currentCoverZoomOnAnimated = prefs.getBoolean(BlurVideoWallpaperService.KEY_COVER_ZOOM_ON_ANIMATED, false)
+        currentStaticZoomCycleSec = prefs.getInt("static_cover_zoom_cycle_sec", 12).let {
             if (it in listOf(8, 12, 18)) it else 12
         }
-        var currentStaticZoomIntensityPercent = prefs.getInt("static_cover_zoom_intensity_percent", 6).let {
+        currentStaticZoomIntensityPercent = prefs.getInt("static_cover_zoom_intensity_percent", 6).let {
             if (it in listOf(6, 8, 10)) it else 6
         }
-        var currentHomeBlurBrightness = prefs.getInt("home_blur_brightness_percent", 82).coerceIn(40, 100)
-        var currentHomeBlurStyle = if (prefs.contains(BlurVideoWallpaperService.KEY_HOME_BLUR_STYLE)) {
+        currentHomeBlurBrightness = prefs.getInt("home_blur_brightness_percent", 82).coerceIn(40, 100)
+        currentHomeBlurStyle = if (prefs.contains(BlurVideoWallpaperService.KEY_HOME_BLUR_STYLE)) {
             prefs.getInt(BlurVideoWallpaperService.KEY_HOME_BLUR_STYLE, 0).coerceIn(0, 4)
         } else {
             if (prefs.getBoolean(BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_ENABLED, false)) 1 else 0
         }
-        var currentHomeBlurFluidSpeed = prefs.getInt(
+        currentHomeBlurFluidSpeed = prefs.getInt(
             BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_SPEED,
             1
         ).coerceIn(0, 2)
-        var currentHomeBlurFluidFrosted = prefs.getBoolean(
+        currentHomeBlurFluidFrosted = prefs.getBoolean(
             BlurVideoWallpaperService.KEY_HOME_BLUR_FLUID_FROSTED,
             false
         )
-        var currentLockStaticFluidBg = prefs.getBoolean(
+        currentLockStaticFluidBg = prefs.getBoolean(
             BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_BG,
             false
         )
-        var currentLockStaticBgStyle = prefs.getInt(
+        currentLockStaticBgStyle = prefs.getInt(
             BlurVideoWallpaperService.KEY_LOCK_STATIC_BG_STYLE,
             0
         ).coerceIn(0, 3)
-        var currentLockStaticFluidSpeed = prefs.getInt(
+        currentLockStaticFluidSpeed = prefs.getInt(
             BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_SPEED,
             1
         ).coerceIn(0, 2)
-        var currentLockStaticFluidFrosted = prefs.getBoolean(
+        currentLockStaticFluidFrosted = prefs.getBoolean(
             BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_FROSTED,
             false
         )
-        var currentLockFluidOnAnimated = prefs.getBoolean(
+        currentLockFluidOnAnimated = prefs.getBoolean(
             BlurVideoWallpaperService.KEY_LOCK_FLUID_ON_ANIMATED,
             false
         )
-        var currentHomeCoverFluidBg = BlurVideoWallpaperService.resolveHomeCoverFluidBg(prefs)
-        var currentHomeCoverBgStyle = BlurVideoWallpaperService.resolveHomeCoverBgStyle(prefs)
-        var currentHomeCoverFluidSpeed = BlurVideoWallpaperService.resolveHomeCoverFluidSpeed(prefs)
-        var currentHomeCoverFluidFrosted = BlurVideoWallpaperService.resolveHomeCoverFluidFrosted(prefs)
-        var currentHomeCoverFluidOnAnimated = prefs.getBoolean(
+        currentHomeCoverFluidBg = BlurVideoWallpaperService.resolveHomeCoverFluidBg(prefs)
+        currentHomeCoverBgStyle = BlurVideoWallpaperService.resolveHomeCoverBgStyle(prefs)
+        currentHomeCoverFluidSpeed = BlurVideoWallpaperService.resolveHomeCoverFluidSpeed(prefs)
+        currentHomeCoverFluidFrosted = BlurVideoWallpaperService.resolveHomeCoverFluidFrosted(prefs)
+        currentHomeCoverFluidOnAnimated = prefs.getBoolean(
             BlurVideoWallpaperService.KEY_HOME_COVER_FLUID_ON_ANIMATED,
             false
         )
-        var currentTrackTransitionStyle = prefs.getInt(
+        currentTrackTransitionStyle = prefs.getInt(
             BlurVideoWallpaperService.KEY_TRACK_TRANSITION_STYLE,
             0
         ).coerceIn(0, 7)
-        var currentTrackTransitionRandom = prefs.getBoolean(
+        currentTrackTransitionRandom = prefs.getBoolean(
             BlurVideoWallpaperService.KEY_TRACK_TRANSITION_RANDOM,
             false
         )
-        var lastPreviewRandomStyle = -1
-        var currentTrackTransitionSpeed = prefs.getInt(
+        lastPreviewRandomStyle = -1
+        currentTrackTransitionSpeed = prefs.getInt(
             BlurVideoWallpaperService.KEY_TRACK_TRANSITION_SPEED,
             1
         ).coerceIn(0, 2)
-        var currentNightDimmerMode = prefs.getInt(
+        currentNightDimmerMode = prefs.getInt(
             BlurVideoWallpaperService.KEY_NIGHT_DIMMER_MODE,
             0
         ).coerceIn(0, 2)
-        var currentNightDimmerExtra = prefs.getInt(
+        currentNightDimmerExtra = prefs.getInt(
             BlurVideoWallpaperService.KEY_NIGHT_DIMMER_EXTRA,
             20
         ).coerceIn(10, 45)
-        var currentNightDimmerStartMin = prefs.getInt(
+        currentNightDimmerStartMin = prefs.getInt(
             BlurVideoWallpaperService.KEY_NIGHT_DIMMER_START_MIN,
             1320
         ).coerceIn(0, 1439)
-        var currentNightDimmerEndMin = prefs.getInt(
+        currentNightDimmerEndMin = prefs.getInt(
             BlurVideoWallpaperService.KEY_NIGHT_DIMMER_END_MIN,
             360
         ).coerceIn(0, 1439)
-        var currentAnimationFpsCap = prefs.getInt(
+        currentAnimationFpsCap = prefs.getInt(
             BlurVideoWallpaperService.KEY_ANIMATION_FPS_CAP,
             1
         ).coerceIn(0, 2)
-        var currentShowTrackMetadata = prefs.getBoolean(
+        currentShowTrackMetadata = prefs.getBoolean(
             BlurVideoWallpaperService.KEY_SHOW_TRACK_METADATA,
             false
         )
-        var currentMetadataScreenTarget = prefs.getInt(
+        currentMetadataScreenTarget = prefs.getInt(
             BlurVideoWallpaperService.KEY_METADATA_SCREEN_TARGET,
             0
         ).coerceIn(0, 2)
@@ -497,143 +784,157 @@ class MainActivity : AppCompatActivity() {
             BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT,
             78
         ).coerceIn(0, 100)
-        var currentMetadataLockVerticalPercent = if (prefs.contains(BlurVideoWallpaperService.KEY_METADATA_LOCK_VERTICAL_PERCENT)) {
+        currentMetadataLockVerticalPercent = if (prefs.contains(BlurVideoWallpaperService.KEY_METADATA_LOCK_VERTICAL_PERCENT)) {
             prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_LOCK_VERTICAL_PERCENT, legacyMetadataVerticalPercent).coerceIn(0, 100)
         } else {
             legacyMetadataVerticalPercent
         }
-        var currentMetadataHomeVerticalPercent = prefs.getInt(
+        currentMetadataHomeVerticalPercent = prefs.getInt(
             BlurVideoWallpaperService.KEY_METADATA_HOME_VERTICAL_PERCENT,
             22
         ).coerceIn(0, 100)
-        var currentMetadataAlignment = prefs.getInt(
+        currentMetadataAlignment = prefs.getInt(
             BlurVideoWallpaperService.KEY_METADATA_ALIGNMENT,
             1
         ).coerceIn(0, 2)
-        var currentMetadataTextSizePercent = BlurVideoWallpaperService.normalizeTextSizePercent(
+        currentMetadataTextSizePercent = BlurVideoWallpaperService.normalizeTextSizePercent(
             prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE, 100)
         )
-        var currentMetadataWidthPercent = prefs.getInt(
+        currentMetadataWidthPercent = prefs.getInt(
             BlurVideoWallpaperService.KEY_METADATA_WIDTH_PERCENT,
             100
         ).coerceIn(40, 100)
-        var currentMetadataFontStyle = prefs.getInt(
+        currentMetadataFontStyle = prefs.getInt(
             BlurVideoWallpaperService.KEY_METADATA_FONT_STYLE,
             0
         ).coerceIn(0, 6)
-        var currentMetadataAnimation = prefs.getInt(
+        currentMetadataAnimation = prefs.getInt(
             BlurVideoWallpaperService.KEY_METADATA_ANIMATION,
             0
         ).coerceIn(0, 2)
         BlurVideoWallpaperService.migrateGlowScaleIfNeeded(prefs)
-        var currentMetadataColorMode = prefs.getInt(
+        currentMetadataColorMode = prefs.getInt(
             BlurVideoWallpaperService.KEY_METADATA_COLOR_MODE,
             0
         ).coerceIn(0, 2)
-        var currentMetadataCustomColor = prefs.getInt(
+        currentMetadataCustomColor = prefs.getInt(
             BlurVideoWallpaperService.KEY_METADATA_CUSTOM_COLOR,
             Color.WHITE
         )
-        var currentMetadataTextColorMode = prefs.getInt(
+        currentMetadataTextColorMode = prefs.getInt(
             BlurVideoWallpaperService.KEY_METADATA_TEXT_COLOR_MODE,
             0
         ).coerceIn(0, 3)
-        var currentMetadataTextColorSpeed = prefs.getInt(
+        currentMetadataTextColorSpeed = prefs.getInt(
             BlurVideoWallpaperService.KEY_METADATA_TEXT_COLOR_SPEED,
             1
         ).coerceIn(0, 3)
-        val currentMetadataCustomColors = intArrayOf(
-            prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_CUSTOM_COLOR_1, BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_1) or (0xFF shl 24),
-            prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_CUSTOM_COLOR_2, BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_2) or (0xFF shl 24),
-            prefs.getInt(BlurVideoWallpaperService.KEY_METADATA_CUSTOM_COLOR_3, BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_3) or (0xFF shl 24)
-        )
-        var activeMetadataCustomSlot = 0
-        var currentMetadataGlowMode = BlurVideoWallpaperService.resolveMetadataGlowMode(prefs)
-        var currentShowSyncedLyrics = prefs.getBoolean(
+        currentMetadataCustomColors[0] = prefs.getInt(
+            BlurVideoWallpaperService.KEY_METADATA_CUSTOM_COLOR_1,
+            BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_1
+        ) or (0xFF shl 24)
+        currentMetadataCustomColors[1] = prefs.getInt(
+            BlurVideoWallpaperService.KEY_METADATA_CUSTOM_COLOR_2,
+            BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_2
+        ) or (0xFF shl 24)
+        currentMetadataCustomColors[2] = prefs.getInt(
+            BlurVideoWallpaperService.KEY_METADATA_CUSTOM_COLOR_3,
+            BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_3
+        ) or (0xFF shl 24)
+        activeMetadataCustomSlot = 0
+        currentMetadataGlowMode = BlurVideoWallpaperService.resolveMetadataGlowMode(prefs)
+        currentShowSyncedLyrics = prefs.getBoolean(
             BlurVideoWallpaperService.KEY_SHOW_SYNCED_LYRICS,
             false
         )
-        var currentLyricsScreenTarget = prefs.getInt(
+        currentLyricsScreenTarget = prefs.getInt(
             BlurVideoWallpaperService.KEY_LYRICS_SCREEN_TARGET,
             0
         ).coerceIn(0, 2)
-        var currentLyricsLayoutLines = prefs.getInt(
+        currentLyricsLayoutLines = prefs.getInt(
             BlurVideoWallpaperService.KEY_LYRICS_LAYOUT_LINES,
             2
         ).let { if (it in 1..3) it else 2 }
-        var currentLyricsSyncMode = prefs.getInt(
+        currentLyricsSyncMode = prefs.getInt(
             BlurVideoWallpaperService.KEY_LYRICS_SYNC_MODE,
             0
         ).coerceIn(0, 1)
-        var currentLyricsSyllableAnim = prefs.getInt(
+        currentLyricsSyllableAnim = prefs.getInt(
             BlurVideoWallpaperService.KEY_LYRICS_SYLLABLE_ANIM,
             0
         ).coerceIn(0, 1)
-        var currentLyricsOffsetMs = prefs.getInt(
+        currentLyricsOffsetMs = prefs.getInt(
             BlurVideoWallpaperService.KEY_LYRICS_OFFSET_MS,
             0
         ).coerceIn(-1500, 1500)
-        var currentLyricsLockVerticalPercent = prefs.getInt(
+        currentLyricsLockVerticalPercent = prefs.getInt(
             BlurVideoWallpaperService.KEY_LYRICS_LOCK_VERTICAL_PERCENT,
             76
         ).coerceIn(0, 100)
-        var currentLyricsHomeVerticalPercent = prefs.getInt(
+        currentLyricsHomeVerticalPercent = prefs.getInt(
             BlurVideoWallpaperService.KEY_LYRICS_HOME_VERTICAL_PERCENT,
             22
         ).coerceIn(0, 100)
-        var currentLyricsHideMetadata = prefs.getBoolean(
+        currentLyricsHideMetadata = prefs.getBoolean(
             BlurVideoWallpaperService.KEY_LYRICS_HIDE_METADATA,
             true
         )
-        var currentLyricsRomanize = prefs.getBoolean(
+        currentLyricsRomanize = prefs.getBoolean(
             BlurVideoWallpaperService.KEY_LYRICS_ROMANIZE,
             false
         )
-        var currentLyricsAlignment = prefs.getInt(
+        currentLyricsAlignment = prefs.getInt(
             BlurVideoWallpaperService.KEY_LYRICS_ALIGNMENT,
             1
         ).coerceIn(0, 2)
-        var currentLyricsTextSizePercent = BlurVideoWallpaperService.normalizeTextSizePercent(
+        currentLyricsTextSizePercent = BlurVideoWallpaperService.normalizeTextSizePercent(
             prefs.getInt(BlurVideoWallpaperService.KEY_LYRICS_TEXT_SIZE, 100)
         )
-        var currentLyricsWidthPercent = prefs.getInt(
+        currentLyricsWidthPercent = prefs.getInt(
             BlurVideoWallpaperService.KEY_LYRICS_WIDTH_PERCENT,
             100
         ).coerceIn(40, 100)
-        var currentLyricsFontStyle = prefs.getInt(
+        currentLyricsFontStyle = prefs.getInt(
             BlurVideoWallpaperService.KEY_LYRICS_FONT_STYLE,
             0
         ).coerceIn(0, 6)
-        var currentLyricsColorMode = prefs.getInt(
+        currentLyricsColorMode = prefs.getInt(
             BlurVideoWallpaperService.KEY_LYRICS_COLOR_MODE,
             0
         ).coerceIn(0, 2)
-        var currentLyricsCustomColor = prefs.getInt(
+        currentLyricsCustomColor = prefs.getInt(
             BlurVideoWallpaperService.KEY_LYRICS_CUSTOM_COLOR,
             Color.WHITE
         ) or (0xFF shl 24)
-        var currentLyricsTextColorMode = prefs.getInt(
+        currentLyricsTextColorMode = prefs.getInt(
             BlurVideoWallpaperService.KEY_LYRICS_TEXT_COLOR_MODE,
             0
         ).coerceIn(0, 3)
-        var currentLyricsTextColorSpeed = prefs.getInt(
+        currentLyricsTextColorSpeed = prefs.getInt(
             BlurVideoWallpaperService.KEY_LYRICS_TEXT_COLOR_SPEED,
             1
         ).coerceIn(0, 3)
-        val currentLyricsCustomColors = intArrayOf(
-            prefs.getInt(BlurVideoWallpaperService.KEY_LYRICS_CUSTOM_COLOR_1, BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_1) or (0xFF shl 24),
-            prefs.getInt(BlurVideoWallpaperService.KEY_LYRICS_CUSTOM_COLOR_2, BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_2) or (0xFF shl 24),
-            prefs.getInt(BlurVideoWallpaperService.KEY_LYRICS_CUSTOM_COLOR_3, BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_3) or (0xFF shl 24)
-        )
-        var activeLyricsCustomSlot = 0
-        var currentLyricsGlowMode = BlurVideoWallpaperService.resolveLyricsGlowMode(prefs)
-        var currentCacheLimitMb = prefs.getInt(
+        currentLyricsCustomColors[0] = prefs.getInt(
+            BlurVideoWallpaperService.KEY_LYRICS_CUSTOM_COLOR_1,
+            BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_1
+        ) or (0xFF shl 24)
+        currentLyricsCustomColors[1] = prefs.getInt(
+            BlurVideoWallpaperService.KEY_LYRICS_CUSTOM_COLOR_2,
+            BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_2
+        ) or (0xFF shl 24)
+        currentLyricsCustomColors[2] = prefs.getInt(
+            BlurVideoWallpaperService.KEY_LYRICS_CUSTOM_COLOR_3,
+            BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_3
+        ) or (0xFF shl 24)
+        activeLyricsCustomSlot = 0
+        currentLyricsGlowMode = BlurVideoWallpaperService.resolveLyricsGlowMode(prefs)
+        currentCacheLimitMb = prefs.getInt(
             BlurVideoWallpaperService.KEY_ARTWORK_CACHE_LIMIT_MB,
             200
         ).let { if (it in listOf(200, 1024, 5120)) it else 200 }
-        val savedUpdateNotif = prefs.getBoolean("update_notifications_enabled", false) && hasPostNotificationsPermission()
+        savedUpdateNotif = prefs.getBoolean("update_notifications_enabled", false) && hasPostNotificationsPermission()
 
-        var currentSearchMode = if (prefs.contains("search_mode")) {
+        currentSearchMode = if (prefs.contains("search_mode")) {
             prefs.getInt("search_mode", 0).coerceIn(0, 2)
         } else if (prefs.getBoolean("offline_only_mode", false)) {
             2
@@ -641,131 +942,223 @@ class MainActivity : AppCompatActivity() {
             0
         }
 
-        var currentAnimatedCoversMode = BlurVideoWallpaperService.resolveAnimatedCoversMode(prefs)
-        val savedPauseOnBatterySaver = prefs.getBoolean("pause_on_battery_saver", true)
-        val savedKeepLastCover = prefs.getBoolean("keep_last_cover_on_pause", false)
-        val savedPauseCoverOnMusicPause = prefs.getBoolean(
+        currentAnimatedCoversMode = BlurVideoWallpaperService.resolveAnimatedCoversMode(prefs)
+        savedPauseOnBatterySaver = prefs.getBoolean("pause_on_battery_saver", true)
+        savedKeepLastCover = prefs.getBoolean("keep_last_cover_on_pause", false)
+        savedPauseCoverOnMusicPause = prefs.getBoolean(
             BlurVideoWallpaperService.KEY_PAUSE_COVER_ON_MUSIC_PAUSE,
             false
         )
-        var currentPauseDelaySec = prefs.getInt("pause_delay_seconds", 5).let {
+        currentPauseDelaySec = prefs.getInt("pause_delay_seconds", 5).let {
             if (it in listOf(1, 5, 30, 60)) it else 5
         }
-        var currentHomeUseAlbumBlur = prefs.getBoolean("home_use_album_blur", false)
-        var currentLockscreenOnly = prefs.getBoolean("lockscreen_only_mode", false)
+        currentHomeUseAlbumBlur = prefs.getBoolean("home_use_album_blur", false)
+        currentLockscreenOnly = prefs.getBoolean("lockscreen_only_mode", false)
         if (currentHomeUseAlbumBlur && currentLockscreenOnly) {
             currentLockscreenOnly = false
             prefs.edit().putBoolean("lockscreen_only_mode", false).apply()
         }
-        val savedPixelColors = prefs.getBoolean("pixel_dynamic_colors", false)
-        val currentAppVersion = getInstalledVersionName()
+        savedPixelColors = prefs.getBoolean("pixel_dynamic_colors", false)
+        currentAodBrightnessPercent = AodPreferences.sanitizeBrightnessPercent(
+            prefs.getInt(AodPreferences.KEY_AOD_BRIGHTNESS_PERCENT, AodPreferences.DEFAULT_BRIGHTNESS_PERCENT)
+        )
+        currentAppVersion = getInstalledVersionName()
+    }
 
-        var previewSegmentedBar: M3SegmentedBar? = null
-        val presetButtons = mutableListOf<Pair<VisualPreset, TextView>>()
 
-        fun updatePresetButtonsHighlight() {
-            for ((preset, tv) in presetButtons) {
-                val expectedGyro = preset.gyroParallax && hasGyroscope
-                val isMatch = currentOffsetPercent == preset.topOffset &&
-                        currentHomeOffsetPercent == preset.homeTopOffset &&
-                        currentBlurPercent == preset.blurStrength &&
-                        currentHomeBlurPercent == preset.homeBlurStrength &&
-                        currentBgToneBalancePercent == preset.bgToneBalancePercent &&
-                        currentProgressiveFarBlur == preset.progressiveFarBlur &&
-                        currentForceSquareCover == preset.forceSquareCover &&
-                        currentExpansionPercent == preset.coverExpansion &&
-                        currentHomeExpansionPercent == preset.homeCoverExpansion &&
-                        currentDimPercent == preset.coverDim &&
-                        currentClockGradient == preset.clockGradient &&
-                        currentBottomGradient == preset.bottomGradient &&
-                        currentTintedGradients == preset.tintedGradients &&
-                        currentFilmGrainEnabled == preset.filmGrain &&
-                        currentGyroParallaxEnabled == expectedGyro
+    private fun getLockStaticBgStyleOptions(): List<Pair<Int, String>> = listOf(
+        Pair(0, getString(R.string.lock_static_bg_style_fluid)),
+        Pair(1, getString(R.string.lock_static_bg_style_spin)),
+        Pair(2, getString(R.string.lock_static_bg_style_aurora)),
+        Pair(3, getString(R.string.lock_static_bg_style_orbs))
+    )
 
-                styleM3ChipPill(tv, isMatch)
-            }
+    private fun getFluidScopeOptions(): List<Pair<Boolean, String>> = listOf(
+        Pair(false, getString(R.string.fluid_scope_static_only)),
+        Pair(true, getString(R.string.fluid_scope_static_and_animated))
+    )
+
+    private fun getLockFluidSpeedOptions(): List<Pair<Int, String>> = listOf(
+        Pair(0, getString(R.string.home_blur_fluid_speed_slow)),
+        Pair(1, getString(R.string.home_blur_fluid_speed_medium)),
+        Pair(2, getString(R.string.home_blur_fluid_speed_dynamic))
+    )
+
+    private fun getMetadataAlignmentOptions(): List<Pair<Int, String>> = listOf(
+        Pair(0, getString(R.string.metadata_align_left)),
+        Pair(1, getString(R.string.metadata_align_center)),
+        Pair(2, getString(R.string.metadata_align_right))
+    )
+
+    private fun getMetadataFontOptions(): List<Pair<Int, String>> = listOf(
+        Pair(0, getString(R.string.metadata_font_sans)),
+        Pair(1, getString(R.string.metadata_font_light)),
+        Pair(2, getString(R.string.metadata_font_serif)),
+        Pair(3, getString(R.string.metadata_font_serif_italic)),
+        Pair(4, getString(R.string.metadata_font_condensed)),
+        Pair(5, getString(R.string.metadata_font_mono)),
+        Pair(6, getString(R.string.metadata_font_vinyl))
+    )
+
+    private fun getTextColorModeOptions(): List<Pair<Int, String>> = listOf(
+        Pair(0, getString(R.string.text_color_mode_white)),
+        Pair(1, getString(R.string.text_color_mode_rgb)),
+        Pair(2, getString(R.string.text_color_mode_custom)),
+        Pair(3, getString(R.string.text_color_mode_cover3))
+    )
+
+    private fun getTextColorSpeedOptions(): List<Pair<Int, String>> = listOf(
+        Pair(BlurVideoWallpaperService.TEXT_COLOR_SPEED_STATIC, getString(R.string.text_color_speed_static)),
+        Pair(0, getString(R.string.text_color_speed_slow)),
+        Pair(1, getString(R.string.text_color_speed_medium)),
+        Pair(2, getString(R.string.text_color_speed_fast))
+    )
+
+    private fun getQuickMetaColors(): List<Int> = listOf(
+        Color.parseColor("#FF6B9D"),
+        Color.parseColor("#A66CFF"),
+        Color.parseColor("#5CE1E6"),
+        Color.parseColor("#FFD166"),
+        Color.parseColor("#80ED99"),
+        Color.parseColor("#FF8C6B"),
+        Color.parseColor("#8ECAE6"),
+        Color.parseColor("#FFFFFF")
+    )
+
+    private fun getGlowModeOptions(): List<Pair<Int, String>> = listOf(
+        Pair(0, getString(R.string.glow_mode_off)),
+        Pair(1, getString(R.string.glow_mode_subtle)),
+        Pair(2, getString(R.string.glow_mode_medium)),
+        Pair(3, getString(R.string.glow_mode_intense))
+    )
+
+    private fun updatePresetButtonsHighlight() {
+        for ((preset, tv) in presetButtons) {
+            val expectedGyro = preset.gyroParallax && hasGyroscope
+            val isMatch = currentOffsetPercent == preset.topOffset &&
+                    currentHomeOffsetPercent == preset.homeTopOffset &&
+                    currentBlurPercent == preset.blurStrength &&
+                    currentHomeBlurPercent == preset.homeBlurStrength &&
+                    currentBgToneBalancePercent == preset.bgToneBalancePercent &&
+                    currentProgressiveFarBlur == preset.progressiveFarBlur &&
+                    currentForceSquareCover == preset.forceSquareCover &&
+                    currentExpansionPercent == preset.coverExpansion &&
+                    currentHomeExpansionPercent == preset.homeCoverExpansion &&
+                    currentDimPercent == preset.coverDim &&
+                    currentClockGradient == preset.clockGradient &&
+                    currentBottomGradient == preset.bottomGradient &&
+                    currentTintedGradients == preset.tintedGradients &&
+                    currentFilmGrainEnabled == preset.filmGrain &&
+                    currentGyroParallaxEnabled == expectedGyro
+
+            styleM3ChipPill(tv, isMatch)
         }
+    }
 
-        fun updatePreviewModePills(animate: Boolean = true) {
-            previewSegmentedBar?.selectIndex(if (isPreviewHomeMode) 1 else 0, animate = animate)
+    private fun updatePreviewModePills(animate: Boolean = true) {
+        val idx = when {
+            isPreviewAodMode -> 2
+            isPreviewHomeMode -> 1
+            else -> 0
         }
+        previewSegmentedBar?.selectIndex(idx, animate = animate)
+    }
 
-        fun refreshLivePreview() {
-            updatePreviewModePills()
-            livePreviewStage?.updateParams(
-                lockTopOffsetPercent = currentOffsetPercent,
-                homeTopOffsetPercent = currentHomeOffsetPercent,
-                lockBlurPercent = currentBlurPercent,
-                homeBlurPercent = currentHomeBlurPercent,
-                lockEdgeSoftnessPercent = currentLockEdgeSoftnessPercent,
-                homeEdgeSoftnessPercent = currentHomeEdgeSoftnessPercent,
-                bgToneBalancePercent = currentBgToneBalancePercent,
-                progressiveFarBlur = currentProgressiveFarBlur,
-                forceSquareCover = currentForceSquareCover,
-                lockExpansionPercent = currentExpansionPercent,
-                homeExpansionPercent = currentHomeExpansionPercent,
-                dimPercent = currentDimPercent,
-                clockGradient = currentClockGradient,
-                bottomGradient = currentBottomGradient,
-                tintedGradients = currentTintedGradients,
-                filmGrainEnabled = currentFilmGrainEnabled,
-                isHomeMode = isPreviewHomeMode,
-                homeUseAlbumBlur = currentHomeUseAlbumBlur,
-                homeBlurStyle = currentHomeBlurStyle,
-                homeBlurFluidFrosted = currentHomeBlurFluidFrosted,
-                lockStaticFluidBg = currentLockStaticFluidBg,
-                lockStaticBgStyle = currentLockStaticBgStyle,
-                lockStaticFluidFrosted = currentLockStaticFluidFrosted,
-                homeCoverFluidBg = currentHomeCoverFluidBg,
-                homeCoverBgStyle = currentHomeCoverBgStyle,
-                homeCoverFluidFrosted = currentHomeCoverFluidFrosted,
-                showTrackMetadata = currentShowTrackMetadata,
-                metadataScreenTarget = currentMetadataScreenTarget,
-                metadataLockVerticalPercent = currentMetadataLockVerticalPercent,
-                metadataHomeVerticalPercent = currentMetadataHomeVerticalPercent,
-                metadataAlignment = currentMetadataAlignment,
-                metadataTextSizePercent = currentMetadataTextSizePercent,
-                metadataWidthPercent = currentMetadataWidthPercent,
-                metadataFontStyle = currentMetadataFontStyle,
-                metadataAnimation = currentMetadataAnimation,
-                metadataColorMode = currentMetadataColorMode,
-                metadataCustomColor = currentMetadataCustomColor,
-                metadataTextColorMode = currentMetadataTextColorMode,
-                metadataTextColorSpeed = currentMetadataTextColorSpeed,
-                metadataCustomColor1 = currentMetadataCustomColors[0],
-                metadataCustomColor2 = currentMetadataCustomColors[1],
-                metadataCustomColor3 = currentMetadataCustomColors[2],
-                metadataGlowMode = currentMetadataGlowMode,
-                showSyncedLyrics = currentShowSyncedLyrics,
-                lyricsScreenTarget = currentLyricsScreenTarget,
-                lyricsLayoutLines = currentLyricsLayoutLines,
-                lyricsSyncMode = currentLyricsSyncMode,
-                lyricsSyllableAnim = currentLyricsSyllableAnim,
-                lyricsLockVerticalPercent = currentLyricsLockVerticalPercent,
-                lyricsHomeVerticalPercent = currentLyricsHomeVerticalPercent,
-                lyricsHideMetadata = currentLyricsHideMetadata,
-                lyricsAlignment = currentLyricsAlignment,
-                lyricsTextSizePercent = currentLyricsTextSizePercent,
-                lyricsWidthPercent = currentLyricsWidthPercent,
-                lyricsFontStyle = currentLyricsFontStyle,
-                lyricsColorMode = currentLyricsColorMode,
-                lyricsCustomColor = currentLyricsCustomColor,
-                lyricsTextColorMode = currentLyricsTextColorMode,
-                lyricsTextColorSpeed = currentLyricsTextColorSpeed,
-                lyricsCustomColor1 = currentLyricsCustomColors[0],
-                lyricsCustomColor2 = currentLyricsCustomColors[1],
-                lyricsCustomColor3 = currentLyricsCustomColors[2],
-                lyricsGlowMode = currentLyricsGlowMode,
-                homeBlurBrightnessPercent = currentHomeBlurBrightness,
-                lockscreenOnlyMode = currentLockscreenOnly
-            )
+    private fun refreshLivePreview() {
+        updatePreviewModePills()
+        livePreviewStage?.updateParams(
+            lockTopOffsetPercent = currentOffsetPercent,
+            homeTopOffsetPercent = currentHomeOffsetPercent,
+            lockBlurPercent = currentBlurPercent,
+            homeBlurPercent = currentHomeBlurPercent,
+            lockEdgeSoftnessPercent = currentLockEdgeSoftnessPercent,
+            homeEdgeSoftnessPercent = currentHomeEdgeSoftnessPercent,
+            bgToneBalancePercent = currentBgToneBalancePercent,
+            progressiveFarBlur = currentProgressiveFarBlur,
+            forceSquareCover = currentForceSquareCover,
+            lockExpansionPercent = currentExpansionPercent,
+            homeExpansionPercent = currentHomeExpansionPercent,
+            dimPercent = currentDimPercent,
+            clockGradient = currentClockGradient,
+            bottomGradient = currentBottomGradient,
+            tintedGradients = currentTintedGradients,
+            filmGrainEnabled = currentFilmGrainEnabled,
+            isHomeMode = isPreviewHomeMode,
+            homeUseAlbumBlur = currentHomeUseAlbumBlur,
+            homeBlurStyle = currentHomeBlurStyle,
+            homeBlurFluidFrosted = currentHomeBlurFluidFrosted,
+            lockStaticFluidBg = currentLockStaticFluidBg,
+            lockStaticBgStyle = currentLockStaticBgStyle,
+            lockStaticFluidFrosted = currentLockStaticFluidFrosted,
+            homeCoverFluidBg = currentHomeCoverFluidBg,
+            homeCoverBgStyle = currentHomeCoverBgStyle,
+            homeCoverFluidFrosted = currentHomeCoverFluidFrosted,
+            showTrackMetadata = currentShowTrackMetadata,
+            metadataScreenTarget = currentMetadataScreenTarget,
+            metadataLockVerticalPercent = currentMetadataLockVerticalPercent,
+            metadataHomeVerticalPercent = currentMetadataHomeVerticalPercent,
+            metadataAlignment = currentMetadataAlignment,
+            metadataTextSizePercent = currentMetadataTextSizePercent,
+            metadataWidthPercent = currentMetadataWidthPercent,
+            metadataFontStyle = currentMetadataFontStyle,
+            metadataAnimation = currentMetadataAnimation,
+            metadataColorMode = currentMetadataColorMode,
+            metadataCustomColor = currentMetadataCustomColor,
+            metadataTextColorMode = currentMetadataTextColorMode,
+            metadataTextColorSpeed = currentMetadataTextColorSpeed,
+            metadataCustomColor1 = currentMetadataCustomColors[0],
+            metadataCustomColor2 = currentMetadataCustomColors[1],
+            metadataCustomColor3 = currentMetadataCustomColors[2],
+            metadataGlowMode = currentMetadataGlowMode,
+            showSyncedLyrics = currentShowSyncedLyrics,
+            lyricsScreenTarget = currentLyricsScreenTarget,
+            lyricsLayoutLines = currentLyricsLayoutLines,
+            lyricsSyncMode = currentLyricsSyncMode,
+            lyricsSyllableAnim = currentLyricsSyllableAnim,
+            lyricsLockVerticalPercent = currentLyricsLockVerticalPercent,
+            lyricsHomeVerticalPercent = currentLyricsHomeVerticalPercent,
+            lyricsHideMetadata = currentLyricsHideMetadata,
+            lyricsAlignment = currentLyricsAlignment,
+            lyricsTextSizePercent = currentLyricsTextSizePercent,
+            lyricsWidthPercent = currentLyricsWidthPercent,
+            lyricsFontStyle = currentLyricsFontStyle,
+            lyricsColorMode = currentLyricsColorMode,
+            lyricsCustomColor = currentLyricsCustomColor,
+            lyricsTextColorMode = currentLyricsTextColorMode,
+            lyricsTextColorSpeed = currentLyricsTextColorSpeed,
+            lyricsCustomColor1 = currentLyricsCustomColors[0],
+            lyricsCustomColor2 = currentLyricsCustomColors[1],
+            lyricsCustomColor3 = currentLyricsCustomColors[2],
+            lyricsGlowMode = currentLyricsGlowMode,
+            homeBlurBrightnessPercent = currentHomeBlurBrightness,
+            lockscreenOnlyMode = currentLockscreenOnly,
+            isAodMode = isPreviewAodMode,
+            aodBrightnessPercent = currentAodBrightnessPercent
+        )
+    }
+
+    private fun updateTintedGradientsVisibility() {
+        val showTinted = currentClockGradient || currentBottomGradient
+        tintedGradientsContainer?.visibility = if (showTinted) View.VISIBLE else View.GONE
+    }
+
+    private fun triggerTransitionPreviewDemo() {
+        if (!currentHomeUseAlbumBlur && isPreviewHomeMode) {
+            isPreviewHomeMode = false
+            refreshLivePreview()
         }
-
-        fun updateTintedGradientsVisibility() {
-            val showTinted = currentClockGradient || currentBottomGradient
-            tintedGradientsContainer?.visibility = if (showTinted) View.VISIBLE else View.GONE
+        val demoStyle = if (currentTrackTransitionRandom) {
+            val chosen = (0..7).filter { it != lastPreviewRandomStyle }.random()
+            lastPreviewRandomStyle = chosen
+            chosen
+        } else {
+            currentTrackTransitionStyle
         }
+        livePreviewStage?.playTransitionDemo(demoStyle, currentTrackTransitionSpeed)
+    }
 
+
+    private fun initRootAndAmbientLayer(isLiquidGlass: Boolean): RootLayoutBundle {
         // =========================================================================
         // CONTAINER RAIZ (TOPO FIXO + CONTEÚDO ROLÁVEL POR ABAS)
         // =========================================================================
@@ -912,6 +1305,17 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
+        return RootLayoutBundle(
+            rootWrapper = rootWrapper,
+            mainRoot = mainRoot,
+            fixedTopContainer = fixedTopContainer,
+            contentScrollView = contentScrollView,
+            scrollInnerLayout = scrollInnerLayout
+        )
+    }
+
+
+    private fun buildTopHeaderAndPreview(fixedTopContainer: LinearLayout, isLiquidGlass: Boolean) {
         // =========================================================================
         // 1. CABEÇALHO COMPACTO (MusicWallpaper + ÍCONE MATERIAL EXPRESSIVE)
         // =========================================================================
@@ -1014,6 +1418,7 @@ class MainActivity : AppCompatActivity() {
                 dp(156)
             )
             setOnClickListener {
+                if (isPreviewAodMode) return@setOnClickListener
                 if (!currentHomeUseAlbumBlur && isPreviewHomeMode) {
                     isPreviewHomeMode = false
                     refreshLivePreview()
@@ -1033,8 +1438,9 @@ class MainActivity : AppCompatActivity() {
         val previewToggleBar = M3SegmentedBar(
             context = this,
             labels = listOf(
-                getString(R.string.preview_tab_lockscreen),
-                getString(R.string.preview_tab_home)
+                getString(R.string.tab_lockscreen),
+                getString(R.string.tab_home),
+                getString(R.string.tab_aod)
             ),
             containerBgColor = if (isLiquidGlass) palette.glassSubSurfaceBg else palette.subCardBg,
             indicatorColor = palette.accentSoft,
@@ -1042,16 +1448,22 @@ class MainActivity : AppCompatActivity() {
             unselectedTextColor = palette.secondaryText,
             rippleColor = withAlpha(palette.accent, 0.14f),
             textSizeSp = 12f,
-            itemHorizontalPaddingDp = 16,
+            itemHorizontalPaddingDp = 12,
             itemVerticalPaddingDp = 6,
             equalWidth = false,
-            initialIndex = if (isPreviewHomeMode) 1 else 0,
+            initialIndex = when {
+                isPreviewAodMode -> 2
+                isPreviewHomeMode -> 1
+                else -> 0
+            },
             palette = palette,
             sharedAmbientBackdrop = sharedAmbientBackdrop,
             floatingPillStyle = false
         ) { idx ->
+            val wantAod = (idx == 2)
             val wantHome = (idx == 1)
-            if (isPreviewHomeMode != wantHome) {
+            if (isPreviewAodMode != wantAod || isPreviewHomeMode != wantHome) {
+                isPreviewAodMode = wantAod
                 isPreviewHomeMode = wantHome
                 refreshLivePreview()
             }
@@ -1073,6 +1485,10 @@ class MainActivity : AppCompatActivity() {
         fixedTopContainer.addView(previewCard)
         fixedTopContainer.addView(createSpacer(10))
 
+    }
+
+
+    private fun buildStatusBarCard(fixedTopContainer: LinearLayout, isLiquidGlass: Boolean) {
         // =========================================================================
         // 3. PAINEL DE STATUS EM TEMPO REAL + BOTÃO CTA PRINCIPAL
         // =========================================================================
@@ -1169,53 +1585,54 @@ class MainActivity : AppCompatActivity() {
         statusBarCard.addView(serviceStatusPill)
         statusBarCard.addView(btnConfigureWallpaper)
         fixedTopContainer.addView(statusBarCard)
+    }
 
-        // =========================================================================
-        // 4. BARRA DE NAVEGAÇÃO FLUTUANTE INFERIOR EM PÍLULA COM ÍCONES (4 ABAS)
-        // =========================================================================
-        val tabLockContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val tabHomeContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val tabMediaContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val tabSystemContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        val tabContainers = listOf(tabLockContainer, tabHomeContainer, tabMediaContainer, tabSystemContainer)
+    private fun applyActiveTab(index: Int, syncPreview: Boolean = true, animateBar: Boolean = true) {
+        activeTabIndex = index.coerceIn(0, 4)
+        floatingNavBarRef?.selectIndex(activeTabIndex, animate = animateBar)
+        tabContainers.forEachIndexed { i, container ->
+            container.visibility = if (i == activeTabIndex) View.VISIBLE else View.GONE
+        }
+        if (syncPreview) {
+            when (activeTabIndex) {
+                0 -> {
+                    isPreviewAodMode = false
+                    isPreviewHomeMode = false
+                    refreshLivePreview()
+                }
+                1 -> {
+                    isPreviewAodMode = false
+                    isPreviewHomeMode = true
+                    refreshLivePreview()
+                }
+                4 -> {
+                    isPreviewAodMode = true
+                    refreshLivePreview()
+                }
+            }
+        }
+        val scrollView = contentScrollViewRef
+        scrollView?.scrollTo(0, 0)
+        if (isLiquidGlassUi) {
+            scrollView?.post {
+                invalidateVisibleScrollGlassContainers()
+                scrollEdgeBlurView?.refreshEdgeState()
+                bottomScrollEdgeBlurView?.refreshEdgeState()
+                floatingNavBarRef?.invalidateBackdrop()
+            }
+        }
+    }
+
+
+    private fun buildFloatingNavBar(contentScrollView: ScrollView, isLiquidGlass: Boolean): FloatingNavPillBar {
         val tabLabels = listOf(
             getString(R.string.tab_lockscreen),
             getString(R.string.tab_home),
             getString(R.string.tab_media),
-            getString(R.string.tab_system)
+            getString(R.string.tab_system),
+            getString(R.string.tab_aod)
         )
-        var floatingNavBarLocal: FloatingNavPillBar? = null
-
-        fun applyActiveTab(index: Int, syncPreview: Boolean = true, animateBar: Boolean = true) {
-            activeTabIndex = index.coerceIn(0, 3)
-            floatingNavBarLocal?.selectIndex(activeTabIndex, animate = animateBar)
-            tabContainers.forEachIndexed { i, container ->
-                container.visibility = if (i == activeTabIndex) View.VISIBLE else View.GONE
-            }
-            if (syncPreview) {
-                when (activeTabIndex) {
-                    0 -> {
-                        isPreviewHomeMode = false
-                        refreshLivePreview()
-                    }
-                    1 -> {
-                        isPreviewHomeMode = true
-                        refreshLivePreview()
-                    }
-                }
-            }
-            contentScrollView.scrollTo(0, 0)
-            if (isLiquidGlass) {
-                contentScrollView.post {
-                    invalidateVisibleScrollGlassContainers()
-                    scrollEdgeBlurView?.refreshEdgeState()
-                    bottomScrollEdgeBlurView?.refreshEdgeState()
-                    floatingNavBarRef?.invalidateBackdrop()
-                }
-            }
-        }
-
         val floatingNavBar = FloatingNavPillBar(
             context = this,
             palette = palette,
@@ -1227,11 +1644,16 @@ class MainActivity : AppCompatActivity() {
         ) { idx ->
             if (activeTabIndex != idx) {
                 applyActiveTab(idx, syncPreview = true, animateBar = true)
-            } else if (idx == 0 && isPreviewHomeMode) {
+            } else if (idx == 0 && (isPreviewHomeMode || isPreviewAodMode)) {
+                isPreviewAodMode = false
                 isPreviewHomeMode = false
                 refreshLivePreview()
-            } else if (idx == 1 && !isPreviewHomeMode) {
+            } else if (idx == 1 && (!isPreviewHomeMode || isPreviewAodMode)) {
+                isPreviewAodMode = false
                 isPreviewHomeMode = true
+                refreshLivePreview()
+            } else if (idx == 4 && !isPreviewAodMode) {
+                isPreviewAodMode = true
                 refreshLivePreview()
             }
         }.apply {
@@ -1243,9 +1665,168 @@ class MainActivity : AppCompatActivity() {
                 bottomMargin = dp(14)
             }
         }
-        floatingNavBarLocal = floatingNavBar
+        val badgesOverlay = WhatsNewUi.NavBarBadgesOverlayView(
+            context = this,
+            palette = palette,
+            tabIds = WhatsNewCatalog.TAB_ORDER
+        ).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START
+            )
+        }
+        floatingNavBar.addView(badgesOverlay)
+        navBarBadgesOverlay = badgesOverlay
         floatingNavBarRef = floatingNavBar
+        return floatingNavBar
+    }
 
+    private fun refreshAccordionSummaries() {
+        // 1 — Capa e Enquadramento
+        val ratioLabel = if (currentForceSquareCover) "1:1" else "3:4"
+        accCoverFramingRef?.summaryTv?.text = getString(
+            R.string.summary_cover_framing,
+            ratioLabel,
+            currentOffsetPercent,
+            currentExpansionPercent
+        )
+
+        // 2 — Fundo e Blur
+        val bgBlurBaseSummary = if (currentLockStaticFluidBg) {
+            val styleName = when (currentLockStaticBgStyle) {
+                1 -> getString(R.string.lock_static_bg_style_spin)
+                2 -> getString(R.string.lock_static_bg_style_aurora)
+                3 -> getString(R.string.lock_static_bg_style_orbs)
+                else -> getString(R.string.lock_static_bg_style_fluid)
+            }
+            if (currentLockStaticFluidFrosted) {
+                getString(
+                    R.string.summary_bg_blur_three,
+                    currentBlurPercent,
+                    styleName,
+                    getString(R.string.summary_frosted)
+                )
+            } else {
+                getString(R.string.summary_bg_blur_two, currentBlurPercent, styleName)
+            }
+        } else {
+            val mirroredLabel = getString(R.string.summary_mirrored)
+            if (currentProgressiveFarBlur) {
+                getString(
+                    R.string.summary_bg_blur_three,
+                    currentBlurPercent,
+                    mirroredLabel,
+                    getString(R.string.summary_progressive_short)
+                )
+            } else {
+                getString(R.string.summary_bg_blur_two, currentBlurPercent, mirroredLabel)
+            }
+        }
+        accBgBlurRef?.summaryTv?.text = when {
+            currentBgToneBalancePercent < 50 -> "$bgBlurBaseSummary • ${getString(R.string.bg_tone_dark)} ${currentBgToneBalancePercent}%"
+            currentBgToneBalancePercent > 50 -> "$bgBlurBaseSummary • ${getString(R.string.bg_tone_cover_color)} ${currentBgToneBalancePercent}%"
+            else -> bgBlurBaseSummary
+        }
+
+        // 3 — Luz, Sombras e Dimmer
+        val shadowsStatus = when {
+            !currentClockGradient && !currentBottomGradient -> getString(R.string.summary_off)
+            currentTintedGradients -> getString(R.string.summary_shadows_tinted)
+            else -> getString(R.string.summary_on)
+        }
+        val nightStatus = when (currentNightDimmerMode) {
+            1 -> getString(R.string.night_dimmer_system_dark)
+            2 -> getString(R.string.night_dimmer_schedule)
+            else -> getString(R.string.summary_off)
+        }
+        accLightShadowsRef?.summaryTv?.text = getString(
+            R.string.summary_light_shadows,
+            currentDimPercent,
+            shadowsStatus,
+            nightStatus
+        )
+
+        // 4 — Animações e Movimento
+        val transitionName = if (currentTrackTransitionRandom) {
+            getString(R.string.transition_style_random)
+        } else {
+            when (currentTrackTransitionStyle) {
+                1 -> getString(R.string.transition_style_blur)
+                2 -> getString(R.string.transition_style_slide)
+                3 -> getString(R.string.transition_style_organic)
+                4 -> getString(R.string.transition_style_iris)
+                5 -> getString(R.string.transition_style_prism)
+                6 -> getString(R.string.transition_style_rack_focus)
+                7 -> getString(R.string.transition_style_ripple)
+                else -> getString(R.string.transition_style_fade)
+            }
+        }
+        val zoomStatus = if (currentStaticZoomEnabled) getString(R.string.summary_on) else getString(R.string.summary_off)
+        val parallaxStatus = if (currentGyroParallaxEnabled) getString(R.string.summary_on) else getString(R.string.summary_off)
+        accAnimMotionRef?.summaryTv?.text = getString(
+            R.string.summary_anim_motion,
+            transitionName,
+            zoomStatus,
+            parallaxStatus
+        )
+
+        // 5 — Metadados
+        accMetadataRef?.summaryTv?.text = if (!currentShowTrackMetadata) {
+            getString(R.string.night_dimmer_off)
+        } else {
+            val targetLabel = when (currentMetadataScreenTarget) {
+                1 -> getString(R.string.lyrics_target_home)
+                2 -> getString(R.string.lyrics_target_both)
+                else -> getString(R.string.lyrics_target_lock)
+            }
+            val alignLabel = when (currentMetadataAlignment) {
+                0 -> getString(R.string.metadata_align_left)
+                2 -> getString(R.string.metadata_align_right)
+                else -> getString(R.string.metadata_align_center)
+            }
+            val fontLabel = when (currentMetadataFontStyle) {
+                1 -> getString(R.string.metadata_font_light)
+                2 -> getString(R.string.metadata_font_serif)
+                3 -> getString(R.string.metadata_font_serif_italic)
+                4 -> getString(R.string.metadata_font_condensed)
+                5 -> getString(R.string.metadata_font_mono)
+                6 -> getString(R.string.metadata_font_vinyl)
+                else -> getString(R.string.metadata_font_sans)
+            }
+            getString(R.string.summary_metadata_active_target, targetLabel, alignLabel, fontLabel)
+        }
+
+        // 6 — Letras Sincronizadas
+        accLyricsRef?.summaryTv?.text = if (!currentShowSyncedLyrics) {
+            getString(R.string.night_dimmer_off)
+        } else {
+            val targetLabel = when (currentLyricsScreenTarget) {
+                1 -> getString(R.string.lyrics_target_home)
+                2 -> getString(R.string.lyrics_target_both)
+                else -> getString(R.string.lyrics_target_lock)
+            }
+            val linesLabel = when (currentLyricsLayoutLines) {
+                1 -> getString(R.string.lyrics_lines_1)
+                3 -> getString(R.string.lyrics_lines_3)
+                else -> getString(R.string.lyrics_lines_2)
+            }
+            val syncLabel = if (currentLyricsSyncMode == 1) {
+                getString(R.string.lyrics_sync_syllable_short)
+            } else {
+                getString(R.string.lyrics_sync_line_short)
+            }
+            if (currentLyricsOffsetMs != 0) {
+                val sign = if (currentLyricsOffsetMs > 0) "+" else ""
+                val offsetText = "$sign${currentLyricsOffsetMs} ms"
+                getString(R.string.summary_lyrics_active_offset, targetLabel, linesLabel, syncLabel, offsetText)
+            } else {
+                getString(R.string.summary_lyrics_active, targetLabel, linesLabel, syncLabel)
+            }
+        }
+    }
+
+    private fun buildLockTab(tabLockContainer: LinearLayout, prefs: SharedPreferences, isLiquidGlass: Boolean) {
         // =========================================================================
         // ABA 1: BLOQUEIO (PRESETS + 5 ACORDEÕES COM RESUMO DINÂMICO + RESET)
         // =========================================================================
@@ -1271,183 +1852,100 @@ class MainActivity : AppCompatActivity() {
             title = getString(R.string.accordion_cover_framing_title),
             initialSummary = "",
             initiallyExpanded = false,
-            groupPosition = AccordionGroupPosition.TOP
+            groupPosition = AccordionGroupPosition.TOP,
+            accordionId = "acc_cover_framing"
         )
         val accBgBlur = createAccordionCard(
             title = getString(R.string.accordion_bg_blur_title),
             initialSummary = "",
             initiallyExpanded = false,
-            groupPosition = AccordionGroupPosition.MIDDLE
+            groupPosition = AccordionGroupPosition.MIDDLE,
+            accordionId = "acc_bg_blur"
         )
         val accLightShadows = createAccordionCard(
             title = getString(R.string.accordion_light_shadows_title),
             initialSummary = "",
             initiallyExpanded = false,
-            groupPosition = AccordionGroupPosition.MIDDLE
+            groupPosition = AccordionGroupPosition.MIDDLE,
+            accordionId = "acc_light_shadows"
         )
         val accAnimMotion = createAccordionCard(
             title = getString(R.string.accordion_anim_motion_title),
             initialSummary = "",
             initiallyExpanded = false,
-            groupPosition = AccordionGroupPosition.MIDDLE
+            groupPosition = AccordionGroupPosition.MIDDLE,
+            accordionId = "acc_anim_motion"
         )
         val accMetadata = createAccordionCard(
             title = getString(R.string.accordion_metadata_title),
             initialSummary = "",
             initiallyExpanded = false,
-            groupPosition = AccordionGroupPosition.MIDDLE
+            groupPosition = AccordionGroupPosition.MIDDLE,
+            accordionId = "acc_metadata"
         )
         val accLyrics = createAccordionCard(
             title = getString(R.string.accordion_lyrics_title),
             initialSummary = "",
             initiallyExpanded = false,
-            groupPosition = AccordionGroupPosition.BOTTOM
+            groupPosition = AccordionGroupPosition.BOTTOM,
+            accordionId = "acc_lyrics"
         )
 
-        fun refreshAccordionSummaries() {
-            // 1 — Capa e Enquadramento
-            val ratioLabel = if (currentForceSquareCover) "1:1" else "3:4"
-            accCoverFraming.summaryTv.text = getString(
-                R.string.summary_cover_framing,
-                ratioLabel,
-                currentOffsetPercent,
-                currentExpansionPercent
-            )
+        accCoverFramingRef = accCoverFraming
+        accBgBlurRef = accBgBlur
+        accLightShadowsRef = accLightShadows
+        accAnimMotionRef = accAnimMotion
+        accMetadataRef = accMetadata
+        accLyricsRef = accLyrics
 
-            // 2 — Fundo e Blur
-            val bgBlurBaseSummary = if (currentLockStaticFluidBg) {
-                val styleName = when (currentLockStaticBgStyle) {
-                    1 -> getString(R.string.lock_static_bg_style_spin)
-                    2 -> getString(R.string.lock_static_bg_style_aurora)
-                    3 -> getString(R.string.lock_static_bg_style_orbs)
-                    else -> getString(R.string.lock_static_bg_style_fluid)
-                }
-                if (currentLockStaticFluidFrosted) {
-                    getString(
-                        R.string.summary_bg_blur_three,
-                        currentBlurPercent,
-                        styleName,
-                        getString(R.string.summary_frosted)
-                    )
-                } else {
-                    getString(R.string.summary_bg_blur_two, currentBlurPercent, styleName)
-                }
-            } else {
-                val mirroredLabel = getString(R.string.summary_mirrored)
-                if (currentProgressiveFarBlur) {
-                    getString(
-                        R.string.summary_bg_blur_three,
-                        currentBlurPercent,
-                        mirroredLabel,
-                        getString(R.string.summary_progressive_short)
-                    )
-                } else {
-                    getString(R.string.summary_bg_blur_two, currentBlurPercent, mirroredLabel)
-                }
-            }
-            accBgBlur.summaryTv.text = when {
-                currentBgToneBalancePercent < 50 -> "$bgBlurBaseSummary • ${getString(R.string.bg_tone_dark)} ${currentBgToneBalancePercent}%"
-                currentBgToneBalancePercent > 50 -> "$bgBlurBaseSummary • ${getString(R.string.bg_tone_cover_color)} ${currentBgToneBalancePercent}%"
-                else -> bgBlurBaseSummary
-            }
+        buildLockFramingAccordion(accCoverFraming, prefs)
+        buildLockBlurAccordion(accBgBlur, prefs, isLiquidGlass)
+        buildLockLightAccordion(accLightShadows, prefs, isLiquidGlass)
+        buildLockMotionAccordion(accAnimMotion, prefs, isLiquidGlass)
+        buildLockMetadataAccordion(accMetadata, prefs, isLiquidGlass)
+        buildLockLyricsAccordion(accLyrics, prefs, isLiquidGlass)
 
-            // 3 — Luz, Sombras e Dimmer
-            val shadowsStatus = when {
-                !currentClockGradient && !currentBottomGradient -> getString(R.string.summary_off)
-                currentTintedGradients -> getString(R.string.summary_shadows_tinted)
-                else -> getString(R.string.summary_on)
+        VisualPreset.values().forEachIndexed { idx, preset ->
+            val pill = TextView(this).apply {
+                text = getString(preset.labelRes)
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (idx < VisualPreset.values().lastIndex) marginEnd = dp(8)
+                }
+                setOnClickListener { applyVisualPreset(preset, prefs) }
             }
-            val nightStatus = when (currentNightDimmerMode) {
-                1 -> getString(R.string.night_dimmer_system_dark)
-                2 -> getString(R.string.night_dimmer_schedule)
-                else -> getString(R.string.summary_off)
-            }
-            accLightShadows.summaryTv.text = getString(
-                R.string.summary_light_shadows,
-                currentDimPercent,
-                shadowsStatus,
-                nightStatus
-            )
-
-            // 4 — Animações e Movimento
-            val transitionName = if (currentTrackTransitionRandom) {
-                getString(R.string.transition_style_random)
-            } else {
-                when (currentTrackTransitionStyle) {
-                    1 -> getString(R.string.transition_style_blur)
-                    2 -> getString(R.string.transition_style_slide)
-                    3 -> getString(R.string.transition_style_organic)
-                    4 -> getString(R.string.transition_style_iris)
-                    5 -> getString(R.string.transition_style_prism)
-                    6 -> getString(R.string.transition_style_rack_focus)
-                    7 -> getString(R.string.transition_style_ripple)
-                    else -> getString(R.string.transition_style_fade)
-                }
-            }
-            val zoomStatus = if (currentStaticZoomEnabled) getString(R.string.summary_on) else getString(R.string.summary_off)
-            val parallaxStatus = if (currentGyroParallaxEnabled) getString(R.string.summary_on) else getString(R.string.summary_off)
-            accAnimMotion.summaryTv.text = getString(
-                R.string.summary_anim_motion,
-                transitionName,
-                zoomStatus,
-                parallaxStatus
-            )
-
-            // 5 — Metadados
-            accMetadata.summaryTv.text = if (!currentShowTrackMetadata) {
-                getString(R.string.night_dimmer_off)
-            } else {
-                val targetLabel = when (currentMetadataScreenTarget) {
-                    1 -> getString(R.string.lyrics_target_home)
-                    2 -> getString(R.string.lyrics_target_both)
-                    else -> getString(R.string.lyrics_target_lock)
-                }
-                val alignLabel = when (currentMetadataAlignment) {
-                    0 -> getString(R.string.metadata_align_left)
-                    2 -> getString(R.string.metadata_align_right)
-                    else -> getString(R.string.metadata_align_center)
-                }
-                val fontLabel = when (currentMetadataFontStyle) {
-                    1 -> getString(R.string.metadata_font_light)
-                    2 -> getString(R.string.metadata_font_serif)
-                    3 -> getString(R.string.metadata_font_serif_italic)
-                    4 -> getString(R.string.metadata_font_condensed)
-                    5 -> getString(R.string.metadata_font_mono)
-                    6 -> getString(R.string.metadata_font_vinyl)
-                    else -> getString(R.string.metadata_font_sans)
-                }
-                getString(R.string.summary_metadata_active_target, targetLabel, alignLabel, fontLabel)
-            }
-
-            // 6 — Letras Sincronizadas
-            accLyrics.summaryTv.text = if (!currentShowSyncedLyrics) {
-                getString(R.string.night_dimmer_off)
-            } else {
-                val targetLabel = when (currentLyricsScreenTarget) {
-                    1 -> getString(R.string.lyrics_target_home)
-                    2 -> getString(R.string.lyrics_target_both)
-                    else -> getString(R.string.lyrics_target_lock)
-                }
-                val linesLabel = when (currentLyricsLayoutLines) {
-                    1 -> getString(R.string.lyrics_lines_1)
-                    3 -> getString(R.string.lyrics_lines_3)
-                    else -> getString(R.string.lyrics_lines_2)
-                }
-                val syncLabel = if (currentLyricsSyncMode == 1) {
-                    getString(R.string.lyrics_sync_syllable_short)
-                } else {
-                    getString(R.string.lyrics_sync_line_short)
-                }
-                if (currentLyricsOffsetMs != 0) {
-                    val sign = if (currentLyricsOffsetMs > 0) "+" else ""
-                    val offsetText = "$sign${currentLyricsOffsetMs} ms"
-                    getString(R.string.summary_lyrics_active_offset, targetLabel, linesLabel, syncLabel, offsetText)
-                } else {
-                    getString(R.string.summary_lyrics_active, targetLabel, linesLabel, syncLabel)
-                }
-            }
+            presetButtons.add(Pair(preset, pill))
+            presetsRow.addView(pill)
         }
 
+        val btnResetOffset = createSecondaryButton(getString(R.string.btn_reset_pos)).apply {
+            setOnClickListener { resetLockAndHomeDefaults(prefs) }
+        }
+
+        tabLockContainer.addView(presetsCard)
+        tabLockContainer.addView(createSpacer(10))
+        tabLockContainer.addView(accCoverFraming.container)
+        tabLockContainer.addView(createSpacer(3))
+        tabLockContainer.addView(accBgBlur.container)
+        tabLockContainer.addView(createSpacer(3))
+        tabLockContainer.addView(accLightShadows.container)
+        tabLockContainer.addView(createSpacer(3))
+        tabLockContainer.addView(accAnimMotion.container)
+        tabLockContainer.addView(createSpacer(3))
+        tabLockContainer.addView(accMetadata.container)
+        tabLockContainer.addView(createSpacer(3))
+        tabLockContainer.addView(accLyrics.container)
+        tabLockContainer.addView(createSpacer(14))
+        tabLockContainer.addView(btnResetOffset)
+    }
+
+
+    private fun buildLockFramingAccordion(accCoverFraming: AccordionCard, prefs: SharedPreferences) {
         // --- Controles do Acordeão 1: Capa e Enquadramento ---
         val forceSquareRow = createSwitchRow(
             title = getString(R.string.chk_force_square_title),
@@ -1533,6 +2031,26 @@ class MainActivity : AppCompatActivity() {
         accCoverFraming.contentContainer.addView(createThinDivider())
         accCoverFraming.contentContainer.addView(landscapePosCard.container)
 
+        presetApplyUiCallbacks.add { preset, _ ->
+            lockOffsetCard.seekBar.progress = preset.topOffset
+            lockOffsetCard.valueTv.text = "${preset.topOffset}%"
+            expandCard.seekBar.progress = preset.coverExpansion
+            expandCard.valueTv.text = "${preset.coverExpansion}%"
+            forceSquareRow.switchView.setChecked(preset.forceSquareCover, animate = true)
+        }
+        resetUiCallbacks.add {
+            lockOffsetCard.seekBar.progress = 20
+            lockOffsetCard.valueTv.text = "20%"
+            landscapePosCard.seekBar.progress = 50
+            landscapePosCard.valueTv.text = "50%"
+            expandCard.seekBar.progress = 0
+            expandCard.valueTv.text = "0%"
+            forceSquareRow.switchView.setChecked(false, animate = true)
+        }
+    }
+
+
+    private fun buildLockBlurAccordion(accBgBlur: AccordionCard, prefs: SharedPreferences, isLiquidGlass: Boolean) {
         // --- Controles do Acordeão 2: Fundo e Blur ---
         val blurStrengthCard = createSliderCard(
             title = getString(R.string.slider_blur_title),
@@ -1947,6 +2465,36 @@ class MainActivity : AppCompatActivity() {
         accBgBlur.contentContainer.addView(createThinDivider())
         accBgBlur.contentContainer.addView(filmGrainRow.container)
 
+        presetApplyUiCallbacks.add { preset, _ ->
+            blurStrengthCard.seekBar.progress = preset.blurStrength - 20
+            blurStrengthCard.valueTv.text = "${preset.blurStrength}%"
+            bgToneBalanceCard.seekBar.progress = preset.bgToneBalancePercent
+            bgToneBalanceCard.valueTv.text = formatBgToneBalanceLabel(preset.bgToneBalancePercent)
+            styleBgToneLegend(preset.bgToneBalancePercent)
+            progressiveBlurRow.switchView.setChecked(preset.progressiveFarBlur, animate = true)
+            filmGrainRow.switchView.setChecked(preset.filmGrain, animate = true)
+        }
+        resetUiCallbacks.add {
+            blurStrengthCard.seekBar.progress = 80
+            blurStrengthCard.valueTv.text = "100%"
+            lockEdgeSoftnessCard.seekBar.progress = 35
+            lockEdgeSoftnessCard.valueTv.text = "35%"
+            bgToneBalanceCard.seekBar.progress = 50
+            bgToneBalanceCard.valueTv.text = formatBgToneBalanceLabel(50)
+            styleBgToneLegend(50)
+            progressiveBlurRow.switchView.setChecked(false, animate = true)
+            filmGrainRow.switchView.setChecked(false, animate = true)
+            lockStaticFluidRow.switchView.setChecked(false, animate = true)
+            styleLockStaticBgStyleButtons(0)
+            styleLockFluidScopeButtons(false)
+            styleLockStaticFluidSpeedButtons(1)
+            lockStaticFluidFrostedRow.switchView.setChecked(false, animate = true)
+            lockStaticFluidFrostedContainer.visibility = View.GONE
+        }
+    }
+
+
+    private fun buildLockLightAccordion(accLightShadows: AccordionCard, prefs: SharedPreferences, isLiquidGlass: Boolean) {
         // --- Controles do Acordeão 3: Luz, Sombras e Dimmer ---
         val dimCard = createSliderCard(
             title = getString(R.string.slider_dim_title),
@@ -2201,6 +2749,31 @@ class MainActivity : AppCompatActivity() {
         accLightShadows.contentContainer.addView(nightDimmerScheduleContainer)
         accLightShadows.contentContainer.addView(nightDimmerExtraContainer)
 
+        presetApplyUiCallbacks.add { preset, _ ->
+            dimCard.seekBar.progress = preset.coverDim
+            dimCard.valueTv.text = "${preset.coverDim}%"
+            clockGradientRow.switchView.setChecked(preset.clockGradient, animate = true)
+            bottomGradientRow.switchView.setChecked(preset.bottomGradient, animate = true)
+            tintedGradientsRow.switchView.setChecked(preset.tintedGradients, animate = true)
+        }
+        resetUiCallbacks.add {
+            dimCard.seekBar.progress = 0
+            dimCard.valueTv.text = "0%"
+            clockGradientRow.switchView.setChecked(false, animate = true)
+            bottomGradientRow.switchView.setChecked(false, animate = true)
+            tintedGradientsRow.switchView.setChecked(false, animate = true)
+            styleNightDimmerButtons(0)
+            nightDimmerScheduleContainer.visibility = View.GONE
+            btnNightStartPill.text = getString(R.string.night_dimmer_start_label, formatScheduleMin(1320))
+            btnNightEndPill.text = getString(R.string.night_dimmer_end_label, formatScheduleMin(360))
+            nightDimmerExtraContainer.visibility = View.GONE
+            nightDimmerExtraSlider.seekBar.progress = 10
+            nightDimmerExtraSlider.valueTv.text = "20%"
+        }
+    }
+
+
+    private fun buildLockMotionAccordion(accAnimMotion: AccordionCard, prefs: SharedPreferences, isLiquidGlass: Boolean) {
         // --- Controles do Acordeão 4: Animações e Movimento ---
         val trackTransitionHeaderTv = createSectionLabel(getString(R.string.section_track_transition_title)).apply {
             setPadding(dp(2), dp(6), 0, dp(2))
@@ -2229,21 +2802,6 @@ class MainActivity : AppCompatActivity() {
                 val isSelected = (styleId == activePillId)
                 styleM3ChipPill(tv, isSelected)
             }
-        }
-
-        fun triggerTransitionPreviewDemo() {
-            if (!currentHomeUseAlbumBlur && isPreviewHomeMode) {
-                isPreviewHomeMode = false
-                refreshLivePreview()
-            }
-            val demoStyle = if (currentTrackTransitionRandom) {
-                val chosen = (0..7).filter { it != lastPreviewRandomStyle }.random()
-                lastPreviewRandomStyle = chosen
-                chosen
-            } else {
-                currentTrackTransitionStyle
-            }
-            livePreviewStage?.playTransitionDemo(demoStyle, currentTrackTransitionSpeed)
         }
 
         val transitionStyleScroll = HorizontalScrollView(this).apply {
@@ -2638,6 +3196,26 @@ class MainActivity : AppCompatActivity() {
         accAnimMotion.contentContainer.addView(gyroParallaxRow.container)
         accAnimMotion.contentContainer.addView(gyroParallaxIntensityContainer)
 
+        presetApplyUiCallbacks.add { _, resolvedGyro ->
+            gyroParallaxRow.switchView.setChecked(resolvedGyro, animate = true)
+            gyroParallaxIntensityContainer?.visibility = if (resolvedGyro) View.VISIBLE else View.GONE
+        }
+        resetUiCallbacks.add {
+            gyroParallaxRow.switchView.setChecked(false, animate = true)
+            staticZoomRow.switchView.setChecked(false, animate = true)
+            gyroParallaxIntensityContainer?.visibility = View.GONE
+            styleGyroParallaxIntensityButtons(0)
+            staticZoomSpeedContainer?.visibility = View.GONE
+            styleZoomSpeedButtons(12)
+            styleZoomIntensityButtons(6)
+            styleZoomScopeButtons(false)
+            styleTransitionStyleButtons()
+            styleTransitionSpeedButtons(1)
+        }
+    }
+
+
+    private fun buildLockMetadataAccordion(accMetadata: AccordionCard, prefs: SharedPreferences, isLiquidGlass: Boolean) {
         // --- Controles do Acordeão 5: Metadados ---
         val metadataOptionsContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -3457,6 +4035,40 @@ class MainActivity : AppCompatActivity() {
         accMetadata.contentContainer.addView(showMetadataRow.container)
         accMetadata.contentContainer.addView(metadataOptionsContainer)
 
+        onUpdateMetadataSubControls = { updateMetadataSubControlsVisibility() }
+        resetUiCallbacks.add {
+            showMetadataRow.switchView.setChecked(false, animate = true)
+            metadataOptionsContainer.visibility = View.GONE
+            styleMetadataTargetButtons(0)
+            metadataLockVerticalSlider.seekBar.progress = 78
+            metadataLockVerticalSlider.valueTv.text = "78%"
+            metadataHomeVerticalSlider.seekBar.progress = 22
+            metadataHomeVerticalSlider.valueTv.text = "22%"
+            updateMetadataSubControlsVisibility()
+            styleMetadataAlignmentButtons(1)
+            metadataSizeSlider.seekBar.progress = (100 - 60) / 5
+            metadataSizeSlider.valueTv.text = "100%"
+            metadataWidthSlider.seekBar.progress = (100 - 40) / 5
+            metadataWidthSlider.valueTv.text = "100%"
+            styleMetadataFontButtons(0)
+            styleMetadataColorModeButtons(0)
+            styleMetadataColorSpeedButtons(1)
+            metadataTextColorExtrasContainer.visibility = View.GONE
+            metadataCustomColorsContainer.visibility = View.GONE
+            styleCustomColorSwatches()
+            styleMetadataGlowButtons(0)
+            styleMetadataAnimButtons(0)
+        }
+    }
+
+
+    private fun buildLockLyricsAccordion(accLyrics: AccordionCard, prefs: SharedPreferences, isLiquidGlass: Boolean) {
+        val metadataAlignmentOptions = getMetadataAlignmentOptions()
+        val metadataFontOptions = getMetadataFontOptions()
+        val textColorModeOptions = getTextColorModeOptions()
+        val textColorSpeedOptions = getTextColorSpeedOptions()
+        val quickMetaColors = getQuickMetaColors()
+        val glowModeOptions = getGlowModeOptions()
         // --- Controles do Acordeão 6: Letras Sincronizadas ---
         fun formatLyricsOffsetMs(ms: Int): String {
             return when {
@@ -4450,6 +5062,276 @@ class MainActivity : AppCompatActivity() {
         accLyrics.contentContainer.addView(showLyricsRow.container)
         accLyrics.contentContainer.addView(lyricsOptionsContainer)
 
+        onUpdateLyricsSubControls = { updateLyricsSubControlsVisibility() }
+        resetUiCallbacks.add {
+            showLyricsRow.switchView.setChecked(false, animate = true)
+            lyricsOptionsContainer.visibility = View.GONE
+            styleLyricsTargetButtons(0)
+            styleLyricsLinesButtons(2)
+            styleLyricsSyncButtons(0)
+            styleLyricsSyllableAnimButtons(0)
+            lyricsSyllableAnimContainer.visibility = View.GONE
+            lyricsLockVerticalSlider.seekBar.progress = 76
+            lyricsLockVerticalSlider.valueTv.text = "76%"
+            lyricsHomeVerticalSlider.seekBar.progress = 22
+            lyricsHomeVerticalSlider.valueTv.text = "22%"
+            lyricsOffsetSlider.seekBar.progress = (0 - (-1500)) / 50
+            lyricsOffsetSlider.valueTv.text = formatLyricsOffsetMs(0)
+            lyricsHideMetadataRow.switchView.setChecked(true, animate = true)
+            lyricsRomanizeRow.switchView.setChecked(false, animate = true)
+            styleLyricsAlignmentButtons(1)
+            lyricsSizeSlider.seekBar.progress = (100 - 60) / 5
+            lyricsSizeSlider.valueTv.text = "100%"
+            lyricsWidthSlider.seekBar.progress = (100 - 40) / 5
+            lyricsWidthSlider.valueTv.text = "100%"
+            styleLyricsFontButtons(0)
+            styleLyricsColorModeButtons(0)
+            styleLyricsColorSpeedButtons(1)
+            lyricsTextColorExtrasContainer.visibility = View.GONE
+            lyricsCustomColorsContainer.visibility = View.GONE
+            styleLyricsCustomColorSwatches()
+            styleLyricsGlowButtons(0)
+            updateLyricsSubControlsVisibility()
+        }
+    }
+
+
+    private fun applyVisualPreset(preset: VisualPreset, prefs: SharedPreferences) {
+        val resolvedGyro = preset.gyroParallax && hasGyroscope
+        currentOffsetPercent = preset.topOffset
+        currentHomeOffsetPercent = preset.homeTopOffset
+        currentBlurPercent = preset.blurStrength
+        currentHomeBlurPercent = preset.homeBlurStrength
+        currentBgToneBalancePercent = preset.bgToneBalancePercent
+        currentProgressiveFarBlur = preset.progressiveFarBlur
+        currentForceSquareCover = preset.forceSquareCover
+        currentExpansionPercent = preset.coverExpansion
+        currentHomeExpansionPercent = preset.homeCoverExpansion
+        currentDimPercent = preset.coverDim
+        currentClockGradient = preset.clockGradient
+        currentBottomGradient = preset.bottomGradient
+        currentTintedGradients = preset.tintedGradients
+        currentFilmGrainEnabled = preset.filmGrain
+        currentGyroParallaxEnabled = resolvedGyro
+
+        presetApplyUiCallbacks.forEach { it(preset, resolvedGyro) }
+
+        updateTintedGradientsVisibility()
+        updatePresetButtonsHighlight()
+        refreshAccordionSummaries()
+        refreshLivePreview()
+
+        prefs.edit()
+            .putInt("top_offset_percent", preset.topOffset)
+            .putInt("home_top_offset_percent", preset.homeTopOffset)
+            .putInt("blur_strength_percent", preset.blurStrength)
+            .putInt("home_blur_strength_percent", preset.homeBlurStrength)
+            .putFloat(BlurVideoWallpaperService.KEY_BG_TONE_BALANCE, preset.bgToneBalancePercent / 100f)
+            .putInt("blur_color_tint_percent", if (preset.bgToneBalancePercent > 50) (preset.bgToneBalancePercent - 50) * 2 else 0)
+            .putBoolean("progressive_far_blur_enabled", preset.progressiveFarBlur)
+            .putBoolean("force_square_cover", preset.forceSquareCover)
+            .putInt("cover_expansion_percent", preset.coverExpansion)
+            .putInt("home_cover_expansion_percent", preset.homeCoverExpansion)
+            .putInt("cover_dim_percent", preset.coverDim)
+            .putBoolean("clock_top_gradient", preset.clockGradient)
+            .putBoolean("bottom_footer_gradient", preset.bottomGradient)
+            .putBoolean("tinted_edge_gradients", preset.tintedGradients)
+            .putBoolean(BlurVideoWallpaperService.KEY_FILM_GRAIN_ENABLED, preset.filmGrain)
+            .putBoolean(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_ENABLED, resolvedGyro)
+            .apply()
+        notifySettingsChanged()
+
+        Toast.makeText(
+            this,
+            getString(R.string.preset_applied_toast, getString(preset.labelRes)),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+
+    private fun resetLockAndHomeDefaults(prefs: SharedPreferences) {
+        currentOffsetPercent = 20
+        currentHomeOffsetPercent = 20
+        currentLandscapeHorizontalPercent = 50
+        currentBlurPercent = 100
+        currentHomeBlurPercent = 100
+        currentBgToneBalancePercent = 50
+        currentProgressiveFarBlur = false
+        currentForceSquareCover = false
+        currentExpansionPercent = 0
+        currentHomeExpansionPercent = 0
+        currentDimPercent = 0
+        currentClockGradient = false
+        currentBottomGradient = false
+        currentTintedGradients = false
+        currentFilmGrainEnabled = false
+        currentGyroParallaxEnabled = false
+        currentGyroParallaxIntensity = 0
+        currentLockEdgeSoftnessPercent = 35
+        currentHomeEdgeSoftnessPercent = 35
+        currentStaticZoomEnabled = false
+        currentCoverZoomOnAnimated = false
+        currentHomeBlurBrightness = 82
+        currentStaticZoomCycleSec = 12
+        currentStaticZoomIntensityPercent = 6
+        currentLockStaticFluidBg = false
+        currentLockStaticBgStyle = 0
+        currentLockStaticFluidSpeed = 1
+        currentLockStaticFluidFrosted = false
+        currentLockFluidOnAnimated = false
+        currentHomeCoverFluidBg = false
+        currentHomeCoverBgStyle = 0
+        currentHomeCoverFluidSpeed = 1
+        currentHomeCoverFluidFrosted = false
+        currentHomeCoverFluidOnAnimated = false
+        currentTrackTransitionStyle = 0
+        currentTrackTransitionRandom = false
+        currentTrackTransitionSpeed = 1
+        currentNightDimmerMode = 0
+        currentNightDimmerExtra = 20
+        currentNightDimmerStartMin = 1320
+        currentNightDimmerEndMin = 360
+        currentShowTrackMetadata = false
+        currentMetadataScreenTarget = 0
+        currentMetadataLockVerticalPercent = 78
+        currentMetadataHomeVerticalPercent = 22
+        currentMetadataAlignment = 1
+        currentMetadataTextSizePercent = 100
+        currentMetadataWidthPercent = 100
+        currentMetadataFontStyle = 0
+        currentMetadataAnimation = 0
+        currentMetadataColorMode = 0
+        currentMetadataCustomColor = Color.WHITE
+        currentMetadataTextColorMode = 0
+        currentMetadataTextColorSpeed = 1
+        currentMetadataCustomColors[0] = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_1
+        currentMetadataCustomColors[1] = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_2
+        currentMetadataCustomColors[2] = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_3
+        activeMetadataCustomSlot = 0
+        currentMetadataGlowMode = 0
+        currentShowSyncedLyrics = false
+        currentLyricsScreenTarget = 0
+        currentLyricsLayoutLines = 2
+        currentLyricsSyncMode = 0
+        currentLyricsSyllableAnim = 0
+        currentLyricsOffsetMs = 0
+        currentLyricsLockVerticalPercent = 76
+        currentLyricsHomeVerticalPercent = 22
+        currentLyricsHideMetadata = true
+        currentLyricsRomanize = false
+        currentLyricsAlignment = 1
+        currentLyricsTextSizePercent = 100
+        currentLyricsWidthPercent = 100
+        currentLyricsFontStyle = 0
+        currentLyricsColorMode = 0
+        currentLyricsCustomColor = Color.WHITE
+        currentLyricsTextColorMode = 0
+        currentLyricsTextColorSpeed = 1
+        currentLyricsCustomColors[0] = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_1
+        currentLyricsCustomColors[1] = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_2
+        currentLyricsCustomColors[2] = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_3
+        activeLyricsCustomSlot = 0
+        currentLyricsGlowMode = 0
+
+        resetUiCallbacks.forEach { it() }
+        updateTintedGradientsVisibility()
+        updatePresetButtonsHighlight()
+        refreshAccordionSummaries()
+        refreshLivePreview()
+
+        prefs.edit()
+            .putInt("top_offset_percent", 20)
+            .putInt("home_top_offset_percent", 20)
+            .putInt("landscape_horizontal_percent", 50)
+            .putInt("blur_strength_percent", 100)
+            .putInt("home_blur_strength_percent", 100)
+            .putFloat(BlurVideoWallpaperService.KEY_BG_TONE_BALANCE, 0.5f)
+            .putInt("blur_color_tint_percent", 0)
+            .putBoolean("progressive_far_blur_enabled", false)
+            .putBoolean("force_square_cover", false)
+            .putInt("cover_expansion_percent", 0)
+            .putInt("home_cover_expansion_percent", 0)
+            .putInt("cover_dim_percent", 0)
+            .putInt("home_blur_brightness_percent", 82)
+            .putBoolean("clock_top_gradient", false)
+            .putBoolean("bottom_footer_gradient", false)
+            .putBoolean("tinted_edge_gradients", false)
+            .putBoolean(BlurVideoWallpaperService.KEY_FILM_GRAIN_ENABLED, false)
+            .putBoolean(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_ENABLED, false)
+            .putInt(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_INTENSITY, 0)
+            .putInt(BlurVideoWallpaperService.KEY_LOCK_EDGE_SOFTNESS_PERCENT, 35)
+            .putInt(BlurVideoWallpaperService.KEY_HOME_EDGE_SOFTNESS_PERCENT, 35)
+            .putBoolean("static_cover_zoom_enabled", false)
+            .putBoolean(BlurVideoWallpaperService.KEY_COVER_ZOOM_ON_ANIMATED, false)
+            .putInt("static_cover_zoom_cycle_sec", 12)
+            .putInt("static_cover_zoom_intensity_percent", 6)
+            .putBoolean(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_BG, false)
+            .putInt(BlurVideoWallpaperService.KEY_LOCK_STATIC_BG_STYLE, 0)
+            .putInt(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_SPEED, 1)
+            .putBoolean(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_FROSTED, false)
+            .putBoolean(BlurVideoWallpaperService.KEY_LOCK_FLUID_ON_ANIMATED, false)
+            .putBoolean(BlurVideoWallpaperService.KEY_HOME_COVER_FLUID_BG, false)
+            .putInt(BlurVideoWallpaperService.KEY_HOME_COVER_BG_STYLE, 0)
+            .putInt(BlurVideoWallpaperService.KEY_HOME_COVER_FLUID_SPEED, 1)
+            .putBoolean(BlurVideoWallpaperService.KEY_HOME_COVER_FLUID_FROSTED, false)
+            .putBoolean(BlurVideoWallpaperService.KEY_HOME_COVER_FLUID_ON_ANIMATED, false)
+            .putInt(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_STYLE, 0)
+            .putBoolean(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_RANDOM, false)
+            .putInt(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_SPEED, 1)
+            .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_MODE, 0)
+            .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_EXTRA, 20)
+            .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_START_MIN, 1320)
+            .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_END_MIN, 360)
+            .putBoolean(BlurVideoWallpaperService.KEY_SHOW_TRACK_METADATA, false)
+            .putInt(BlurVideoWallpaperService.KEY_METADATA_SCREEN_TARGET, 0)
+            .putInt(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT, 78)
+            .putInt(BlurVideoWallpaperService.KEY_METADATA_LOCK_VERTICAL_PERCENT, 78)
+            .putInt(BlurVideoWallpaperService.KEY_METADATA_HOME_VERTICAL_PERCENT, 22)
+            .putInt(BlurVideoWallpaperService.KEY_METADATA_ALIGNMENT, 1)
+            .putInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE, 100)
+            .putInt(BlurVideoWallpaperService.KEY_METADATA_WIDTH_PERCENT, 100)
+            .putInt(BlurVideoWallpaperService.KEY_METADATA_FONT_STYLE, 0)
+            .putInt(BlurVideoWallpaperService.KEY_METADATA_ANIMATION, 0)
+            .putInt(BlurVideoWallpaperService.KEY_METADATA_COLOR_MODE, 0)
+            .putInt(BlurVideoWallpaperService.KEY_METADATA_CUSTOM_COLOR, Color.WHITE)
+            .putInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_COLOR_MODE, 0)
+            .putInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_COLOR_SPEED, 1)
+            .putInt(BlurVideoWallpaperService.KEY_METADATA_CUSTOM_COLOR_1, BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_1)
+            .putInt(BlurVideoWallpaperService.KEY_METADATA_CUSTOM_COLOR_2, BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_2)
+            .putInt(BlurVideoWallpaperService.KEY_METADATA_CUSTOM_COLOR_3, BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_3)
+            .putInt(BlurVideoWallpaperService.KEY_METADATA_GLOW_MODE, 0)
+            .putBoolean(BlurVideoWallpaperService.KEY_SHOW_SYNCED_LYRICS, false)
+            .putInt(BlurVideoWallpaperService.KEY_LYRICS_SCREEN_TARGET, 0)
+            .putInt(BlurVideoWallpaperService.KEY_LYRICS_LAYOUT_LINES, 2)
+            .putInt(BlurVideoWallpaperService.KEY_LYRICS_SYNC_MODE, 0)
+            .putInt(BlurVideoWallpaperService.KEY_LYRICS_SYLLABLE_ANIM, 0)
+            .putInt(BlurVideoWallpaperService.KEY_LYRICS_OFFSET_MS, 0)
+            .putInt(BlurVideoWallpaperService.KEY_LYRICS_LOCK_VERTICAL_PERCENT, 76)
+            .putInt(BlurVideoWallpaperService.KEY_LYRICS_HOME_VERTICAL_PERCENT, 22)
+            .putBoolean(BlurVideoWallpaperService.KEY_LYRICS_HIDE_METADATA, true)
+            .putBoolean(BlurVideoWallpaperService.KEY_LYRICS_ROMANIZE, false)
+            .putInt(BlurVideoWallpaperService.KEY_LYRICS_ALIGNMENT, 1)
+            .putInt(BlurVideoWallpaperService.KEY_LYRICS_TEXT_SIZE, 100)
+            .putInt(BlurVideoWallpaperService.KEY_LYRICS_WIDTH_PERCENT, 100)
+            .putInt(BlurVideoWallpaperService.KEY_LYRICS_FONT_STYLE, 0)
+            .putInt(BlurVideoWallpaperService.KEY_LYRICS_COLOR_MODE, 0)
+            .putInt(BlurVideoWallpaperService.KEY_LYRICS_CUSTOM_COLOR, Color.WHITE)
+            .putInt(BlurVideoWallpaperService.KEY_LYRICS_TEXT_COLOR_MODE, 0)
+            .putInt(BlurVideoWallpaperService.KEY_LYRICS_TEXT_COLOR_SPEED, 1)
+            .putInt(BlurVideoWallpaperService.KEY_LYRICS_CUSTOM_COLOR_1, BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_1)
+            .putInt(BlurVideoWallpaperService.KEY_LYRICS_CUSTOM_COLOR_2, BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_2)
+            .putInt(BlurVideoWallpaperService.KEY_LYRICS_CUSTOM_COLOR_3, BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_3)
+            .putInt(BlurVideoWallpaperService.KEY_LYRICS_GLOW_MODE, 0)
+            .putBoolean(BlurVideoWallpaperService.KEY_GLOW_SCALE_V43_MIGRATED, true)
+            .apply()
+        notifySettingsChanged()
+    }
+
+
+    private fun buildHomeTab(tabHomeContainer: LinearLayout, prefs: SharedPreferences, isLiquidGlass: Boolean) {
+        val lockStaticBgStyleOptions = getLockStaticBgStyleOptions()
+        val fluidScopeOptions = getFluidScopeOptions()
+        val lockFluidSpeedOptions = getLockFluidSpeedOptions()
         // =========================================================================
         // ABA 2: INÍCIO (SELETOR ÚNICO DE 3 PÍLULAS: COM CAPA | DIFUSÃO | FOTO FIXA)
         // =========================================================================
@@ -5221,8 +6103,8 @@ class MainActivity : AppCompatActivity() {
                             .putBoolean("lockscreen_only_mode", targetLockOnly)
                             .apply()
                         applyHomeModeUI(modeId)
-                        updateMetadataSubControlsVisibility()
-                        updateLyricsSubControlsVisibility()
+                        onUpdateMetadataSubControls?.invoke()
+                        onUpdateLyricsSubControls?.invoke()
                         notifySettingsChanged()
                     }
                     refreshLivePreview()
@@ -5240,411 +6122,36 @@ class MainActivity : AppCompatActivity() {
         tabHomeContainer.addView(createSpacer(10))
         tabHomeContainer.addView(homeDetailsCard)
 
-        // --- Presets Visuais Rápidos e Botão Restaurar Padrões (conectados às abas Bloqueio e Início) ---
-        fun applyVisualPreset(preset: VisualPreset) {
-            val resolvedGyro = preset.gyroParallax && hasGyroscope
-            currentOffsetPercent = preset.topOffset
-            currentHomeOffsetPercent = preset.homeTopOffset
-            currentBlurPercent = preset.blurStrength
-            currentHomeBlurPercent = preset.homeBlurStrength
-            currentBgToneBalancePercent = preset.bgToneBalancePercent
-            currentProgressiveFarBlur = preset.progressiveFarBlur
-            currentForceSquareCover = preset.forceSquareCover
-            currentExpansionPercent = preset.coverExpansion
-            currentHomeExpansionPercent = preset.homeCoverExpansion
-            currentDimPercent = preset.coverDim
-            currentClockGradient = preset.clockGradient
-            currentBottomGradient = preset.bottomGradient
-            currentTintedGradients = preset.tintedGradients
-            currentFilmGrainEnabled = preset.filmGrain
-            currentGyroParallaxEnabled = resolvedGyro
-
-            lockOffsetCard.seekBar.progress = preset.topOffset
-            lockOffsetCard.valueTv.text = "${preset.topOffset}%"
+        presetApplyUiCallbacks.add { preset, _ ->
             homeOffsetCard.seekBar.progress = preset.homeTopOffset
             homeOffsetCard.valueTv.text = "${preset.homeTopOffset}%"
-            blurStrengthCard.seekBar.progress = preset.blurStrength - 20
-            blurStrengthCard.valueTv.text = "${preset.blurStrength}%"
             homeBlurStrengthCard.seekBar.progress = preset.homeBlurStrength - 20
             homeBlurStrengthCard.valueTv.text = "${preset.homeBlurStrength}%"
-            bgToneBalanceCard.seekBar.progress = preset.bgToneBalancePercent
-            bgToneBalanceCard.valueTv.text = formatBgToneBalanceLabel(preset.bgToneBalancePercent)
-            styleBgToneLegend(preset.bgToneBalancePercent)
-            expandCard.seekBar.progress = preset.coverExpansion
-            expandCard.valueTv.text = "${preset.coverExpansion}%"
             homeExpandCard.seekBar.progress = preset.homeCoverExpansion
             homeExpandCard.valueTv.text = "${preset.homeCoverExpansion}%"
-            dimCard.seekBar.progress = preset.coverDim
-            dimCard.valueTv.text = "${preset.coverDim}%"
-
-            progressiveBlurRow.switchView.setChecked(preset.progressiveFarBlur, animate = true)
-            forceSquareRow.switchView.setChecked(preset.forceSquareCover, animate = true)
-            clockGradientRow.switchView.setChecked(preset.clockGradient, animate = true)
-            bottomGradientRow.switchView.setChecked(preset.bottomGradient, animate = true)
-            tintedGradientsRow.switchView.setChecked(preset.tintedGradients, animate = true)
-            filmGrainRow.switchView.setChecked(preset.filmGrain, animate = true)
-            gyroParallaxRow.switchView.setChecked(resolvedGyro, animate = true)
-            gyroParallaxIntensityContainer?.visibility = if (resolvedGyro) View.VISIBLE else View.GONE
-
-            updateTintedGradientsVisibility()
-            updatePresetButtonsHighlight()
-            refreshAccordionSummaries()
-            refreshLivePreview()
-
-            prefs.edit()
-                .putInt("top_offset_percent", preset.topOffset)
-                .putInt("home_top_offset_percent", preset.homeTopOffset)
-                .putInt("blur_strength_percent", preset.blurStrength)
-                .putInt("home_blur_strength_percent", preset.homeBlurStrength)
-                .putFloat(BlurVideoWallpaperService.KEY_BG_TONE_BALANCE, preset.bgToneBalancePercent / 100f)
-                .putInt("blur_color_tint_percent", if (preset.bgToneBalancePercent > 50) (preset.bgToneBalancePercent - 50) * 2 else 0)
-                .putBoolean("progressive_far_blur_enabled", preset.progressiveFarBlur)
-                .putBoolean("force_square_cover", preset.forceSquareCover)
-                .putInt("cover_expansion_percent", preset.coverExpansion)
-                .putInt("home_cover_expansion_percent", preset.homeCoverExpansion)
-                .putInt("cover_dim_percent", preset.coverDim)
-                .putBoolean("clock_top_gradient", preset.clockGradient)
-                .putBoolean("bottom_footer_gradient", preset.bottomGradient)
-                .putBoolean("tinted_edge_gradients", preset.tintedGradients)
-                .putBoolean(BlurVideoWallpaperService.KEY_FILM_GRAIN_ENABLED, preset.filmGrain)
-                .putBoolean(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_ENABLED, resolvedGyro)
-                .apply()
-            notifySettingsChanged()
-
-            Toast.makeText(
-                this,
-                getString(R.string.preset_applied_toast, getString(preset.labelRes)),
-                Toast.LENGTH_SHORT
-            ).show()
         }
-
-        VisualPreset.values().forEachIndexed { idx, preset ->
-            val pill = TextView(this).apply {
-                text = getString(preset.labelRes)
-                gravity = Gravity.CENTER
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                setPadding(dp(14), dp(8), dp(14), dp(8))
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    if (idx < VisualPreset.values().lastIndex) marginEnd = dp(8)
-                }
-                setOnClickListener { applyVisualPreset(preset) }
-            }
-            presetButtons.add(Pair(preset, pill))
-            presetsRow.addView(pill)
+        resetUiCallbacks.add {
+            homeOffsetCard.seekBar.progress = 20
+            homeOffsetCard.valueTv.text = "20%"
+            homeBlurStrengthCard.seekBar.progress = 80
+            homeBlurStrengthCard.valueTv.text = "100%"
+            homeEdgeSoftnessCard.seekBar.progress = 35
+            homeEdgeSoftnessCard.valueTv.text = "35%"
+            homeExpandCard.seekBar.progress = 0
+            homeExpandCard.valueTv.text = "0%"
+            homeBlurBrightSlider.seekBar.progress = 42
+            homeBlurBrightSlider.valueTv.text = "82%"
+            homeCoverFluidRow.switchView.setChecked(false, animate = true)
+            styleHomeCoverBgStyleButtons(0)
+            styleHomeCoverFluidScopeButtons(false)
+            styleHomeCoverFluidSpeedButtons(1)
+            homeCoverFluidFrostedRow.switchView.setChecked(false, animate = true)
+            homeCoverFluidSubContainer.visibility = View.GONE
         }
-        updatePresetButtonsHighlight()
+    }
 
-        val btnResetOffset = createSecondaryButton(getString(R.string.btn_reset_pos)).apply {
-            setOnClickListener {
-                currentOffsetPercent = 20
-                currentHomeOffsetPercent = 20
-                currentLandscapeHorizontalPercent = 50
-                currentBlurPercent = 100
-                currentHomeBlurPercent = 100
-                currentBgToneBalancePercent = 50
-                currentProgressiveFarBlur = false
-                currentForceSquareCover = false
-                currentExpansionPercent = 0
-                currentHomeExpansionPercent = 0
-                currentDimPercent = 0
-                currentClockGradient = false
-                currentBottomGradient = false
-                currentTintedGradients = false
-                currentFilmGrainEnabled = false
-                currentGyroParallaxEnabled = false
-                currentGyroParallaxIntensity = 0
-                currentLockEdgeSoftnessPercent = 35
-                currentHomeEdgeSoftnessPercent = 35
-                currentStaticZoomEnabled = false
-                currentCoverZoomOnAnimated = false
-                currentHomeBlurBrightness = 82
-                currentStaticZoomCycleSec = 12
-                currentStaticZoomIntensityPercent = 6
-                currentLockStaticFluidBg = false
-                currentLockStaticBgStyle = 0
-                currentLockStaticFluidSpeed = 1
-                currentLockStaticFluidFrosted = false
-                currentLockFluidOnAnimated = false
-                currentHomeCoverFluidBg = false
-                currentHomeCoverBgStyle = 0
-                currentHomeCoverFluidSpeed = 1
-                currentHomeCoverFluidFrosted = false
-                currentHomeCoverFluidOnAnimated = false
-                currentTrackTransitionStyle = 0
-                currentTrackTransitionRandom = false
-                currentTrackTransitionSpeed = 1
-                currentNightDimmerMode = 0
-                currentNightDimmerExtra = 20
-                currentNightDimmerStartMin = 1320
-                currentNightDimmerEndMin = 360
-                currentShowTrackMetadata = false
-                currentMetadataScreenTarget = 0
-                currentMetadataLockVerticalPercent = 78
-                currentMetadataHomeVerticalPercent = 22
-                currentMetadataAlignment = 1
-                currentMetadataTextSizePercent = 100
-                currentMetadataWidthPercent = 100
-                currentMetadataFontStyle = 0
-                currentMetadataAnimation = 0
-                currentMetadataColorMode = 0
-                currentMetadataCustomColor = Color.WHITE
-                currentMetadataTextColorMode = 0
-                currentMetadataTextColorSpeed = 1
-                currentMetadataCustomColors[0] = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_1
-                currentMetadataCustomColors[1] = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_2
-                currentMetadataCustomColors[2] = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_3
-                activeMetadataCustomSlot = 0
-                currentMetadataGlowMode = 0
-                currentShowSyncedLyrics = false
-                currentLyricsScreenTarget = 0
-                currentLyricsLayoutLines = 2
-                currentLyricsSyncMode = 0
-                currentLyricsSyllableAnim = 0
-                currentLyricsOffsetMs = 0
-                currentLyricsLockVerticalPercent = 76
-                currentLyricsHomeVerticalPercent = 22
-                currentLyricsHideMetadata = true
-                currentLyricsRomanize = false
-                currentLyricsAlignment = 1
-                currentLyricsTextSizePercent = 100
-                currentLyricsWidthPercent = 100
-                currentLyricsFontStyle = 0
-                currentLyricsColorMode = 0
-                currentLyricsCustomColor = Color.WHITE
-                currentLyricsTextColorMode = 0
-                currentLyricsTextColorSpeed = 1
-                currentLyricsCustomColors[0] = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_1
-                currentLyricsCustomColors[1] = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_2
-                currentLyricsCustomColors[2] = BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_3
-                activeLyricsCustomSlot = 0
-                currentLyricsGlowMode = 0
 
-                lockOffsetCard.seekBar.progress = 20
-                lockOffsetCard.valueTv.text = "20%"
-                homeOffsetCard.seekBar.progress = 20
-                homeOffsetCard.valueTv.text = "20%"
-                landscapePosCard.seekBar.progress = 50
-                landscapePosCard.valueTv.text = "50%"
-                blurStrengthCard.seekBar.progress = 80
-                blurStrengthCard.valueTv.text = "100%"
-                homeBlurStrengthCard.seekBar.progress = 80
-                homeBlurStrengthCard.valueTv.text = "100%"
-                lockEdgeSoftnessCard.seekBar.progress = 35
-                lockEdgeSoftnessCard.valueTv.text = "35%"
-                homeEdgeSoftnessCard.seekBar.progress = 35
-                homeEdgeSoftnessCard.valueTv.text = "35%"
-                bgToneBalanceCard.seekBar.progress = 50
-                bgToneBalanceCard.valueTv.text = formatBgToneBalanceLabel(50)
-                styleBgToneLegend(50)
-                expandCard.seekBar.progress = 0
-                expandCard.valueTv.text = "0%"
-                homeExpandCard.seekBar.progress = 0
-                homeExpandCard.valueTv.text = "0%"
-                dimCard.seekBar.progress = 0
-                dimCard.valueTv.text = "0%"
-                homeBlurBrightSlider.seekBar.progress = 42
-                homeBlurBrightSlider.valueTv.text = "82%"
-
-                progressiveBlurRow.switchView.setChecked(false, animate = true)
-                forceSquareRow.switchView.setChecked(false, animate = true)
-                clockGradientRow.switchView.setChecked(false, animate = true)
-                bottomGradientRow.switchView.setChecked(false, animate = true)
-                tintedGradientsRow.switchView.setChecked(false, animate = true)
-                filmGrainRow.switchView.setChecked(false, animate = true)
-                gyroParallaxRow.switchView.setChecked(false, animate = true)
-                staticZoomRow.switchView.setChecked(false, animate = true)
-                lockStaticFluidRow.switchView.setChecked(false, animate = true)
-                styleLockStaticBgStyleButtons(0)
-                styleLockFluidScopeButtons(false)
-                styleLockStaticFluidSpeedButtons(1)
-                lockStaticFluidFrostedRow.switchView.setChecked(false, animate = true)
-                lockStaticFluidFrostedContainer.visibility = View.GONE
-                homeCoverFluidRow.switchView.setChecked(false, animate = true)
-                styleHomeCoverBgStyleButtons(0)
-                styleHomeCoverFluidScopeButtons(false)
-                styleHomeCoverFluidSpeedButtons(1)
-                homeCoverFluidFrostedRow.switchView.setChecked(false, animate = true)
-                homeCoverFluidSubContainer.visibility = View.GONE
-
-                updateTintedGradientsVisibility()
-                gyroParallaxIntensityContainer?.visibility = View.GONE
-                styleGyroParallaxIntensityButtons(0)
-                staticZoomSpeedContainer?.visibility = View.GONE
-                styleZoomSpeedButtons(12)
-                styleZoomIntensityButtons(6)
-                styleZoomScopeButtons(false)
-                styleTransitionStyleButtons()
-                styleTransitionSpeedButtons(1)
-                styleNightDimmerButtons(0)
-                nightDimmerScheduleContainer.visibility = View.GONE
-                btnNightStartPill.text = getString(R.string.night_dimmer_start_label, formatScheduleMin(1320))
-                btnNightEndPill.text = getString(R.string.night_dimmer_end_label, formatScheduleMin(360))
-                nightDimmerExtraContainer.visibility = View.GONE
-                nightDimmerExtraSlider.seekBar.progress = 10
-                nightDimmerExtraSlider.valueTv.text = "20%"
-                showMetadataRow.switchView.setChecked(false, animate = true)
-                metadataOptionsContainer.visibility = View.GONE
-                styleMetadataTargetButtons(0)
-                metadataLockVerticalSlider.seekBar.progress = 78
-                metadataLockVerticalSlider.valueTv.text = "78%"
-                metadataHomeVerticalSlider.seekBar.progress = 22
-                metadataHomeVerticalSlider.valueTv.text = "22%"
-                updateMetadataSubControlsVisibility()
-                styleMetadataAlignmentButtons(1)
-                metadataSizeSlider.seekBar.progress = (100 - 60) / 5
-                metadataSizeSlider.valueTv.text = "100%"
-                metadataWidthSlider.seekBar.progress = (100 - 40) / 5
-                metadataWidthSlider.valueTv.text = "100%"
-                styleMetadataFontButtons(0)
-                styleMetadataColorModeButtons(0)
-                styleMetadataColorSpeedButtons(1)
-                metadataTextColorExtrasContainer.visibility = View.GONE
-                metadataCustomColorsContainer.visibility = View.GONE
-                styleCustomColorSwatches()
-                styleMetadataGlowButtons(0)
-                styleMetadataAnimButtons(0)
-                showLyricsRow.switchView.setChecked(false, animate = true)
-                lyricsOptionsContainer.visibility = View.GONE
-                styleLyricsTargetButtons(0)
-                styleLyricsLinesButtons(2)
-                styleLyricsSyncButtons(0)
-                styleLyricsSyllableAnimButtons(0)
-                lyricsSyllableAnimContainer.visibility = View.GONE
-                lyricsLockVerticalSlider.seekBar.progress = 76
-                lyricsLockVerticalSlider.valueTv.text = "76%"
-                lyricsHomeVerticalSlider.seekBar.progress = 22
-                lyricsHomeVerticalSlider.valueTv.text = "22%"
-                lyricsOffsetSlider.seekBar.progress = (0 - (-1500)) / 50
-                lyricsOffsetSlider.valueTv.text = formatLyricsOffsetMs(0)
-                lyricsHideMetadataRow.switchView.setChecked(true, animate = true)
-                lyricsRomanizeRow.switchView.setChecked(false, animate = true)
-                styleLyricsAlignmentButtons(1)
-                lyricsSizeSlider.seekBar.progress = (100 - 60) / 5
-                lyricsSizeSlider.valueTv.text = "100%"
-                lyricsWidthSlider.seekBar.progress = (100 - 40) / 5
-                lyricsWidthSlider.valueTv.text = "100%"
-                styleLyricsFontButtons(0)
-                styleLyricsColorModeButtons(0)
-                styleLyricsColorSpeedButtons(1)
-                lyricsTextColorExtrasContainer.visibility = View.GONE
-                lyricsCustomColorsContainer.visibility = View.GONE
-                styleLyricsCustomColorSwatches()
-                styleLyricsGlowButtons(0)
-                updateLyricsSubControlsVisibility()
-                updatePresetButtonsHighlight()
-                refreshAccordionSummaries()
-                refreshLivePreview()
-
-                prefs.edit()
-                    .putInt("top_offset_percent", 20)
-                    .putInt("home_top_offset_percent", 20)
-                    .putInt("landscape_horizontal_percent", 50)
-                    .putInt("blur_strength_percent", 100)
-                    .putInt("home_blur_strength_percent", 100)
-                    .putFloat(BlurVideoWallpaperService.KEY_BG_TONE_BALANCE, 0.5f)
-                    .putInt("blur_color_tint_percent", 0)
-                    .putBoolean("progressive_far_blur_enabled", false)
-                    .putBoolean("force_square_cover", false)
-                    .putInt("cover_expansion_percent", 0)
-                    .putInt("home_cover_expansion_percent", 0)
-                    .putInt("cover_dim_percent", 0)
-                    .putInt("home_blur_brightness_percent", 82)
-                    .putBoolean("clock_top_gradient", false)
-                    .putBoolean("bottom_footer_gradient", false)
-                    .putBoolean("tinted_edge_gradients", false)
-                    .putBoolean(BlurVideoWallpaperService.KEY_FILM_GRAIN_ENABLED, false)
-                    .putBoolean(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_ENABLED, false)
-                    .putInt(BlurVideoWallpaperService.KEY_GYRO_PARALLAX_INTENSITY, 0)
-                    .putInt(BlurVideoWallpaperService.KEY_LOCK_EDGE_SOFTNESS_PERCENT, 35)
-                    .putInt(BlurVideoWallpaperService.KEY_HOME_EDGE_SOFTNESS_PERCENT, 35)
-                    .putBoolean("static_cover_zoom_enabled", false)
-                    .putBoolean(BlurVideoWallpaperService.KEY_COVER_ZOOM_ON_ANIMATED, false)
-                    .putInt("static_cover_zoom_cycle_sec", 12)
-                    .putInt("static_cover_zoom_intensity_percent", 6)
-                    .putBoolean(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_BG, false)
-                    .putInt(BlurVideoWallpaperService.KEY_LOCK_STATIC_BG_STYLE, 0)
-                    .putInt(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_SPEED, 1)
-                    .putBoolean(BlurVideoWallpaperService.KEY_LOCK_STATIC_FLUID_FROSTED, false)
-                    .putBoolean(BlurVideoWallpaperService.KEY_LOCK_FLUID_ON_ANIMATED, false)
-                    .putBoolean(BlurVideoWallpaperService.KEY_HOME_COVER_FLUID_BG, false)
-                    .putInt(BlurVideoWallpaperService.KEY_HOME_COVER_BG_STYLE, 0)
-                    .putInt(BlurVideoWallpaperService.KEY_HOME_COVER_FLUID_SPEED, 1)
-                    .putBoolean(BlurVideoWallpaperService.KEY_HOME_COVER_FLUID_FROSTED, false)
-                    .putBoolean(BlurVideoWallpaperService.KEY_HOME_COVER_FLUID_ON_ANIMATED, false)
-                    .putInt(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_STYLE, 0)
-                    .putBoolean(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_RANDOM, false)
-                    .putInt(BlurVideoWallpaperService.KEY_TRACK_TRANSITION_SPEED, 1)
-                    .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_MODE, 0)
-                    .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_EXTRA, 20)
-                    .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_START_MIN, 1320)
-                    .putInt(BlurVideoWallpaperService.KEY_NIGHT_DIMMER_END_MIN, 360)
-                    .putBoolean(BlurVideoWallpaperService.KEY_SHOW_TRACK_METADATA, false)
-                    .putInt(BlurVideoWallpaperService.KEY_METADATA_SCREEN_TARGET, 0)
-                    .putInt(BlurVideoWallpaperService.KEY_METADATA_VERTICAL_PERCENT, 78)
-                    .putInt(BlurVideoWallpaperService.KEY_METADATA_LOCK_VERTICAL_PERCENT, 78)
-                    .putInt(BlurVideoWallpaperService.KEY_METADATA_HOME_VERTICAL_PERCENT, 22)
-                    .putInt(BlurVideoWallpaperService.KEY_METADATA_ALIGNMENT, 1)
-                    .putInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_SIZE, 100)
-                    .putInt(BlurVideoWallpaperService.KEY_METADATA_WIDTH_PERCENT, 100)
-                    .putInt(BlurVideoWallpaperService.KEY_METADATA_FONT_STYLE, 0)
-                    .putInt(BlurVideoWallpaperService.KEY_METADATA_ANIMATION, 0)
-                    .putInt(BlurVideoWallpaperService.KEY_METADATA_COLOR_MODE, 0)
-                    .putInt(BlurVideoWallpaperService.KEY_METADATA_CUSTOM_COLOR, Color.WHITE)
-                    .putInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_COLOR_MODE, 0)
-                    .putInt(BlurVideoWallpaperService.KEY_METADATA_TEXT_COLOR_SPEED, 1)
-                    .putInt(BlurVideoWallpaperService.KEY_METADATA_CUSTOM_COLOR_1, BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_1)
-                    .putInt(BlurVideoWallpaperService.KEY_METADATA_CUSTOM_COLOR_2, BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_2)
-                    .putInt(BlurVideoWallpaperService.KEY_METADATA_CUSTOM_COLOR_3, BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_3)
-                    .putInt(BlurVideoWallpaperService.KEY_METADATA_GLOW_MODE, 0)
-                    .putBoolean(BlurVideoWallpaperService.KEY_SHOW_SYNCED_LYRICS, false)
-                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_SCREEN_TARGET, 0)
-                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_LAYOUT_LINES, 2)
-                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_SYNC_MODE, 0)
-                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_SYLLABLE_ANIM, 0)
-                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_OFFSET_MS, 0)
-                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_LOCK_VERTICAL_PERCENT, 76)
-                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_HOME_VERTICAL_PERCENT, 22)
-                    .putBoolean(BlurVideoWallpaperService.KEY_LYRICS_HIDE_METADATA, true)
-                    .putBoolean(BlurVideoWallpaperService.KEY_LYRICS_ROMANIZE, false)
-                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_ALIGNMENT, 1)
-                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_TEXT_SIZE, 100)
-                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_WIDTH_PERCENT, 100)
-                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_FONT_STYLE, 0)
-                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_COLOR_MODE, 0)
-                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_CUSTOM_COLOR, Color.WHITE)
-                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_TEXT_COLOR_MODE, 0)
-                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_TEXT_COLOR_SPEED, 1)
-                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_CUSTOM_COLOR_1, BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_1)
-                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_CUSTOM_COLOR_2, BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_2)
-                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_CUSTOM_COLOR_3, BlurVideoWallpaperService.DEFAULT_CUSTOM_TEXT_COLOR_3)
-                    .putInt(BlurVideoWallpaperService.KEY_LYRICS_GLOW_MODE, 0)
-                    .putBoolean(BlurVideoWallpaperService.KEY_GLOW_SCALE_V43_MIGRATED, true)
-                    .apply()
-                notifySettingsChanged()
-            }
-        }
-
-        tabLockContainer.addView(presetsCard)
-        tabLockContainer.addView(createSpacer(10))
-        tabLockContainer.addView(accCoverFraming.container)
-        tabLockContainer.addView(createSpacer(3))
-        tabLockContainer.addView(accBgBlur.container)
-        tabLockContainer.addView(createSpacer(3))
-        tabLockContainer.addView(accLightShadows.container)
-        tabLockContainer.addView(createSpacer(3))
-        tabLockContainer.addView(accAnimMotion.container)
-        tabLockContainer.addView(createSpacer(3))
-        tabLockContainer.addView(accMetadata.container)
-        tabLockContainer.addView(createSpacer(3))
-        tabLockContainer.addView(accLyrics.container)
-        tabLockContainer.addView(createSpacer(14))
-        tabLockContainer.addView(btnResetOffset)
-
-        refreshAccordionSummaries()
-
+    private fun buildMediaTab(tabMediaContainer: LinearLayout, prefs: SharedPreferences, isLiquidGlass: Boolean) {
         // =========================================================================
         // ABA 3: MÍDIA (ESPERA DO BLOQUEIO + PAUSA + BUSCA DE CAPAS E PLAYERS)
         // =========================================================================
@@ -5964,12 +6471,246 @@ class MainActivity : AppCompatActivity() {
         searchPlayersCard.addView(createSpacer(10))
         searchPlayersCard.addView(btnExcludedApps)
 
+        val spotifyCanvasCard = buildSpotifyCanvasCard(prefs)
+
         tabMediaContainer.addView(standbyLockCard)
         tabMediaContainer.addView(createSpacer(10))
         tabMediaContainer.addView(pauseBehaviorCard)
         tabMediaContainer.addView(createSpacer(10))
         tabMediaContainer.addView(searchPlayersCard)
+        tabMediaContainer.addView(createSpacer(10))
+        tabMediaContainer.addView(spotifyCanvasCard)
+    }
 
+
+    private fun buildSpotifyCanvasCard(prefs: SharedPreferences): LinearLayout {
+        // Card 4 — Spotify Canvas (Opcional)
+        val spotifyCanvasCard = createCardLayout()
+        val spotifyBadgeDot = WhatsNewUi.createDotBadgeView(this, palette)
+        whatsNewBadgeViews[WhatsNewCatalog.BADGE_V50_SPOTIFY_CANVAS] = spotifyBadgeDot
+        whatsNewTargetViews[WhatsNewCatalog.TARGET_SPOTIFY_CANVAS_CARD] = spotifyCanvasCard
+        spotifyCanvasCard.addView(
+            WhatsNewUi.createSectionHeaderWithBadge(
+                this,
+                createSectionLabel(getString(R.string.section_spotify_canvas_title)),
+                spotifyBadgeDot
+            )
+        )
+
+        var currentSpotifyEnabled = SpotifyPreferences.isCanvasEnabled(prefs)
+        var currentSpotifyPriority = SpotifyPreferences.getCanvasPriority(prefs)
+
+        val spotifyControlsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (currentSpotifyEnabled) View.VISIBLE else View.GONE
+            setPadding(0, dp(4), 0, 0)
+        }
+
+        val spotifyStatusTv = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(2), dp(6), dp(2), dp(8))
+        }
+
+        val spotifyPriorityTitleTv = TextView(this).apply {
+            text = getString(R.string.spotify_canvas_priority_title)
+            setTextColor(palette.primaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(2), dp(6), dp(2), dp(6))
+        }
+
+        val spotifyPriorityRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val spotifyPriorityOptions = listOf(
+            Pair(SpotifyPreferences.PRIORITY_FALLBACK, getString(R.string.spotify_canvas_priority_fallback)),
+            Pair(SpotifyPreferences.PRIORITY_PRIORITIZE_SPOTIFY, getString(R.string.spotify_canvas_priority_spotify))
+        )
+        val spotifyPriorityButtons = mutableListOf<Pair<Int, TextView>>()
+
+        fun styleSpotifyPriorityButtons(selectedPriority: Int) {
+            for ((pId, tv) in spotifyPriorityButtons) {
+                styleM3ChipPill(tv, pId == selectedPriority)
+            }
+        }
+
+        spotifyPriorityOptions.forEachIndexed { idx, (pId, label) ->
+            val pill = TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setPadding(dp(8), dp(9), dp(8), dp(9))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < spotifyPriorityOptions.lastIndex) marginEnd = dp(8)
+                }
+                setOnClickListener {
+                    if (currentSpotifyPriority != pId) {
+                        currentSpotifyPriority = pId
+                        prefs.edit()
+                            .putInt(SpotifyPreferences.KEY_SPOTIFY_CANVAS_PRIORITY, pId)
+                            .apply()
+                        styleSpotifyPriorityButtons(pId)
+                        notifySettingsChanged()
+                    }
+                }
+            }
+            spotifyPriorityButtons.add(Pair(pId, pill))
+            spotifyPriorityRow.addView(pill)
+        }
+        styleSpotifyPriorityButtons(currentSpotifyPriority)
+
+        val btnSpotifyLogin = createSecondaryButton(getString(R.string.btn_spotify_login)).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(12)
+            }
+            setOnClickListener {
+                markWhatsNewBadgeSeen(WhatsNewCatalog.BADGE_V50_SPOTIFY_CANVAS)
+                try {
+                    suppressNextAutoUpdateCheck = true
+                    val loginIntent = Intent(this@MainActivity, SpotifyLoginActivity::class.java)
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(loginIntent, spotifyLoginRequest)
+                } catch (_: Throwable) {
+                    suppressNextAutoUpdateCheck = false
+                    Toast.makeText(this@MainActivity, getString(R.string.toast_error_generic), Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        val manualSpDcHintTv = TextView(this).apply {
+            text = getString(R.string.spotify_sp_dc_manual_hint)
+            setTextColor(palette.secondaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(dp(2), dp(12), dp(2), dp(6))
+        }
+
+        val manualSpDcRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val editSpotifySpDc = EditText(this).apply {
+            hint = getString(R.string.spotify_sp_dc_input_hint)
+            setHintTextColor(palette.mutedText)
+            setTextColor(palette.primaryText)
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            typeface = Typeface.MONOSPACE
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = GradientDrawable().apply {
+                setColor(palette.inputBg)
+                cornerRadius = dp(12).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+        }
+
+        val btnSpotifyDisconnect = createSecondaryButton(getString(R.string.btn_spotify_disconnect)).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+            }
+        }
+
+        fun updateSpotifyAccountStatusUI() {
+            val connected = SpotifyPreferences.hasSpDcCookie(this@MainActivity)
+            if (connected) {
+                spotifyStatusTv.text = getString(R.string.spotify_status_connected)
+                spotifyStatusTv.setTextColor(palette.badgeOk)
+                btnSpotifyDisconnect.visibility = View.VISIBLE
+            } else {
+                spotifyStatusTv.text = getString(R.string.spotify_status_disconnected)
+                spotifyStatusTv.setTextColor(palette.secondaryText)
+                btnSpotifyDisconnect.visibility = View.GONE
+            }
+        }
+        refreshSpotifyCardUi = { updateSpotifyAccountStatusUI() }
+
+        val btnSaveSpDc = createSecondaryButton(getString(R.string.btn_spotify_save_cookie)).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                val raw = editSpotifySpDc.text?.toString()
+                if (SpotifyPreferences.saveSpDcCookie(this@MainActivity, raw)) {
+                    markWhatsNewBadgeSeen(WhatsNewCatalog.BADGE_V50_SPOTIFY_CANVAS)
+                    editSpotifySpDc.setText("")
+                    updateSpotifyAccountStatusUI()
+                    notifySettingsChanged()
+                    Toast.makeText(
+                        this@MainActivity,
+                        getString(R.string.toast_spotify_cookie_saved),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        this@MainActivity,
+                        getString(R.string.toast_spotify_cookie_invalid),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+
+        btnSpotifyDisconnect.setOnClickListener {
+            SpotifyPreferences.clearSpotifyWebSession(this@MainActivity)
+            editSpotifySpDc.setText("")
+            updateSpotifyAccountStatusUI()
+            notifySettingsChanged()
+            Toast.makeText(
+                this@MainActivity,
+                getString(R.string.toast_spotify_disconnected),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        manualSpDcRow.addView(editSpotifySpDc)
+        manualSpDcRow.addView(btnSaveSpDc)
+
+        spotifyControlsContainer.addView(createThinDivider())
+        spotifyControlsContainer.addView(spotifyStatusTv)
+        spotifyControlsContainer.addView(spotifyPriorityTitleTv)
+        spotifyControlsContainer.addView(spotifyPriorityRow)
+        spotifyControlsContainer.addView(btnSpotifyLogin)
+        spotifyControlsContainer.addView(manualSpDcHintTv)
+        spotifyControlsContainer.addView(manualSpDcRow)
+        spotifyControlsContainer.addView(btnSpotifyDisconnect)
+
+        val spotifyEnableRow = createSwitchRow(
+            title = getString(R.string.chk_spotify_canvas_title),
+            desc = getString(R.string.chk_spotify_canvas_desc),
+            initialChecked = currentSpotifyEnabled
+        ) { newState ->
+            markWhatsNewBadgeSeen(WhatsNewCatalog.BADGE_V50_SPOTIFY_CANVAS)
+            currentSpotifyEnabled = newState
+            spotifyControlsContainer.visibility = if (newState) View.VISIBLE else View.GONE
+            prefs.edit()
+                .putBoolean(SpotifyPreferences.KEY_SPOTIFY_CANVAS_ENABLED, newState)
+                .apply()
+            notifySettingsChanged()
+        }
+
+        updateSpotifyAccountStatusUI()
+        spotifyCanvasCard.addView(spotifyEnableRow.container)
+        spotifyCanvasCard.addView(spotifyControlsContainer)
+        return spotifyCanvasCard
+    }
+
+
+    private fun buildSystemTab(tabSystemContainer: LinearLayout, prefs: SharedPreferences) {
         // =========================================================================
         // ABA 4: SISTEMA (PERMISSÕES + DESEMPENHO + CACHE + BACKUP E DIAGNÓSTICO)
         // =========================================================================
@@ -6042,8 +6783,21 @@ class MainActivity : AppCompatActivity() {
         permUpdatesCard.addView(restrictedHelpSpacer)
         permUpdatesCard.addView(btnRestrictedHelp)
         permUpdatesCard.addView(createSpacer(10))
+        val btnWhatsNew = createSecondaryButton(getString(R.string.btn_whats_new_open)).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+            setOnClickListener {
+                showWhatsNewDialog(isManualReopen = true)
+            }
+        }
+
         permUpdatesCard.addView(createThinDivider())
         permUpdatesCard.addView(updateNotifyRow.container)
+        permUpdatesCard.addView(btnWhatsNew)
 
         // Card 2 — Desempenho e Bateria
         val perfBatteryCard = createCardLayout()
@@ -6210,6 +6964,7 @@ class MainActivity : AppCompatActivity() {
                 thread {
                     try {
                         File(cacheDir, "artwork_cache").deleteRecursively()
+                        SpotifyCanvasClient.clearCache()
                     } catch (_: Throwable) {}
                     runOnUiThread {
                         sendBroadcast(Intent("com.lucasvinicius.musicwallpaper2.ACTION_CLEAR_CACHE").apply {
@@ -6405,79 +7160,160 @@ class MainActivity : AppCompatActivity() {
         tabSystemContainer.addView(storageCacheCard)
         tabSystemContainer.addView(createSpacer(10))
         tabSystemContainer.addView(backupDiagCard)
-
-        // =========================================================================
-        // MONTAGEM FINAL DA HIERARQUIA
-        // =========================================================================
-        scrollInnerLayout.addView(tabLockContainer)
-        scrollInnerLayout.addView(tabHomeContainer)
-        scrollInnerLayout.addView(tabMediaContainer)
-        scrollInnerLayout.addView(tabSystemContainer)
-        contentScrollView.addView(scrollInnerLayout)
-
-        mainRoot.addView(fixedTopContainer)
-        if (isLiquidGlass) {
-            contentScrollView.layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-            val scrollWrapper = FrameLayout(this).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    0,
-                    1f
-                )
-            }
-            val topEdgeBlur = ScrollEdgeBlurView(this, palette.isDark, palette.bg, ScrollBlurEdge.TOP).apply {
-                layoutParams = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    dp(28),
-                    Gravity.TOP
-                )
-            }
-            scrollEdgeBlurView = topEdgeBlur
-            scrollWrapper.addView(contentScrollView)
-            scrollWrapper.addView(topEdgeBlur)
-            topEdgeBlur.bindScrollView(contentScrollView) {
-                invalidateVisibleScrollGlassContainers()
-                floatingNavBarRef?.invalidateBackdrop()
-            }
-            mainRoot.addView(scrollWrapper)
-        } else {
-            scrollEdgeBlurView = null
-            bottomScrollEdgeBlurView = null
-            mainRoot.addView(contentScrollView)
-        }
-        rootWrapper.addView(mainRoot)
-        if (isLiquidGlass) {
-            val bottomEdgeBlur = ScrollEdgeBlurView(this, palette.isDark, palette.bg, ScrollBlurEdge.BOTTOM).apply {
-                isClickable = false
-                isFocusable = false
-                layoutParams = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    dp(76),
-                    Gravity.BOTTOM
-                )
-            }
-            bottomScrollEdgeBlurView = bottomEdgeBlur
-            bottomEdgeBlur.bindScrollView(contentScrollView)
-            rootWrapper.addView(bottomEdgeBlur)
-        }
-        rootWrapper.addView(floatingNavBar)
-        setContentView(rootWrapper)
-
-        applyActiveTab(activeTabIndex, syncPreview = (savedInstanceState == null), animateBar = false)
-        updatePreviewModePills(animate = false)
-        refreshLivePreview()
-        updatePhotoStatusUI()
-        updatePermissionStatusUI()
-        updateServiceStatusUI()
-        syncUpdateNotificationToggle()
-        updateDiagnosticUI()
-        updateCacheSizeUI()
-        loadLatestCachedCoverForPreview()
-        updateAmbientBackdrop()
+        tabSystemContainer.addView(WhatsNewUi.createCreditsFooterView(this, palette))
     }
+
+
+    private fun buildAodTab(tabAodContainer: LinearLayout, prefs: SharedPreferences) {
+        // =========================================================================
+        // ABA 5: AOD (ALWAYS-ON DISPLAY COM LETRAS SINCRONIZADAS)
+        // =========================================================================
+        val aodMainSwitchTitle = getString(R.string.chk_aod_lockscreen_title)
+        val aodTestBtnTitle = getString(R.string.btn_aod_test_now)
+        AodTabBuilder.populate(
+            context = this,
+            container = tabAodContainer,
+            palette = palette,
+            prefs = prefs,
+            hooks = AodTabUiHooks(
+                createCardLayout = { createCardLayout() },
+                createSectionLabel = { createSectionLabel(it) },
+                createCardDescription = { createCardDescription(it) },
+                createSecondaryButton = { label ->
+                    val btn = createSecondaryButton(label)
+                    if (label == aodTestBtnTitle) {
+                        btn.setOnTouchListener { _, ev ->
+                            if (ev.action == MotionEvent.ACTION_UP) {
+                                markWhatsNewBadgeSeen(WhatsNewCatalog.BADGE_V50_AOD)
+                            }
+                            false
+                        }
+                    }
+                    btn
+                },
+                createThinDivider = { createThinDivider() },
+                createSpacer = { createSpacer(it) },
+                createSwitchRow = { title, desc, checked, onToggle ->
+                    createSwitchRow(title, desc, checked) { newState ->
+                        if (title == aodMainSwitchTitle) {
+                            markWhatsNewBadgeSeen(WhatsNewCatalog.BADGE_V50_AOD)
+                        }
+                        onToggle(newState)
+                    }
+                },
+                createSliderCard = { title, sub, minV, maxV, initV, useBg, onTouch, stepV, fmt, onChanged ->
+                    createSliderCard(
+                        title = title,
+                        subtitle = sub,
+                        min = minV,
+                        max = maxV,
+                        initialValue = initV,
+                        useCardBackground = useBg,
+                        onTouchStart = onTouch,
+                        step = stepV,
+                        valueFormatter = fmt,
+                        onValueChanged = onChanged
+                    )
+                },
+                styleChipPill = { tv, selected -> styleM3ChipPill(tv, selected) },
+                dp = { dp(it) },
+                onBrightnessPreviewChanged = { brightnessPct ->
+                    currentAodBrightnessPercent = brightnessPct
+                    isPreviewAodMode = true
+                    refreshLivePreview()
+                },
+                onFocusAodPreview = {
+                    if (!isPreviewAodMode) {
+                        isPreviewAodMode = true
+                        refreshLivePreview()
+                    }
+                },
+                onSettingsChanged = { notifySettingsChanged() },
+                onSuppressNextAutoUpdateCheck = { suppressNextAutoUpdateCheck = true }
+            )
+        )
+
+        val aodMainCard = tabAodContainer.getChildAt(0) as? LinearLayout
+        if (aodMainCard != null) {
+            whatsNewTargetViews[WhatsNewCatalog.TARGET_AOD_MAIN_CARD] = aodMainCard
+            val firstLabel = aodMainCard.getChildAt(0) as? TextView
+            if (firstLabel != null) {
+                val aodBadgeDot = WhatsNewUi.createDotBadgeView(this, palette)
+                whatsNewBadgeViews[WhatsNewCatalog.BADGE_V50_AOD] = aodBadgeDot
+                aodMainCard.removeViewAt(0)
+                aodMainCard.addView(
+                    WhatsNewUi.createSectionHeaderWithBadge(this, firstLabel, aodBadgeDot),
+                    0
+                )
+            }
+        }
+    }
+
+    private fun refreshWhatsNewBadges() {
+        val prefs = getSharedPreferences("wallpaper_prefs", MODE_PRIVATE)
+        for ((badgeId, dotView) in whatsNewBadgeViews) {
+            dotView.visibility = if (WhatsNewStore.isBadgeVisible(prefs, badgeId)) View.VISIBLE else View.GONE
+        }
+        for ((accordionId, dotView) in whatsNewAccordionBadgeViews) {
+            dotView.visibility = if (WhatsNewStore.hasUnseenInAccordion(prefs, accordionId)) View.VISIBLE else View.GONE
+        }
+        navBarBadgesOverlay?.updateFromPrefs(prefs)
+    }
+
+    private fun markWhatsNewBadgeSeen(badgeId: String) {
+        val prefs = getSharedPreferences("wallpaper_prefs", MODE_PRIVATE)
+        if (WhatsNewStore.markBadgeSeen(prefs, badgeId)) {
+            refreshWhatsNewBadges()
+        }
+    }
+
+    private fun showWhatsNewDialog(isManualReopen: Boolean) {
+        if (isFinishing || isDestroyed) return
+        if (activeWhatsNewDialog?.isShowing == true) return
+        val prefs = getSharedPreferences("wallpaper_prefs", MODE_PRIVATE)
+        activeWhatsNewDialog = WhatsNewUi.showWhatsNewDialog(
+            context = this,
+            palette = palette,
+            prefs = prefs,
+            versionName = currentAppVersion,
+            isManualReopen = isManualReopen,
+            styleDialog = { styleThemeDialog(it) },
+            onHighlightSelected = { highlight -> navigateToWhatsNewHighlight(highlight) },
+            onMarkAllSeen = { refreshWhatsNewBadges() },
+            onDialogClosed = {
+                activeWhatsNewDialog = null
+                refreshWhatsNewBadges()
+            }
+        )
+    }
+
+    private fun navigateToWhatsNewHighlight(highlight: WhatsNewHighlight) {
+        val targetTabIndex = WhatsNewCatalog.tabIndexForId(highlight.targetTabId)
+        applyActiveTab(targetTabIndex, syncPreview = true, animateBar = true)
+
+        val badge = WhatsNewCatalog.badgeById(highlight.badgeId)
+        val accordionId = badge?.accordionId
+        if (!accordionId.isNullOrEmpty()) {
+            whatsNewAccordionExpanders[accordionId]?.invoke()
+        }
+
+        val targetKey = highlight.targetSectionTag ?: accordionId
+        val targetView = if (!targetKey.isNullOrEmpty()) whatsNewTargetViews[targetKey] else null
+        val scrollView = contentScrollViewRef
+        if (targetView != null && scrollView != null) {
+            val delayMs = if (!accordionId.isNullOrEmpty()) 260L else 120L
+            scrollView.postDelayed({
+                if (isFinishing || isDestroyed) return@postDelayed
+                try {
+                    val rect = Rect(0, 0, targetView.width, targetView.height)
+                    scrollView.offsetDescendantRectToMyCoords(targetView, rect)
+                    val targetY = (rect.top - dp(10)).coerceAtLeast(0)
+                    scrollView.smoothScrollTo(0, targetY)
+                } catch (_: Throwable) {}
+            }, delayMs)
+        }
+    }
+
 
     private fun openLiveWallpaperPicker() {
         try {
@@ -7289,7 +8125,7 @@ class MainActivity : AppCompatActivity() {
 
                 val root = JSONObject().apply {
                     put("app", "MusicWallpaper")
-                    put("schema_version", 24)
+                    put("schema_version", 25)
                     put("app_theme_mode", prefs.getInt("app_theme_mode", 0))
                     put("app_ui_style", prefs.getInt("app_ui_style", 0).coerceIn(0, 1))
                     put("top_offset_percent", savedTopOffset)
@@ -7425,6 +8261,16 @@ class MainActivity : AppCompatActivity() {
                     put("pause_on_battery_saver", prefs.getBoolean("pause_on_battery_saver", true))
                     put("pixel_dynamic_colors", prefs.getBoolean("pixel_dynamic_colors", false))
                     put("update_notifications_enabled", prefs.getBoolean("update_notifications_enabled", false))
+                    val exportedAodCfg = AodPreferences.loadConfig(prefs)
+                    put(AodPreferences.KEY_AOD_LOCKSCREEN_ENABLED, exportedAodCfg.lockscreenEnabled)
+                    put(AodPreferences.KEY_AOD_TRIGGER_MODE, exportedAodCfg.triggerMode)
+                    put(AodPreferences.KEY_AOD_BRIGHTNESS_PERCENT, exportedAodCfg.brightnessPercent)
+                    put(AodPreferences.KEY_AOD_PAUSE_TIMEOUT_SEC, exportedAodCfg.pauseTimeoutSec)
+                    put(AodPreferences.KEY_AOD_POCKET_MODE, exportedAodCfg.pocketMode)
+                    put(AodPreferences.KEY_AOD_PIXEL_SHIFT_ENABLED, exportedAodCfg.pixelShiftEnabled)
+                    put(AodPreferences.KEY_AOD_DISABLE_LOW_BATTERY, exportedAodCfg.disableLowBattery)
+                    put(SpotifyPreferences.KEY_SPOTIFY_CANVAS_ENABLED, SpotifyPreferences.isCanvasEnabled(prefs))
+                    put(SpotifyPreferences.KEY_SPOTIFY_CANVAS_PRIORITY, SpotifyPreferences.getCanvasPriority(prefs))
                     put("excluded_packages", excludedArray)
                 }
 
@@ -8132,6 +8978,90 @@ class MainActivity : AppCompatActivity() {
                     editor.putBoolean("update_notifications_enabled", wantNotif)
                 }
 
+                // Preferências do AOD (100% retrocompatível com backups v4.3 e anteriores)
+                editor.putBoolean(
+                    AodPreferences.KEY_AOD_LOCKSCREEN_ENABLED,
+                    if (json.has(AodPreferences.KEY_AOD_LOCKSCREEN_ENABLED)) {
+                        json.optBoolean(AodPreferences.KEY_AOD_LOCKSCREEN_ENABLED, false)
+                    } else {
+                        false
+                    }
+                )
+                editor.putInt(
+                    AodPreferences.KEY_AOD_TRIGGER_MODE,
+                    if (json.has(AodPreferences.KEY_AOD_TRIGGER_MODE)) {
+                        AodPreferences.sanitizeTriggerMode(
+                            json.optInt(AodPreferences.KEY_AOD_TRIGGER_MODE, AodPreferences.TRIGGER_CHARGING_ONLY)
+                        )
+                    } else {
+                        AodPreferences.TRIGGER_CHARGING_ONLY
+                    }
+                )
+                editor.putInt(
+                    AodPreferences.KEY_AOD_BRIGHTNESS_PERCENT,
+                    if (json.has(AodPreferences.KEY_AOD_BRIGHTNESS_PERCENT)) {
+                        AodPreferences.sanitizeBrightnessPercent(
+                            json.optInt(AodPreferences.KEY_AOD_BRIGHTNESS_PERCENT, AodPreferences.DEFAULT_BRIGHTNESS_PERCENT)
+                        )
+                    } else {
+                        AodPreferences.DEFAULT_BRIGHTNESS_PERCENT
+                    }
+                )
+                editor.putInt(
+                    AodPreferences.KEY_AOD_PAUSE_TIMEOUT_SEC,
+                    if (json.has(AodPreferences.KEY_AOD_PAUSE_TIMEOUT_SEC)) {
+                        AodPreferences.sanitizePauseTimeoutSec(
+                            json.optInt(AodPreferences.KEY_AOD_PAUSE_TIMEOUT_SEC, AodPreferences.DEFAULT_PAUSE_TIMEOUT_SEC)
+                        )
+                    } else {
+                        AodPreferences.DEFAULT_PAUSE_TIMEOUT_SEC
+                    }
+                )
+                editor.putBoolean(
+                    AodPreferences.KEY_AOD_POCKET_MODE,
+                    if (json.has(AodPreferences.KEY_AOD_POCKET_MODE)) {
+                        json.optBoolean(AodPreferences.KEY_AOD_POCKET_MODE, true)
+                    } else {
+                        true
+                    }
+                )
+                editor.putBoolean(
+                    AodPreferences.KEY_AOD_PIXEL_SHIFT_ENABLED,
+                    if (json.has(AodPreferences.KEY_AOD_PIXEL_SHIFT_ENABLED)) {
+                        json.optBoolean(AodPreferences.KEY_AOD_PIXEL_SHIFT_ENABLED, true)
+                    } else {
+                        true
+                    }
+                )
+                editor.putBoolean(
+                    AodPreferences.KEY_AOD_DISABLE_LOW_BATTERY,
+                    if (json.has(AodPreferences.KEY_AOD_DISABLE_LOW_BATTERY)) {
+                        json.optBoolean(AodPreferences.KEY_AOD_DISABLE_LOW_BATTERY, true)
+                    } else {
+                        true
+                    }
+                )
+
+                // Preferências não sensíveis do Spotify Canvas (cookie sp_dc nunca é exportado/importado)
+                editor.putBoolean(
+                    SpotifyPreferences.KEY_SPOTIFY_CANVAS_ENABLED,
+                    if (json.has(SpotifyPreferences.KEY_SPOTIFY_CANVAS_ENABLED)) {
+                        json.optBoolean(SpotifyPreferences.KEY_SPOTIFY_CANVAS_ENABLED, false)
+                    } else {
+                        false
+                    }
+                )
+                editor.putInt(
+                    SpotifyPreferences.KEY_SPOTIFY_CANVAS_PRIORITY,
+                    if (json.has(SpotifyPreferences.KEY_SPOTIFY_CANVAS_PRIORITY)) {
+                        SpotifyPreferences.sanitizePriority(
+                            json.optInt(SpotifyPreferences.KEY_SPOTIFY_CANVAS_PRIORITY, SpotifyPreferences.PRIORITY_FALLBACK)
+                        )
+                    } else {
+                        SpotifyPreferences.PRIORITY_FALLBACK
+                    }
+                )
+
                 val excludedJson = json.optJSONArray("excluded_packages")
                 if (excludedJson != null) {
                     val importedSet = HashSet<String>()
@@ -8485,6 +9415,8 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         activeUpdateDialog?.dismiss()
         activeUpdateDialog = null
+        activeWhatsNewDialog?.dismiss()
+        activeWhatsNewDialog = null
         sharedAmbientBackdrop?.release()
         sharedAmbientBackdrop = null
         liquidGlassContainers.clear()
@@ -9498,6 +10430,7 @@ class MainActivity : AppCompatActivity() {
         syncUpdateNotificationToggle()
         updatePhotoStatusUI()
         updateExcludedButtonCount()
+        refreshSpotifyCardUi?.invoke()
         updateDiagnosticUI()
         updateCacheSizeUI()
         loadLatestCachedCoverForPreview()
@@ -9557,7 +10490,8 @@ class MainActivity : AppCompatActivity() {
         title: String,
         initialSummary: String,
         initiallyExpanded: Boolean = false,
-        groupPosition: AccordionGroupPosition = AccordionGroupPosition.STANDALONE
+        groupPosition: AccordionGroupPosition = AccordionGroupPosition.STANDALONE,
+        accordionId: String? = null
     ): AccordionCard {
         val rBig = dp(24).toFloat()
         val rSmall = dp(6).toFloat()
@@ -9629,7 +10563,27 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(2), 0, 0)
         }
 
-        textCol.addView(titleTv)
+        if (accordionId != null) {
+            val titleRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
+            titleTv.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            val accDot = WhatsNewUi.createDotBadgeView(this, palette)
+            whatsNewAccordionBadgeViews[accordionId] = accDot
+            titleRow.addView(titleTv)
+            titleRow.addView(accDot)
+            textCol.addView(titleRow)
+        } else {
+            textCol.addView(titleTv)
+        }
         textCol.addView(summaryTv)
 
         val chevronView = M3ExpressiveChevronView(this, palette).apply {
@@ -9705,6 +10659,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        if (accordionId != null) {
+            whatsNewTargetViews[accordionId] = container
+            whatsNewAccordionExpanders[accordionId] = {
+                if (!isExpanded) {
+                    headerRow.performClick()
+                }
+            }
+        }
         container.addView(headerRow)
         container.addView(contentContainer)
         return AccordionCard(container, contentContainer, summaryTv, chevronView)
@@ -9774,6 +10736,15 @@ class MainActivity : AppCompatActivity() {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode == Activity.RESULT_OK) {
+            if (requestCode == spotifyLoginRequest) {
+                val spDc = data?.getStringExtra(SpotifyLoginActivity.EXTRA_SP_DC)
+                if (SpotifyPreferences.saveSpDcCookie(this, spDc)) {
+                    refreshSpotifyCardUi?.invoke()
+                    notifySettingsChanged()
+                    Toast.makeText(this, getString(R.string.toast_spotify_login_success), Toast.LENGTH_SHORT).show()
+                }
+                return
+            }
             val uri = data?.data ?: return
             when (requestCode) {
                 pickLockscreenImageRequest -> showCropDialogForUri(uri, "default_wallpaper.png")

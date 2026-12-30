@@ -217,7 +217,18 @@ class BlurVideoWallpaperService : WallpaperService() {
         val savedLimitMb = getSharedPreferences("wallpaper_prefs", MODE_PRIVATE)
             .getInt(KEY_ARTWORK_CACHE_LIMIT_MB, 200)
         applyCacheQuotaFromLimitMb(savedLimitMb)
-        thread { loadM3u8DiskIndex() }
+        AodTriggerController.attach(this, "wallpaper")
+        thread {
+            loadM3u8DiskIndex()
+            SpotifyTokenManager.preloadFromDisk(applicationContext)
+            SpotifyCanvasClient.ensureLoaded(applicationContext)
+        }
+    }
+
+    override fun onDestroy() {
+        AodTriggerController.detach("wallpaper")
+        AodStateBus.setWallpaperEngineActive(false)
+        super.onDestroy()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -459,6 +470,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         m3u8Cache.clear()
         m3u8Timestamps.clear()
         staticCoverCache.clear()
+        SpotifyCanvasClient.clearCache(applicationContext)
         lyricsEngine.clearRam()
         lyricsRomanizer.clearRam()
         thread {
@@ -482,6 +494,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         val removedVariants = m3u8Cache.remove(trackKey) ?: cachedVariants
         m3u8Timestamps.remove(trackKey)
         staticCoverCache.remove(trackKey)
+        SpotifyCanvasClient.removeTrackFromCache(trackKey, applicationContext)
         lyricsEngine.removeFromRam(trackKey)
         lyricsRomanizer.removeFromRam(trackKey)
 
@@ -603,6 +616,8 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var currentTrackTitle: String = ""
         private var currentTrackArtist: String = ""
         private var currentTrackAlbum: String = ""
+        private var currentTrackPackageName: String = ""
+        private var aodLockscreenEnabled: Boolean = false
         private var pendingMetaTitle: String = ""
         private var pendingMetaArtist: String = ""
         private var pendingMetaAlbum: String = ""
@@ -1046,8 +1061,18 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var lastVideoHealthySinceMs = 0L
 
         // Controle de economia de dados com a tela apagada (adiamento seguro de vídeo e buscas online)
+        private var spotifyCanvasEnabled: Boolean = false
+        private var spotifyCanvasPriority: Int = SpotifyPreferences.PRIORITY_FALLBACK
+        private var spotifyCookieSig: Int = 0
+        private var isPlayingSpotifyCanvas: Boolean = false
+        private var isCurrentSpotifyVideoFromCache: Boolean = false
+        private var spotifyFailedForCurrentTrack: Boolean = false
+        private var spotifyRetriedExpiredCacheForTrack: Boolean = false
         private var pendingM3u8Url: String? = null
         private var pendingVideoAllowCrossfade: Boolean = true
+        private var pendingVideoIsSpotifyCanvas: Boolean = false
+        private var pendingVideoFromSpotifyCache: Boolean = false
+        private var pendingPreResolveRunnable: Runnable? = null
         private var pendingOnlineFetchTrackKey: String = ""
         private var pendingOnlineFetchArtist: String = ""
         private var pendingOnlineFetchAlbum: String = ""
@@ -1178,15 +1203,28 @@ class BlurVideoWallpaperService : WallpaperService() {
                             val prevCacheLimitMb = artworkCacheLimitMb
                             val prevShowSyncedLyrics = userShowSyncedLyrics
                             val prevLyricsRomanize = userLyricsRomanize
+                            val prevSpotifyEnabled = spotifyCanvasEnabled
+                            val prevSpotifyPriority = spotifyCanvasPriority
+                            val prevSpotifyCookieSig = spotifyCookieSig
                             loadUserPreferences()
                             loadHomeWallpaperToOpenGL()
                             val cacheLimitChanged = (prevCacheLimitMb != artworkCacheLimitMb)
-                            if (prevSearchMode != searchMode || prevAnimatedMode != animatedCoversMode) {
+                            val spotifyChanged = (prevSpotifyEnabled != spotifyCanvasEnabled) ||
+                                    (prevSpotifyPriority != spotifyCanvasPriority) ||
+                                    (prevSpotifyCookieSig != spotifyCookieSig)
+                            if (prevSpotifyCookieSig != spotifyCookieSig) {
+                                SpotifyTokenManager.invalidate(this@BlurVideoWallpaperService)
+                                SpotifyCanvasClient.clearCache(this@BlurVideoWallpaperService)
+                            }
+                            if (prevSearchMode != searchMode || prevAnimatedMode != animatedCoversMode || spotifyChanged) {
                                 slowNetworkCircuitUntilMs = 0L
                                 clearPendingDeferredPlayback()
-                                if (animatedCoversMode == 2 && (activeVideoRole == VIDEO_ROLE_MUSIC || activeVideoRole == VIDEO_ROLE_NONE)) {
+                                if ((animatedCoversMode == 2 || (!spotifyCanvasEnabled && isPlayingSpotifyCanvas)) &&
+                                    (activeVideoRole == VIDEO_ROLE_MUSIC || activeVideoRole == VIDEO_ROLE_NONE)
+                                ) {
                                     stopActiveVideoPlayback(clearHomeFrame = false)
                                     currentPlayingM3u8Url = null
+                                    isPlayingSpotifyCanvas = false
                                     if (!shouldPreinitializePlayer()) {
                                         exoPlayer?.release()
                                         exoPlayer = null
@@ -1229,19 +1267,21 @@ class BlurVideoWallpaperService : WallpaperService() {
                                 if (prevShowSyncedLyrics) {
                                     saveAndBroadcastDebugMetadata(lyricsStatus = "")
                                 }
-                            } else if (currentTrackKey.isNotEmpty()) {
-                                if (!prevShowSyncedLyrics || currentLyricsLines.isEmpty()) {
+                            }
+                            if (shouldTrackLyricsForWallpaperOrAod() && currentTrackKey.isNotEmpty()) {
+                                if ((!prevShowSyncedLyrics && userShowSyncedLyrics) || currentLyricsLines.isEmpty()) {
                                     startOrRestoreLyricsForCurrentTrack()
                                 } else if (prevLyricsRomanize != userLyricsRomanize &&
                                     rawLoadedLyricsEntry != null &&
                                     rawLoadedLyricsTrackKey == currentTrackKey
                                 ) {
                                     applyDisplayLyricsFromRaw(currentTrackKey, rawLoadedLyricsEntry!!, resetIndices = false)
-                                } else {
+                                } else if (userShowSyncedLyrics) {
                                     lyricsTextureDirty = true
                                     advanceLyricsStateAndSchedule(triggerDraw = false)
                                 }
                             }
+                            publishAodState()
                             if (cacheLimitChanged) {
                                 recreatePlayerForUpdatedCacheLimit()
                             } else {
@@ -1276,6 +1316,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         override fun onSurfaceCreated(holder: SurfaceHolder) {
             super.onSurfaceCreated(holder)
             activeEngines.add(this)
+            AodStateBus.setWallpaperEngineActive(true)
             mainHandler.post {
                 try {
                     keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
@@ -1355,6 +1396,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             mainHandler.post {
                 mainHandler.removeCallbacks(activePollRunnable)
                 if (visible) {
+                    cancelPendingPreResolve()
                     loadUserPreferences()
                     checkForBackgroundUpdateIfNeeded()
                     drainPendingSurfaceFrameIfNeeded()
@@ -1414,6 +1456,9 @@ class BlurVideoWallpaperService : WallpaperService() {
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             super.onSurfaceDestroyed(holder)
             activeEngines.remove(this)
+            if (activeEngines.isEmpty()) {
+                AodStateBus.setWallpaperEngineActive(false)
+            }
             isEngineVisible = false
             mainHandler.post {
                 cancelLyricsSchedulers()
@@ -1712,8 +1757,31 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
         }
 
+        private fun cancelPendingPreResolve() {
+            pendingPreResolveRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingPreResolveRunnable = null
+        }
+
+        private fun logCanvasPerf(
+            visible: Boolean,
+            source: String,
+            appleMs: Long,
+            tokenMs: Long,
+            searchMs: Long,
+            canvazMs: Long,
+            cacheHit: Boolean
+        ) {
+            Log.i(
+                "CanvasPerf",
+                "visible=$visible source=$source appleMs=$appleMs tokenMs=$tokenMs searchMs=$searchMs canvazMs=$canvazMs cacheHit=$cacheHit"
+            )
+        }
+
         private fun clearPendingDeferredPlayback() {
+            cancelPendingPreResolve()
             pendingM3u8Url = null
+            pendingVideoIsSpotifyCanvas = false
+            pendingVideoFromSpotifyCache = false
             pendingOnlineFetchTrackKey = ""
             pendingOnlineFetchArtist = ""
             pendingOnlineFetchAlbum = ""
@@ -1760,16 +1828,43 @@ class BlurVideoWallpaperService : WallpaperService() {
 
             val deferredUrl = pendingM3u8Url
             if (!deferredUrl.isNullOrEmpty()) {
+                val deferredIsSpotify = pendingVideoIsSpotifyCanvas
+                val deferredFromSpotifyCache = pendingVideoFromSpotifyCache
                 if (!shouldBlockAnimatedForNetwork() && !isAutoSlowOfflineActive()) {
                     pendingM3u8Url = null
+                    pendingVideoIsSpotifyCanvas = false
+                    pendingVideoFromSpotifyCache = false
                     isUsingOnlineCover = true
-                    val cachedV = m3u8Cache[currentTrackKey]
-                    val aspectLabel = if (deferredUrl == cachedV?.squareUrl) "1:1" else "3:4"
-                    saveAndBroadcastDebugMetadata(status = "⚡ Animated $aspectLabel .m3u8 (Resumed)")
-                    startVideoPlayback(deferredUrl, allowCrossfade = pendingVideoAllowCrossfade)
+                    if (deferredIsSpotify) {
+                        saveAndBroadcastDebugMetadata(status = "⚡ Spotify Canvas (Resumed)")
+                        startVideoPlayback(
+                            deferredUrl,
+                            allowCrossfade = pendingVideoAllowCrossfade,
+                            isSpotifyCanvas = true,
+                            fromSpotifyCache = deferredFromSpotifyCache
+                        )
+                    } else {
+                        val cachedV = m3u8Cache[currentTrackKey]
+                        val aspectLabel = if (deferredUrl == cachedV?.squareUrl) "1:1" else "3:4"
+                        saveAndBroadcastDebugMetadata(status = "⚡ Animated $aspectLabel .m3u8 (Resumed)")
+                        startVideoPlayback(deferredUrl, allowCrossfade = pendingVideoAllowCrossfade, isSpotifyCanvas = false)
+                    }
                     return
                 } else {
                     pendingM3u8Url = null
+                    pendingVideoIsSpotifyCanvas = false
+                    pendingVideoFromSpotifyCache = false
+                }
+            }
+
+            if (!hasUpdatedCoverForCurrentTrack && !isSearchInProgress && pendingOnlineFetchTrackKey.isEmpty()) {
+                val preResolvedStatic = staticCoverCache[currentTrackKey]
+                if (preResolvedStatic != null) {
+                    isUsingOnlineCover = true
+                    hasUpdatedCoverForCurrentTrack = true
+                    updateCoverColorsForPixelLockscreen(preResolvedStatic)
+                    uploadStaticBitmapToOpenGL(preResolvedStatic, isDefaultFullWallpaper = false)
+                    return
                 }
             }
 
@@ -3114,6 +3209,10 @@ class BlurVideoWallpaperService : WallpaperService() {
             homeUseAlbumBlur = prefs.getBoolean("home_use_album_blur", false)
             pixelDynamicColorsEnabled = prefs.getBoolean("pixel_dynamic_colors", false)
             updateNotificationsEnabled = prefs.getBoolean("update_notifications_enabled", false)
+            aodLockscreenEnabled = prefs.getBoolean(AodPreferences.KEY_AOD_LOCKSCREEN_ENABLED, false)
+            spotifyCanvasEnabled = SpotifyPreferences.isCanvasEnabled(prefs)
+            spotifyCanvasPriority = SpotifyPreferences.getCanvasPriority(prefs)
+            spotifyCookieSig = SpotifyPreferences.getSpDcSignature(this@BlurVideoWallpaperService)
             refreshLocalWallpaperCache(prefs)
         }
 
@@ -3591,6 +3690,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 val currentBmpSignature = computeBitmapSignature(safeFallbackBitmap)
 
                 val newKey = "$artist|$album|$title"
+                currentTrackPackageName = playingController.packageName ?: ""
                 if (newKey != currentTrackKey) {
                     currentTrackDurationMs = trackDurationMs
                     resetLyricsState(clearDebug = true)
@@ -3639,6 +3739,11 @@ class BlurVideoWallpaperService : WallpaperService() {
                     val autoSlowOffline = isAutoSlowOfflineActive()
                     val isAutoMode = (searchMode == 1)
                     val explicitForegroundReload = forceOnlineReloadWhileAppOpen
+                    val isScreenInteractive = try {
+                        powerManager?.isInteractive != false
+                    } catch (_: Throwable) {
+                        true
+                    }
 
                     saveAndBroadcastDebugMetadata(
                         pkg = playingController.packageName,
@@ -3650,7 +3755,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                         parsedTitle = title,
                         status = when {
                             offlineOnlyMode -> "Offline Mode (Local Notification Cover)"
-                            !isEngineVisible && !explicitForegroundReload -> "💤 Deferred (Screen Off - Zero Data)"
+                            !isEngineVisible && !explicitForegroundReload && !isScreenInteractive -> "💤 Deferred (Screen Off - Zero Data)"
+                            !isEngineVisible && !explicitForegroundReload -> "⚡ Pre-resolving URL (Wallpaper Hidden)"
                             autoSlowOffline -> "📶 Auto Mode (Offline/Cooldown -> Local Cover)"
                             animatedCoversMode == 2 -> "🖼️ Static HD Mode (Animated Off)"
                             blockAnimated -> "Wi-Fi Only Mode (Searching Static Cover)"
@@ -3660,9 +3766,14 @@ class BlurVideoWallpaperService : WallpaperService() {
                     )
 
                     currentPlayingM3u8Url = null
+                    isPlayingSpotifyCanvas = false
+                    isCurrentSpotifyVideoFromCache = false
+                    spotifyFailedForCurrentTrack = false
+                    spotifyRetriedExpiredCacheForTrack = false
 
-                    if (userShowSyncedLyrics && !offlineOnlyMode) {
-                        if (isEngineVisible && !isDeviceOffline()) {
+                    if (shouldTrackLyricsForWallpaperOrAod() && !offlineOnlyMode) {
+                        val fetchImmediatelyForAod = aodLockscreenEnabled || AodStateBus.hasActiveObservers()
+                        if ((isEngineVisible || fetchImmediatelyForAod) && !isDeviceOffline()) {
                             fetchLyricsForTrack(newKey, artist, album, title, trackDurationMs)
                         } else if (!isEngineVisible) {
                             pendingLyricsTrackKey = newKey
@@ -3685,6 +3796,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                         pendingOrbColors = ArtworkFetcher.extractOrbPaletteFromBitmap(safeFallbackBitmap)
                         updateCoverColorsForPixelLockscreen(safeFallbackBitmap)
                     }
+                    publishAodState(forcePlayingState = lyricClock.isActivelyPlaying())
 
                     if (offlineOnlyMode) {
                         if (isFreshNotificationBitmap && safeFallbackBitmap != null) {
@@ -3698,42 +3810,64 @@ class BlurVideoWallpaperService : WallpaperService() {
                         return
                     }
 
-                    // Economia de dados com a tela apagada: aplica capa local/cache imediatamente (0 KB)
-                    // e adia vídeo/busca online até o usuário acender a tela
+                    // Separação estrita: nunca inicializa ExoPlayer/GPU quando !isEngineVisible.
+                    // Tela apagada -> zero dados; tela acesa com música tocando -> pré-resolução leve de URL (debounce 350 ms).
                     if (!isEngineVisible && !explicitForegroundReload) {
                         exoPlayer?.pause()
 
                         val cachedOnlineBitmap = staticCoverCache[newKey]
-                        if (cachedOnlineBitmap != null) {
-                            hasUpdatedCoverForCurrentTrack = true
-                            updateCoverColorsForPixelLockscreen(cachedOnlineBitmap)
-                            uploadStaticBitmapToOpenGL(cachedOnlineBitmap, isDefaultFullWallpaper = false)
-                        } else if (isFreshNotificationBitmap && safeFallbackBitmap != null) {
-                            hasUpdatedCoverForCurrentTrack = true
-                            uploadStaticBitmapToOpenGL(safeFallbackBitmap, isDefaultFullWallpaper = false)
-                        } else if (isLocalArtUri(rawArtUri)) {
-                            lastAttemptedArtUriForTrack = rawArtUri
-                            loadArtUriFallbackAsync(newKey, rawArtUri, currentGen, allowNetwork = false)
-                        } else {
-                            loadDiskStaticWhileHidden(newKey, currentGen)
-                        }
+                        val canUseSpotifyNow = spotifyCanvasEnabled &&
+                                !blockAnimated &&
+                                !autoSlowOffline &&
+                                SpotifyPreferences.hasSpDcCookie(this@BlurVideoWallpaperService)
+                        val preferSpotifyNow = canUseSpotifyNow &&
+                                spotifyCanvasPriority == SpotifyPreferences.PRIORITY_PRIORITIZE_SPOTIFY
 
                         if (!blockAnimated && !autoSlowOffline) {
-                            val cachedVariants = m3u8Cache[newKey]
-                            val needsMissingSquareLookup = shouldPreferSquareArtwork() &&
-                                    cachedVariants != null &&
-                                    cachedVariants.squareUrl.isNullOrEmpty()
-                            val preferredCachedUrl = cachedVariants?.let { resolvePreferredM3u8Url(it) }
-                            if (!preferredCachedUrl.isNullOrEmpty() && !needsMissingSquareLookup) {
-                                m3u8Timestamps[newKey] = System.currentTimeMillis()
-                                pendingM3u8Url = preferredCachedUrl
-                                pendingVideoAllowCrossfade = true
-                                return
+                            if (preferSpotifyNow) {
+                                val cachedSpotifyUrl = SpotifyCanvasClient.getCachedCanvasUrl(newKey, this@BlurVideoWallpaperService)
+                                if (!cachedSpotifyUrl.isNullOrEmpty()) {
+                                    pendingM3u8Url = cachedSpotifyUrl
+                                    pendingVideoIsSpotifyCanvas = true
+                                    pendingVideoFromSpotifyCache = true
+                                    pendingVideoAllowCrossfade = true
+                                    logCanvasPerf(false, "spotify_cache", 0L, 0L, 0L, 0L, true)
+                                    return
+                                }
+                            }
+                            val allowAppleCacheHit = !preferSpotifyNow || SpotifyCanvasClient.hasCachedEntry(newKey, this@BlurVideoWallpaperService)
+                            if (allowAppleCacheHit) {
+                                val cachedVariants = m3u8Cache[newKey]
+                                val needsMissingSquareLookup = shouldPreferSquareArtwork() &&
+                                        cachedVariants != null &&
+                                        cachedVariants.squareUrl.isNullOrEmpty()
+                                val preferredCachedUrl = cachedVariants?.let { resolvePreferredM3u8Url(it) }
+                                if (!preferredCachedUrl.isNullOrEmpty() && !needsMissingSquareLookup) {
+                                    m3u8Timestamps[newKey] = System.currentTimeMillis()
+                                    pendingM3u8Url = preferredCachedUrl
+                                    pendingVideoIsSpotifyCanvas = false
+                                    pendingVideoFromSpotifyCache = false
+                                    pendingVideoAllowCrossfade = true
+                                    logCanvasPerf(false, "apple_cache", 0L, 0L, 0L, 0L, true)
+                                    return
+                                }
+                            }
+                            if (canUseSpotifyNow && !preferSpotifyNow) {
+                                val cachedSpotifyUrl = SpotifyCanvasClient.getCachedCanvasUrl(newKey, this@BlurVideoWallpaperService)
+                                if (!cachedSpotifyUrl.isNullOrEmpty()) {
+                                    pendingM3u8Url = cachedSpotifyUrl
+                                    pendingVideoIsSpotifyCanvas = true
+                                    pendingVideoFromSpotifyCache = true
+                                    pendingVideoAllowCrossfade = true
+                                    logCanvasPerf(false, "spotify_cache", 0L, 0L, 0L, 0L, true)
+                                    return
+                                }
                             }
                         }
 
-                        if (cachedOnlineBitmap != null) {
+                        if (cachedOnlineBitmap != null && (!canUseSpotifyNow || SpotifyCanvasClient.hasCachedEntry(newKey, this@BlurVideoWallpaperService))) {
                             isUsingOnlineCover = true
+                            logCanvasPerf(false, "static_cache", 0L, 0L, 0L, 0L, true)
                             return
                         }
 
@@ -3742,43 +3876,117 @@ class BlurVideoWallpaperService : WallpaperService() {
                         pendingOnlineFetchAlbum = album
                         pendingOnlineFetchTitle = title
                         pendingOnlineFetchArtUri = rawArtUri
+
+                        // Pré-resolução leve de URL (somente texto/metadados) quando a tela está acesa e a música tocando
+                        if (isScreenInteractive && !autoSlowOffline && !isDeviceOffline()) {
+                            val preResolveTask = Runnable {
+                                pendingPreResolveRunnable = null
+                                if (currentGen != searchGeneration || currentTrackKey != newKey) return@Runnable
+                                if (isEngineVisible || offlineOnlyMode || isMusicPlaybackPaused) return@Runnable
+                                if (isSearchInProgress || !pendingM3u8Url.isNullOrEmpty()) return@Runnable
+                                val interactiveNow = try {
+                                    powerManager?.isInteractive != false
+                                } catch (_: Throwable) {
+                                    false
+                                }
+                                if (!interactiveNow || isDeviceOffline() || isAutoSlowOfflineActive()) return@Runnable
+                                pendingOnlineFetchTrackKey = ""
+                                fetchCoverForTrack(
+                                    trackKey = newKey,
+                                    artist = artist,
+                                    album = album,
+                                    title = title,
+                                    artUri = rawArtUri,
+                                    generation = currentGen,
+                                    retryStage = 0,
+                                    preResolveOnly = true
+                                )
+                            }
+                            pendingPreResolveRunnable = preResolveTask
+                            mainHandler.postDelayed(preResolveTask, 350L)
+                        }
                         return
                     }
 
+                    val canUseSpotifyVisible = spotifyCanvasEnabled &&
+                            !blockAnimated &&
+                            !autoSlowOffline &&
+                            SpotifyPreferences.hasSpDcCookie(this@BlurVideoWallpaperService)
+                    val preferSpotifyVisible = canUseSpotifyVisible &&
+                            spotifyCanvasPriority == SpotifyPreferences.PRIORITY_PRIORITIZE_SPOTIFY
+
                     if (!blockAnimated && !autoSlowOffline) {
-                        val cachedVariants = m3u8Cache[newKey]
-                        val needsMissingSquareLookup = shouldPreferSquareArtwork() &&
-                                cachedVariants != null &&
-                                cachedVariants.squareUrl.isNullOrEmpty()
-                        val preferredCachedUrl = cachedVariants?.let { resolvePreferredM3u8Url(it) }
-                        if (!preferredCachedUrl.isNullOrEmpty() && !needsMissingSquareLookup) {
-                            // No Modo Auto (offline-first), aplica imediatamente a capa local antes de tentar o vídeo
-                            // para evitar tela congelada na música anterior caso os dados móveis estejam bloqueados no sistema
-                            if (isAutoMode) {
-                                val cachedStatic = staticCoverCache[newKey]
-                                if (cachedStatic != null) {
-                                    hasUpdatedCoverForCurrentTrack = true
-                                    updateCoverColorsForPixelLockscreen(cachedStatic)
-                                    uploadStaticBitmapToOpenGL(cachedStatic, isDefaultFullWallpaper = false)
-                                } else if (isFreshNotificationBitmap && safeFallbackBitmap != null) {
-                                    hasUpdatedCoverForCurrentTrack = true
-                                    uploadStaticBitmapToOpenGL(safeFallbackBitmap, isDefaultFullWallpaper = false)
-                                } else if (isLocalArtUri(rawArtUri)) {
-                                    lastAttemptedArtUriForTrack = rawArtUri
-                                    loadArtUriFallbackAsync(newKey, rawArtUri, currentGen, allowNetwork = false)
+                        if (preferSpotifyVisible) {
+                            val cachedSpotifyUrl = SpotifyCanvasClient.getCachedCanvasUrl(newKey, this@BlurVideoWallpaperService)
+                            if (!cachedSpotifyUrl.isNullOrEmpty()) {
+                                if (isAutoMode) {
+                                    val cachedStatic = staticCoverCache[newKey]
+                                    if (cachedStatic != null) {
+                                        hasUpdatedCoverForCurrentTrack = true
+                                        updateCoverColorsForPixelLockscreen(cachedStatic)
+                                        uploadStaticBitmapToOpenGL(cachedStatic, isDefaultFullWallpaper = false)
+                                    } else if (isFreshNotificationBitmap && safeFallbackBitmap != null) {
+                                        hasUpdatedCoverForCurrentTrack = true
+                                        uploadStaticBitmapToOpenGL(safeFallbackBitmap, isDefaultFullWallpaper = false)
+                                    }
                                 }
+                                isUsingOnlineCover = true
+                                logCanvasPerf(true, "spotify_cache", 0L, 0L, 0L, 0L, true)
+                                saveAndBroadcastDebugMetadata(status = "⚡ Spotify Canvas (Priority • Cache)")
+                                startVideoPlayback(cachedSpotifyUrl, isSpotifyCanvas = true, fromSpotifyCache = true)
+                                return
                             }
-                            isUsingOnlineCover = true
-                            m3u8Timestamps[newKey] = System.currentTimeMillis()
-                            val aspectLabel = if (preferredCachedUrl == cachedVariants.squareUrl) "1:1" else "3:4"
-                            saveAndBroadcastDebugMetadata(status = "⚡ Animated $aspectLabel .m3u8 (Disk/RAM Cache)")
-                            startVideoPlayback(preferredCachedUrl)
-                            return
+                        }
+
+                        val allowAppleCacheShortcut = !preferSpotifyVisible || SpotifyCanvasClient.hasCachedEntry(newKey, this@BlurVideoWallpaperService)
+                        if (allowAppleCacheShortcut) {
+                            val cachedVariants = m3u8Cache[newKey]
+                            val needsMissingSquareLookup = shouldPreferSquareArtwork() &&
+                                    cachedVariants != null &&
+                                    cachedVariants.squareUrl.isNullOrEmpty()
+                            val preferredCachedUrl = cachedVariants?.let { resolvePreferredM3u8Url(it) }
+                            if (!preferredCachedUrl.isNullOrEmpty() && !needsMissingSquareLookup) {
+                                // No Modo Auto (offline-first), aplica imediatamente a capa local antes de tentar o vídeo
+                                // para evitar tela congelada na música anterior caso os dados móveis estejam bloqueados no sistema
+                                if (isAutoMode) {
+                                    val cachedStatic = staticCoverCache[newKey]
+                                    if (cachedStatic != null) {
+                                        hasUpdatedCoverForCurrentTrack = true
+                                        updateCoverColorsForPixelLockscreen(cachedStatic)
+                                        uploadStaticBitmapToOpenGL(cachedStatic, isDefaultFullWallpaper = false)
+                                    } else if (isFreshNotificationBitmap && safeFallbackBitmap != null) {
+                                        hasUpdatedCoverForCurrentTrack = true
+                                        uploadStaticBitmapToOpenGL(safeFallbackBitmap, isDefaultFullWallpaper = false)
+                                    } else if (isLocalArtUri(rawArtUri)) {
+                                        lastAttemptedArtUriForTrack = rawArtUri
+                                        loadArtUriFallbackAsync(newKey, rawArtUri, currentGen, allowNetwork = false)
+                                    }
+                                }
+                                isUsingOnlineCover = true
+                                m3u8Timestamps[newKey] = System.currentTimeMillis()
+                                val aspectLabel = if (preferredCachedUrl == cachedVariants.squareUrl) "1:1" else "3:4"
+                                logCanvasPerf(true, "apple_cache", 0L, 0L, 0L, 0L, true)
+                                saveAndBroadcastDebugMetadata(status = "⚡ Animated $aspectLabel .m3u8 (Disk/RAM Cache)")
+                                startVideoPlayback(preferredCachedUrl, isSpotifyCanvas = false)
+                                return
+                            }
+                        }
+
+                        if (canUseSpotifyVisible && !preferSpotifyVisible) {
+                            val cachedSpotifyUrl = SpotifyCanvasClient.getCachedCanvasUrl(newKey, this@BlurVideoWallpaperService)
+                            if (!cachedSpotifyUrl.isNullOrEmpty()) {
+                                isUsingOnlineCover = true
+                                logCanvasPerf(true, "spotify_cache", 0L, 0L, 0L, 0L, true)
+                                saveAndBroadcastDebugMetadata(status = "⚡ Spotify Canvas (Fallback • Cache)")
+                                startVideoPlayback(cachedSpotifyUrl, isSpotifyCanvas = true, fromSpotifyCache = true)
+                                return
+                            }
                         }
                     }
 
                     val cachedOnlineBitmap = staticCoverCache[newKey]
-                    if (cachedOnlineBitmap != null) {
+                    val needsSpotifyLookupOverStatic = canUseSpotifyVisible && !SpotifyCanvasClient.hasCachedEntry(newKey, this@BlurVideoWallpaperService)
+                    if (cachedOnlineBitmap != null && !needsSpotifyLookupOverStatic) {
                         isUsingOnlineCover = true
                         hasUpdatedCoverForCurrentTrack = true
                         saveAndBroadcastDebugMetadata(
@@ -3792,6 +4000,10 @@ class BlurVideoWallpaperService : WallpaperService() {
                         updateCoverColorsForPixelLockscreen(cachedOnlineBitmap)
                         uploadStaticBitmapToOpenGL(cachedOnlineBitmap, isDefaultFullWallpaper = false)
                         return
+                    } else if (cachedOnlineBitmap != null && needsSpotifyLookupOverStatic) {
+                        hasUpdatedCoverForCurrentTrack = true
+                        updateCoverColorsForPixelLockscreen(cachedOnlineBitmap)
+                        uploadStaticBitmapToOpenGL(cachedOnlineBitmap, isDefaultFullWallpaper = false)
                     } else if ((displayMode != 2 || autoSlowOffline || isAutoMode) && isFreshNotificationBitmap && safeFallbackBitmap != null) {
                         hasUpdatedCoverForCurrentTrack = true
                         uploadStaticBitmapToOpenGL(safeFallbackBitmap, isDefaultFullWallpaper = false)
@@ -3820,6 +4032,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                     pendingMetaTitle = title
                     pendingMetaArtist = artist
                     pendingMetaAlbum = album
+                    publishAodState(forcePlayingState = lyricClock.isActivelyPlaying())
                     if (hasUpdatedCoverForCurrentTrack) {
                         if (currentTrackTitle != title || currentTrackArtist != artist || currentTrackAlbum != album) {
                             commitPendingTrackMetadata()
@@ -3866,10 +4079,17 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
         }
 
-        private fun startVideoPlayback(m3u8Url: String, allowCrossfade: Boolean = true) {
+        private fun startVideoPlayback(
+            m3u8Url: String,
+            allowCrossfade: Boolean = true,
+            isSpotifyCanvas: Boolean = false,
+            fromSpotifyCache: Boolean = false
+        ) {
             if (!isEngineVisible) {
                 pendingM3u8Url = m3u8Url
                 pendingVideoAllowCrossfade = allowCrossfade
+                pendingVideoIsSpotifyCanvas = isSpotifyCanvas
+                pendingVideoFromSpotifyCache = isSpotifyCanvas && fromSpotifyCache
                 exoPlayer?.pause()
                 return
             }
@@ -3878,6 +4098,8 @@ class BlurVideoWallpaperService : WallpaperService() {
             if (lockscreenOnlyMode && shouldShowHomeStaticOverride() && homeTransitionAlpha >= 0.999f) {
                 pendingM3u8Url = m3u8Url
                 pendingVideoAllowCrossfade = false
+                pendingVideoIsSpotifyCanvas = isSpotifyCanvas
+                pendingVideoFromSpotifyCache = isSpotifyCanvas && fromSpotifyCache
                 return
             }
             if (currentPlayingM3u8Url == m3u8Url && activeVideoRole == VIDEO_ROLE_MUSIC && (displayMode == 2 || awaitingFirstVideoFrame)) return
@@ -3905,6 +4127,9 @@ class BlurVideoWallpaperService : WallpaperService() {
             currentLocalVideoPath = ""
             currentLocalVideoModifiedMs = 0L
             pendingM3u8Url = null
+            pendingVideoIsSpotifyCanvas = false
+            isPlayingSpotifyCanvas = isSpotifyCanvas
+            isCurrentSpotifyVideoFromCache = isSpotifyCanvas && fromSpotifyCache
             currentPlayingM3u8Url = m3u8Url
             hasVideoFrame = false
             ensurePlayerInitialized()
@@ -3917,12 +4142,14 @@ class BlurVideoWallpaperService : WallpaperService() {
         }
 
         private fun scheduleNoMusicFallback() {
+            cancelPendingPreResolve()
             val hasActiveMusicCover = (displayMode == 1 || displayMode == 2)
             if (hasActiveMusicCover || currentTrackKey.isNotEmpty()) {
                 val wasAlreadyPaused = isMusicPlaybackPaused
                 isMusicPlaybackPaused = true
                 lyricClock.setPaused()
                 cancelLyricsSchedulers()
+                publishAodState(forcePlayingState = false)
                 if (pauseCoverOnMusicPause && activeVideoRole == VIDEO_ROLE_MUSIC && displayMode == 2) {
                     if (!wasAlreadyPaused || exoPlayer?.isPlaying == true) {
                         mainHandler.removeCallbacks(pauseCoverFreezeRunnable)
@@ -3959,6 +4186,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 currentTrackTitle = ""
                 currentTrackArtist = ""
                 currentTrackAlbum = ""
+                currentTrackPackageName = ""
                 pendingMetaTitle = ""
                 pendingMetaArtist = ""
                 pendingMetaAlbum = ""
@@ -3982,6 +4210,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                 hasOrbPaletteForCurrentTrack = false
                 metadataTextureDirty = true
                 currentPlayingM3u8Url = null
+                isPlayingSpotifyCanvas = false
+                spotifyFailedForCurrentTrack = false
                 isUsingOnlineCover = false
                 isSearchInProgress = false
                 hasUpdatedCoverForCurrentTrack = false
@@ -3990,6 +4220,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 stalePreviousTrackSignature = 0
                 lastAttemptedArtUriForTrack = ""
                 searchGeneration++
+                publishAodState(forcePlayingState = false)
                 showDefaultWallpaper()
             }
         }
@@ -4649,9 +4880,44 @@ class BlurVideoWallpaperService : WallpaperService() {
                             }
                             val failedTrackKey = currentTrackKey
                             val failedGen = searchGeneration
+                            val failedWasSpotify = isPlayingSpotifyCanvas
+                            val failedWasCachedSpotify = isCurrentSpotifyVideoFromCache
                             stopActiveVideoPlayback(clearHomeFrame = true)
                             currentPlayingM3u8Url = null
+                            isPlayingSpotifyCanvas = false
+                            isCurrentSpotifyVideoFromCache = false
                             isUsingOnlineCover = false
+
+                            if (failedWasSpotify && failedTrackKey.isNotEmpty()) {
+                                SpotifyCanvasClient.removeTrackFromCache(failedTrackKey, this@BlurVideoWallpaperService)
+                                val parts = failedTrackKey.split("|", limit = 3)
+                                val fArtist = parts.getOrElse(0) { "" }
+                                val fAlbum = parts.getOrElse(1) { "" }
+                                val fTitle = parts.getOrElse(2) { "" }
+
+                                // Se o link do Canvas veio do cache (ex.: URL expirada), invalida só esta entrada e rebusca 1 única vez
+                                if (failedWasCachedSpotify &&
+                                    !spotifyRetriedExpiredCacheForTrack &&
+                                    !offlineOnlyMode &&
+                                    !isDeviceOffline()
+                                ) {
+                                    spotifyRetriedExpiredCacheForTrack = true
+                                    spotifyFailedForCurrentTrack = false
+                                    saveAndBroadcastDebugMetadata(status = "🔄 Spotify Canvas cache expired -> Refreshing...")
+                                    fetchCoverForTrack(failedTrackKey, fArtist, fAlbum, fTitle, lastAttemptedArtUriForTrack, failedGen, retryStage = 1)
+                                    return
+                                }
+
+                                spotifyFailedForCurrentTrack = true
+                                if (spotifyCanvasPriority == SpotifyPreferences.PRIORITY_PRIORITIZE_SPOTIFY &&
+                                    !offlineOnlyMode &&
+                                    !isDeviceOffline()
+                                ) {
+                                    saveAndBroadcastDebugMetadata(status = "⚠️ Spotify Canvas failed -> Trying Apple / Static...")
+                                    fetchCoverForTrack(failedTrackKey, fArtist, fAlbum, fTitle, lastAttemptedArtUriForTrack, failedGen, retryStage = 1)
+                                    return
+                                }
+                            }
 
                             if (searchMode == 1) {
                                 tripSlowNetworkCircuit()
@@ -4699,11 +4965,17 @@ class BlurVideoWallpaperService : WallpaperService() {
             title: String,
             artUri: String,
             generation: Int,
-            retryStage: Int = 0
+            retryStage: Int = 0,
+            preResolveOnly: Boolean = false
         ) {
             isSearchInProgress = true
             thread {
                 val fetchStartMs = SystemClock.elapsedRealtime()
+                var perfAppleMs = 0L
+                var perfTokenMs = 0L
+                var perfSearchMs = 0L
+                var perfCanvazMs = 0L
+                var perfCacheHit = false
                 try {
                     val primaryArtist = artist.split(",", "&", "feat.", "ft.", "/").firstOrNull()?.trim() ?: artist
                     val noiseCleanedTitle = ArtworkFetcher.cleanMediaNoise(title)
@@ -4714,6 +4986,14 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                     val blockAnimated = shouldBlockAnimatedForNetwork()
                     val autoSlowOfflineStart = isAutoSlowOfflineActive()
+                    val canUseSpotifyForFetch = spotifyCanvasEnabled &&
+                            !blockAnimated &&
+                            !autoSlowOfflineStart &&
+                            !isDeviceOffline() &&
+                            !spotifyFailedForCurrentTrack &&
+                            SpotifyPreferences.hasSpDcCookie(this@BlurVideoWallpaperService)
+                    val prioritizeSpotifyForFetch = canUseSpotifyForFetch &&
+                            spotifyCanvasPriority == SpotifyPreferences.PRIORITY_PRIORITIZE_SPOTIFY
 
                     val diskStatic = loadStaticCoverFromDisk(
                         trackKey,
@@ -4721,27 +5001,44 @@ class BlurVideoWallpaperService : WallpaperService() {
                     )
                     if (diskStatic != null) {
                         putStaticCoverInRam(trackKey, diskStatic)
-                        mainHandler.post {
-                            isSearchInProgress = false
-                            if (generation != searchGeneration || offlineOnlyMode) return@post
-                            isUsingOnlineCover = true
-                            hasUpdatedCoverForCurrentTrack = true
-                            cancelDelayedVerifications()
-                            saveAndBroadcastDebugMetadata(
-                                parsedArtist = primaryArtist,
-                                parsedAlbum = album.ifEmpty { cleanAlbum },
-                                parsedTitle = title.ifEmpty { cleanTitle },
-                                status = when {
-                                    autoSlowOfflineStart -> "💾 Static (Disk Cache - Auto Offline)"
-                                    animatedCoversMode == 2 -> "💾 Static HD (Disk Cache - Animated Off)"
-                                    blockAnimated -> "💾 Static (Disk Cache - Wi-Fi Only)"
-                                    else -> "💾 Static (Disk Cache)"
+                        val shouldCheckSpotifyDespiteDiskStatic = canUseSpotifyForFetch &&
+                                !SpotifyCanvasClient.hasCachedEntry(trackKey, this@BlurVideoWallpaperService)
+                        if (!shouldCheckSpotifyDespiteDiskStatic) {
+                            logCanvasPerf(isEngineVisible, "static_disk_cache", 0L, 0L, 0L, 0L, true)
+                            mainHandler.post {
+                                isSearchInProgress = false
+                                if (generation != searchGeneration || offlineOnlyMode) return@post
+                                isUsingOnlineCover = true
+                                cancelDelayedVerifications()
+                                saveAndBroadcastDebugMetadata(
+                                    parsedArtist = primaryArtist,
+                                    parsedAlbum = album.ifEmpty { cleanAlbum },
+                                    parsedTitle = title.ifEmpty { cleanTitle },
+                                    status = when {
+                                        autoSlowOfflineStart -> "💾 Static (Disk Cache - Auto Offline)"
+                                        animatedCoversMode == 2 -> "💾 Static HD (Disk Cache - Animated Off)"
+                                        blockAnimated -> "💾 Static (Disk Cache - Wi-Fi Only)"
+                                        else -> "💾 Static (Disk Cache)"
+                                    }
+                                )
+                                if (isEngineVisible) {
+                                    hasUpdatedCoverForCurrentTrack = true
+                                    updateCoverColorsForPixelLockscreen(diskStatic)
+                                    uploadStaticBitmapToOpenGL(diskStatic, isDefaultFullWallpaper = false)
                                 }
-                            )
-                            updateCoverColorsForPixelLockscreen(diskStatic)
-                            uploadStaticBitmapToOpenGL(diskStatic, isDefaultFullWallpaper = false)
+                            }
+                            return@thread
+                        } else if (!preResolveOnly) {
+                            // Aplica a capa estática em disco como fallback imediato enquanto verifica o Spotify Canvas
+                            mainHandler.post {
+                                if (generation != searchGeneration || offlineOnlyMode || !isEngineVisible) return@post
+                                if (displayMode != 2) {
+                                    hasUpdatedCoverForCurrentTrack = true
+                                    updateCoverColorsForPixelLockscreen(diskStatic)
+                                    uploadStaticBitmapToOpenGL(diskStatic, isDefaultFullWallpaper = false)
+                                }
+                            }
                         }
-                        return@thread
                     }
 
                     if (autoSlowOfflineStart) {
@@ -4788,6 +5085,88 @@ class BlurVideoWallpaperService : WallpaperService() {
                     var ampFailTag: String? = null
                     var itunesMatch: ItunesCandidate? = null
 
+                    fun deliverSpotifyCanvas(canvasUrl: String, modeLabel: String, fromSpotifyCache: Boolean) {
+                        // Garante capa estática HD em cache em segundo plano somente quando visível (pré-resolução fica só em texto/URL)
+                        if (!preResolveOnly && isEngineVisible && staticCoverCache[trackKey] == null && !isDeviceOffline()) {
+                            val ampStaticHint = ampResult?.staticArtworkUrl ?: ""
+                            val itunesHint = itunesMatch
+                            thread {
+                                try {
+                                    if (generation != searchGeneration || offlineOnlyMode || isDeviceOffline()) return@thread
+                                    var bgBmp: Bitmap? = null
+                                    if (ampStaticHint.isNotEmpty()) {
+                                        bgBmp = makeGlSafeBitmap(ArtworkFetcher.downloadBitmapFromUrl(ampStaticHint, networkPolicy))
+                                    }
+                                    if (bgBmp == null && !isDeviceOffline()) {
+                                        val itMatch = itunesHint ?: ArtworkFetcher.queryItunesCatalog(artist, primaryArtist, album, title, networkPolicy)
+                                        val artUrl = itMatch?.artworkUrl ?: ""
+                                        if (artUrl.isNotEmpty()) {
+                                            bgBmp = makeGlSafeBitmap(ArtworkFetcher.downloadBitmapFromUrl(artUrl, networkPolicy))
+                                        }
+                                    }
+                                    if (bgBmp == null && !isDeviceOffline()) {
+                                        val dzUrl = ArtworkFetcher.queryDeezerCoverUrl(primaryArtist, album, title, networkPolicy)
+                                        if (dzUrl.isNotEmpty()) {
+                                            bgBmp = makeGlSafeBitmap(ArtworkFetcher.downloadBitmapFromUrl(dzUrl, networkPolicy))
+                                        }
+                                    }
+                                    if (bgBmp != null) {
+                                        saveStaticCoverToDisk(trackKey, bgBmp, verifiedStatic = false)
+                                    }
+                                } catch (_: Throwable) {}
+                            }
+                        }
+                        mainHandler.post {
+                            isSearchInProgress = false
+                            if (generation != searchGeneration || offlineOnlyMode) return@post
+                            cancelDelayedVerifications()
+                            if (!isEngineVisible) {
+                                pendingM3u8Url = canvasUrl
+                                pendingVideoIsSpotifyCanvas = true
+                                pendingVideoFromSpotifyCache = fromSpotifyCache
+                                pendingVideoAllowCrossfade = true
+                                saveAndBroadcastDebugMetadata(
+                                    parsedArtist = primaryArtist,
+                                    parsedAlbum = album.ifEmpty { cleanAlbum },
+                                    parsedTitle = title.ifEmpty { cleanTitle },
+                                    status = "✅ Spotify Canvas ($modeLabel • Ready)"
+                                )
+                                return@post
+                            }
+                            isUsingOnlineCover = true
+                            saveAndBroadcastDebugMetadata(
+                                parsedArtist = primaryArtist,
+                                parsedAlbum = album.ifEmpty { cleanAlbum },
+                                parsedTitle = title.ifEmpty { cleanTitle },
+                                status = "✅ Spotify Canvas ($modeLabel)"
+                            )
+                            startVideoPlayback(canvasUrl, isSpotifyCanvas = true, fromSpotifyCache = fromSpotifyCache)
+                        }
+                    }
+
+                    // Modo Priorizar Spotify Canvas: tenta Spotify antes da Apple Music
+                    if (prioritizeSpotifyForFetch) {
+                        val spotifyRes = SpotifyCanvasClient.fetchCanvasResult(
+                            context = this@BlurVideoWallpaperService,
+                            trackKey = trackKey,
+                            artist = artist,
+                            album = album,
+                            title = title,
+                            net = networkPolicy
+                        )
+                        perfTokenMs += spotifyRes.tokenMs
+                        perfSearchMs += spotifyRes.searchMs
+                        perfCanvazMs += spotifyRes.canvazMs
+                        perfCacheHit = perfCacheHit || spotifyRes.cacheHit
+                        if (generation != searchGeneration || offlineOnlyMode) return@thread
+                        if (!spotifyRes.url.isNullOrBlank()) {
+                            logCanvasPerf(isEngineVisible, "spotify_priority", perfAppleMs, perfTokenMs, perfSearchMs, perfCanvazMs, spotifyRes.cacheHit)
+                            deliverSpotifyCanvas(spotifyRes.url, "Priority", spotifyRes.cacheHit)
+                            return@thread
+                        }
+                    }
+
+                    val appleLookupStartMs = SystemClock.elapsedRealtime()
                     if (!blockAnimated && !isDeviceOffline()) {
                         // Novo Plano A: Busca direta na Apple Music AMP API (com extend=editorialVideo)
                         val needsAmpLookup = (m3u8Found == null) ||
@@ -4891,10 +5270,39 @@ class BlurVideoWallpaperService : WallpaperService() {
                         }
                     }
 
+                    if (!blockAnimated && !isDeviceOffline()) {
+                        perfAppleMs = SystemClock.elapsedRealtime() - appleLookupStartMs
+                    }
                     if (generation != searchGeneration || offlineOnlyMode) return@thread
+
+                    // Modo Fallback Spotify Canvas: tenta Spotify somente se a Apple Music não encontrou capa animada
+                    if ((m3u8Found == null || !m3u8Found.isValid()) &&
+                        canUseSpotifyForFetch &&
+                        !prioritizeSpotifyForFetch
+                    ) {
+                        val spotifyFallbackRes = SpotifyCanvasClient.fetchCanvasResult(
+                            context = this@BlurVideoWallpaperService,
+                            trackKey = trackKey,
+                            artist = artist,
+                            album = album,
+                            title = title,
+                            net = networkPolicy
+                        )
+                        perfTokenMs += spotifyFallbackRes.tokenMs
+                        perfSearchMs += spotifyFallbackRes.searchMs
+                        perfCanvazMs += spotifyFallbackRes.canvazMs
+                        perfCacheHit = perfCacheHit || spotifyFallbackRes.cacheHit
+                        if (generation != searchGeneration || offlineOnlyMode) return@thread
+                        if (!spotifyFallbackRes.url.isNullOrBlank()) {
+                            logCanvasPerf(isEngineVisible, "spotify_fallback", perfAppleMs, perfTokenMs, perfSearchMs, perfCanvazMs, spotifyFallbackRes.cacheHit)
+                            deliverSpotifyCanvas(spotifyFallbackRes.url, "Fallback", spotifyFallbackRes.cacheHit)
+                            return@thread
+                        }
+                    }
 
                     if (m3u8Found != null && m3u8Found.isValid()) {
                         saveM3u8ToDiskCache(trackKey, m3u8Found)
+                        logCanvasPerf(isEngineVisible, "apple_animated", perfAppleMs, perfTokenMs, perfSearchMs, perfCanvazMs, false)
                         val finalVariants = m3u8Found
                         val finalSourceLabel = m3u8SourceLabel
                         mainHandler.post {
@@ -4905,6 +5313,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                             val aspectLabel = if (selectedUrl == finalVariants.squareUrl) "1:1" else "3:4"
                             if (!isEngineVisible) {
                                 pendingM3u8Url = selectedUrl
+                                pendingVideoIsSpotifyCanvas = false
+                                pendingVideoFromSpotifyCache = false
                                 pendingVideoAllowCrossfade = true
                                 saveAndBroadcastDebugMetadata(
                                     parsedArtist = primaryArtist,
@@ -4991,12 +5401,20 @@ class BlurVideoWallpaperService : WallpaperService() {
                         val finalAmpSfSuffix = if (!ampStorefront.isNullOrEmpty()) " [$ampStorefront]" else ""
                         val finalAmpFailSuffix = if (!ampFailTag.isNullOrEmpty()) " • AMP: $ampFailTag" else ""
                         val trippedAutoOffline = isAutoSlowOfflineActive()
+                        logCanvasPerf(
+                            isEngineVisible,
+                            if (finalStatic != null) "static_online" else "none",
+                            perfAppleMs,
+                            perfTokenMs,
+                            perfSearchMs,
+                            perfCanvazMs,
+                            perfCacheHit
+                        )
                         mainHandler.post {
                             isSearchInProgress = false
                             if (generation != searchGeneration || offlineOnlyMode) return@post
                             if (finalStatic != null) {
                                 isUsingOnlineCover = true
-                                hasUpdatedCoverForCurrentTrack = true
                                 cancelDelayedVerifications()
                                 val staticStatus = when {
                                     finalFromUri -> "🖼️ Static (Player Art URI$finalAmpFailSuffix)"
@@ -5016,8 +5434,11 @@ class BlurVideoWallpaperService : WallpaperService() {
                                     parsedTitle = title.ifEmpty { cleanTitle },
                                     status = staticStatus
                                 )
-                                updateCoverColorsForPixelLockscreen(finalStatic)
-                                uploadStaticBitmapToOpenGL(finalStatic, isDefaultFullWallpaper = false)
+                                if (isEngineVisible) {
+                                    hasUpdatedCoverForCurrentTrack = true
+                                    updateCoverColorsForPixelLockscreen(finalStatic)
+                                    uploadStaticBitmapToOpenGL(finalStatic, isDefaultFullWallpaper = false)
+                                }
                             } else {
                                 isUsingOnlineCover = false
                                 val fallbackStatus = when {
@@ -5474,6 +5895,9 @@ class BlurVideoWallpaperService : WallpaperService() {
                     lyricsTextureDirty = true
                 }
             }
+            if (sampleVibrantHalo || sampleText3Colors) {
+                publishAodState()
+            }
         }
 
         private fun commitPendingTrackMetadata(markDynamicColorFinal: Boolean = true) {
@@ -5521,6 +5945,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             if (changed || (userShowTrackMetadata && !hasMetadataTexture && (currentTrackTitle.isNotBlank() || currentTrackArtist.isNotBlank()))) {
                 metadataTextureDirty = true
             }
+            publishAodState()
         }
 
         private fun resolveFontSpec(fontStyle: Int): Triple<Pair<Typeface, Typeface>, Float, Boolean> {
@@ -5858,8 +6283,42 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
         }
 
+        private fun shouldTrackLyricsForWallpaperOrAod(): Boolean {
+            return userShowSyncedLyrics || aodLockscreenEnabled || AodStateBus.hasActiveObservers()
+        }
+
+        private fun publishAodState(forcePlayingState: Boolean? = null) {
+            val (anchorPos, anchorTs, speed) = lyricClock.exportAnchor()
+            val resolvedPlaying = forcePlayingState
+                ?: (!isMusicPlaybackPaused && currentTrackKey.isNotEmpty() && lyricClock.isActivelyPlaying())
+            val resolvedTitle = pendingMetaTitle.ifEmpty { currentTrackTitle }
+            val resolvedArtist = pendingMetaArtist.ifEmpty { currentTrackArtist }
+            val resolvedAlbum = pendingMetaAlbum.ifEmpty { currentTrackAlbum }
+            val resolvedHalo = pendingVibrantHaloColor ?: currentVibrantHaloColor
+            val resolvedText3 = (pendingText3Colors ?: currentText3Colors).copyOf()
+            AodStateBus.publish(
+                AodNowPlayingState(
+                    trackKey = currentTrackKey,
+                    title = resolvedTitle,
+                    artist = resolvedArtist,
+                    album = resolvedAlbum,
+                    packageName = currentTrackPackageName,
+                    isPlaying = resolvedPlaying,
+                    positionMs = anchorPos,
+                    positionTimestampElapsedMs = anchorTs,
+                    playbackSpeed = speed,
+                    lyricsOffsetMs = userLyricsOffsetMs,
+                    lines = currentLyricsLines,
+                    isWordSynced = currentLyricsWordSynced,
+                    vibrantHaloColor = resolvedHalo,
+                    text3Colors = resolvedText3,
+                    updatedAtElapsedMs = anchorTs
+                )
+            )
+        }
+
         private fun startOrRestoreLyricsForCurrentTrack() {
-            if (!userShowSyncedLyrics || offlineOnlyMode || currentTrackKey.isEmpty()) return
+            if (!shouldTrackLyricsForWallpaperOrAod() || offlineOnlyMode || currentTrackKey.isEmpty()) return
             val parts = currentTrackKey.split("|", limit = 3)
             val ar = parts.getOrElse(0) { "" }
             val al = parts.getOrElse(1) { "" }
@@ -5869,7 +6328,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                 applyLoadedLyricsEntry(currentTrackKey, ramEntry)
                 return
             }
-            if (isEngineVisible && !isDeviceOffline()) {
+            val allowFetchHidden = aodLockscreenEnabled || AodStateBus.hasActiveObservers()
+            if ((isEngineVisible || allowFetchHidden) && !isDeviceOffline()) {
                 fetchLyricsForTrack(currentTrackKey, ar, al, ti, currentTrackDurationMs)
             } else {
                 pendingLyricsTrackKey = currentTrackKey
@@ -6185,7 +6645,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         }
 
         private fun applyLoadedLyricsEntry(trackKey: String, entry: CachedLyricsEntry) {
-            if (trackKey != currentTrackKey || !userShowSyncedLyrics) return
+            if (trackKey != currentTrackKey || !shouldTrackLyricsForWallpaperOrAod()) return
             rawLoadedLyricsTrackKey = trackKey
             rawLoadedLyricsEntry = entry
             applyDisplayLyricsFromRaw(trackKey, entry, resetIndices = true)
@@ -6196,7 +6656,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             rawEntry: CachedLyricsEntry,
             resetIndices: Boolean
         ) {
-            if (trackKey != currentTrackKey || !userShowSyncedLyrics) return
+            if (trackKey != currentTrackKey || !shouldTrackLyricsForWallpaperOrAod()) return
             val romGen = ++romanizeGeneration
 
             val immediateResult = if (userLyricsRomanize && rawEntry.hasLyrics && rawEntry.lines.isNotEmpty()) {
@@ -6215,10 +6675,12 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
             lastRenderedLyricsPosMs = -1L
             clearLyricsGlowCache()
-            lyricsTextureDirty = displayEntry.hasLyrics && displayEntry.lines.isNotEmpty()
+            lyricsTextureDirty = userShowSyncedLyrics && displayEntry.hasLyrics && displayEntry.lines.isNotEmpty()
             if (!lyricsTextureDirty) {
                 hasLyricsTexture = false
             }
+
+            publishAodState()
 
             val diagLabel = if (displayEntry.hasLyrics && displayEntry.lines.isNotEmpty()) {
                 val modeTag = if (displayEntry.isWordSynced) "Syllable" else "Line"
@@ -6229,11 +6691,13 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
             saveAndBroadcastDebugMetadata(lyricsStatus = diagLabel)
 
-            if (displayEntry.hasLyrics && displayEntry.lines.isNotEmpty() && isEngineVisible) {
-                advanceLyricsStateAndSchedule(triggerDraw = true)
-                updateAnimationLoopState()
-            } else if (isEngineVisible) {
-                drawFrame(updateTex = false, forceBlurPass = false)
+            if (userShowSyncedLyrics) {
+                if (displayEntry.hasLyrics && displayEntry.lines.isNotEmpty() && isEngineVisible) {
+                    advanceLyricsStateAndSchedule(triggerDraw = true)
+                    updateAnimationLoopState()
+                } else if (isEngineVisible) {
+                    drawFrame(updateTex = false, forceBlurPass = false)
+                }
             }
 
             if (immediateResult.needsOnlineKanji && !offlineOnlyMode && !isDeviceOffline()) {
@@ -6244,24 +6708,27 @@ class BlurVideoWallpaperService : WallpaperService() {
                     isStillCurrent = {
                         romGen == romanizeGeneration &&
                                 trackKey == currentTrackKey &&
-                                userShowSyncedLyrics &&
+                                shouldTrackLyricsForWallpaperOrAod() &&
                                 userLyricsRomanize
                     },
                     onComplete = { updatedEntry ->
                         mainHandler.post {
                             if (romGen == romanizeGeneration &&
                                 trackKey == currentTrackKey &&
-                                userShowSyncedLyrics &&
+                                shouldTrackLyricsForWallpaperOrAod() &&
                                 userLyricsRomanize
                             ) {
                                 currentLyricsLines = updatedEntry.lines
                                 clearLyricsGlowCache()
                                 lastRenderedLyricsPosMs = -1L
-                                lyricsTextureDirty = true
-                                if (isEngineVisible) {
-                                    advanceLyricsStateAndSchedule(triggerDraw = false)
-                                    drawFrame(updateTex = false, forceBlurPass = false)
-                                    updateAnimationLoopState()
+                                publishAodState()
+                                if (userShowSyncedLyrics) {
+                                    lyricsTextureDirty = true
+                                    if (isEngineVisible) {
+                                        advanceLyricsStateAndSchedule(triggerDraw = false)
+                                        drawFrame(updateTex = false, forceBlurPass = false)
+                                        updateAnimationLoopState()
+                                    }
                                 }
                             }
                         }
@@ -6278,7 +6745,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             title: String,
             durationMs: Long
         ) {
-            if (!userShowSyncedLyrics || offlineOnlyMode || isDeviceOffline()) return
+            if (!shouldTrackLyricsForWallpaperOrAod() || offlineOnlyMode || isDeviceOffline()) return
 
             val ramCached = lyricsEngine.getFromRam(trackKey)
             if (ramCached != null) {

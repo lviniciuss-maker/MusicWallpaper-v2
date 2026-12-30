@@ -1301,7 +1301,7 @@ if (uHomeAlpha >= 0.999) {
             float mediaAspect = uVideoSize.x / max(uVideoSize.y, 1.0);
             if (currentBoxAspect < mediaAspect) {
                 scaleX = currentBoxAspect / mediaAspect;
-            } else if (uForceSquare == 1 && currentBoxAspect > mediaAspect) {
+            } else if (currentBoxAspect > mediaAspect) {
                 scaleY = mediaAspect / currentBoxAspect;
             }
         }

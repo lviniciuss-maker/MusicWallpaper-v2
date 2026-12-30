@@ -49,6 +49,38 @@
             </intent-filter>
         </service>
 
+        <!-- Modo StandBy / Protetor de Tela Nativo (AOD) -->
+        <service
+            android:name=".AodDreamService"
+            android:exported="true"
+            android:label="@string/aod_dream_label"
+            android:permission="android.permission.BIND_DREAM_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.dreams.DreamService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.dream"
+                android:resource="@xml/aod_dream_info" />
+        </service>
+
+        <!-- Always-On Display sobre a tela de bloqueio -->
+        <activity
+            android:name=".AodActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:theme="@style/Theme.MusicWallpaper2.Aod"
+            android:turnScreenOn="true" />
+
+        <!-- Login embutido do Spotify para captura automática do cookie sp_dc -->
+        <activity
+            android:name=".SpotifyLoginActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:exported="false" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true">

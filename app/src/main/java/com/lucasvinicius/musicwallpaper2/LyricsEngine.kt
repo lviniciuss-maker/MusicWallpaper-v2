@@ -217,6 +217,12 @@ internal class LyricPlaybackClock {
         return (sampleDisplayedMs(now) + offsetMs.toLong()).coerceAtLeast(0L)
     }
 
+    fun exportAnchor(): Triple<Long, Long, Float> {
+        val now = SystemClock.elapsedRealtime()
+        val pos = if (hasInitialized) sampleDisplayedMs(now) else 0L
+        return Triple(pos, now, playbackSpeed)
+    }
+
     fun isActivelyPlaying(): Boolean = isPlaying
     fun getPlaybackSpeed(): Float = playbackSpeed
 }
