@@ -21,13 +21,8 @@ import android.graphics.BitmapFactory
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
-import android.graphics.Shader
 import android.graphics.SurfaceTexture
-import android.graphics.Typeface
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -56,7 +51,6 @@ import android.service.wallpaper.WallpaperService
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
-import android.text.TextUtils
 import android.util.Log
 import android.util.TypedValue
 import android.view.Surface
@@ -84,17 +78,13 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
-import java.text.BreakIterator
 import java.util.Calendar
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.concurrent.thread
 import kotlin.math.PI
@@ -114,115 +104,31 @@ class BlurVideoWallpaperService : WallpaperService() {
         val signature: String
     )
 
-    private data class CacheQuota(
-        val totalLimitMb: Int,
-        val videoBytes: Long,
-        val coverBytes: Long,
-        val m3u8Entries: Int
-    )
-
-    private data class LyricGlowCacheEntry(
-        val key: String,
-        val bitmap: Bitmap,
-        val padX: Int,
-        val padY: Int
-    )
-
-    private data class LyricWaveGlyph(
-        val row: Int,
-        val text: String,
-        val x: Float,
-        val advance: Float,
-        val baselineY: Float,
-        val lineTop: Float,
-        val lineBottom: Float,
-        val pivotX: Float,
-        val pivotY: Float,
-        val startMs: Long,
-        val animDurMs: Long,
-        val isFirstInRow: Boolean,
-        val isLastInRow: Boolean
-    )
-
-    private data class LyricWaveLayoutEntry(
-        val key: String,
-        val glyphs: List<LyricWaveGlyph>,
-        val lineCount: Int,
-        val layoutHeight: Int
-    )
-
-
     private val activeEngines = CopyOnWriteArraySet<BlurVideoEngine>()
-    private val m3u8Cache = ConcurrentHashMap<String, M3u8Variants>()
-    private val m3u8Timestamps = ConcurrentHashMap<String, Long>()
-    private val staticCoverCache = ConcurrentHashMap<String, Bitmap>()
-    private val diskCacheLock = Any()
-    private val lyricsEngine = LyricsEngine(
-        artworkCacheDirProvider = { getArtworkCacheDir() },
-        diskCacheLock = diskCacheLock
-    )
-    private val lyricsRomanizer = LyricsRomanizer(
-        artworkCacheDirProvider = { getArtworkCacheDir() },
-        diskCacheLock = diskCacheLock
-    )
-
-    // Limite dinâmico em cacheDir/artwork_cache/ (200 MB padrão | 1 GB | 5 GB)
-    @Volatile private var artworkCacheLimitMb = 200
-    @Volatile private var maxDiskM3u8Entries = 200
-    @Volatile private var maxDiskCoverBytes = 25L * 1024L * 1024L
-    @Volatile private var maxDiskVideoBytes = 175L * 1024L * 1024L
-    private val maxRamStaticCovers = 20
-
-    private fun sanitizeCacheLimitMb(rawMb: Int): Int {
-        return when (rawMb) {
-            1024 -> 1024
-            5120 -> 5120
-            else -> 200
-        }
+    private val serviceMainHandler = Handler(Looper.getMainLooper())
+    private val artworkResolver: ArtworkResolver by lazy {
+        ArtworkResolver(applicationContext, serviceMainHandler)
     }
-
-    private fun resolveCacheQuota(limitMb: Int): CacheQuota {
-        return when (sanitizeCacheLimitMb(limitMb)) {
-            1024 -> CacheQuota(
-                totalLimitMb = 1024,
-                videoBytes = 924L * 1024L * 1024L,
-                coverBytes = 100L * 1024L * 1024L,
-                m3u8Entries = 800
-            )
-            5120 -> CacheQuota(
-                totalLimitMb = 5120,
-                videoBytes = 4820L * 1024L * 1024L,
-                coverBytes = 300L * 1024L * 1024L,
-                m3u8Entries = 2500
-            )
-            else -> CacheQuota(
-                totalLimitMb = 200,
-                videoBytes = 175L * 1024L * 1024L,
-                coverBytes = 25L * 1024L * 1024L,
-                m3u8Entries = 200
-            )
-        }
+    private val lyricsEngine: LyricsEngine by lazy {
+        LyricsEngine(
+            artworkCacheDirProvider = { artworkResolver.getArtworkCacheDir() },
+            diskCacheLock = artworkResolver.diskCacheLock
+        )
     }
-
-    private fun applyCacheQuotaFromLimitMb(limitMb: Int) {
-        val quota = resolveCacheQuota(limitMb)
-        artworkCacheLimitMb = quota.totalLimitMb
-        maxDiskVideoBytes = quota.videoBytes
-        maxDiskCoverBytes = quota.coverBytes
-        maxDiskM3u8Entries = quota.m3u8Entries
+    private val lyricsRomanizer: LyricsRomanizer by lazy {
+        LyricsRomanizer(
+            artworkCacheDirProvider = { artworkResolver.getArtworkCacheDir() },
+            diskCacheLock = artworkResolver.diskCacheLock
+        )
     }
 
     override fun onCreate() {
         super.onCreate()
         val savedLimitMb = getSharedPreferences("wallpaper_prefs", MODE_PRIVATE)
             .getInt(KEY_ARTWORK_CACHE_LIMIT_MB, 200)
-        applyCacheQuotaFromLimitMb(savedLimitMb)
+        artworkResolver.applyCacheQuotaFromLimitMb(savedLimitMb)
         AodTriggerController.attach(this, "wallpaper")
-        thread {
-            loadM3u8DiskIndex()
-            SpotifyTokenManager.preloadFromDisk(applicationContext)
-            SpotifyCanvasClient.ensureLoaded(applicationContext)
-        }
+        artworkResolver.preloadDiskCachesAsync()
     }
 
     override fun onDestroy() {
@@ -242,29 +148,10 @@ class BlurVideoWallpaperService : WallpaperService() {
         return BlurVideoEngine()
     }
 
-    private fun getArtworkCacheDir(): File {
-        val dir = File(cacheDir, "artwork_cache")
-        if (!dir.exists()) dir.mkdirs()
-        return dir
-    }
-
-    private fun getCoversCacheDir(): File {
-        val dir = File(getArtworkCacheDir(), "covers")
-        if (!dir.exists()) dir.mkdirs()
-        return dir
-    }
-
-    private fun getVideosCacheDir(): File {
-        val dir = File(getArtworkCacheDir(), "videos")
-        if (!dir.exists()) dir.mkdirs()
-        return dir
-    }
-
-
     @OptIn(UnstableApi::class)
     private fun getOrCreateVideoCache(): SimpleCache? {
         synchronized(videoCacheLock) {
-            val targetBytes = maxDiskVideoBytes
+            val targetBytes = artworkResolver.maxDiskVideoBytes
             val existing = sharedVideoCache
             if (existing != null && sharedVideoCacheLimitBytes == targetBytes) {
                 return existing
@@ -277,7 +164,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 sharedVideoCacheLimitBytes = 0L
             }
             return try {
-                val videoDir = getVideosCacheDir()
+                val videoDir = artworkResolver.getVideosCacheDir()
                 val evictor = LeastRecentlyUsedCacheEvictor(targetBytes)
                 val dbProvider = StandaloneDatabaseProvider(applicationContext)
                 SimpleCache(videoDir, evictor, dbProvider).also {
@@ -302,261 +189,66 @@ class BlurVideoWallpaperService : WallpaperService() {
         }
     }
 
-
-    private fun loadM3u8DiskIndex() {
-        synchronized(diskCacheLock) {
+    @OptIn(UnstableApi::class)
+    private fun purgeVideoCacheUrls(urlsToPurge: Set<String>) {
+        if (urlsToPurge.isEmpty()) return
+        synchronized(videoCacheLock) {
+            val videoCache = sharedVideoCache ?: return
             try {
-                val indexFile = File(getArtworkCacheDir(), "m3u8_index.json")
-                if (!indexFile.exists()) return
-                val json = JSONObject(indexFile.readText())
-                val keys = json.keys()
-                while (keys.hasNext()) {
-                    val key = keys.next()
-                    val entry = json.optJSONObject(key) ?: continue
-                    val tall = entry.optString("tall", "").ifEmpty { entry.optString("url", "") }.ifEmpty { null }
-                    val square = entry.optString("square", "").ifEmpty { null }
-                    val ts = entry.optLong("ts", 0L)
-                    val variants = M3u8Variants(tallUrl = tall, squareUrl = square)
-                    if (variants.isValid()) {
-                        m3u8Cache[key] = variants
-                        m3u8Timestamps[key] = ts
+                val basePrefixes = urlsToPurge.mapNotNull { u ->
+                    val clean = u.substringBefore("?")
+                    val dirPrefix = clean.substringBeforeLast("/", "")
+                    if (dirPrefix.length > 24) "$dirPrefix/" else null
+                }.distinct()
+
+                val keysSnapshot = videoCache.keys.toList()
+                for (cacheKey in keysSnapshot) {
+                    val matchesExact = urlsToPurge.any {
+                        cacheKey == it || cacheKey.startsWith(it.substringBefore("?"))
+                    }
+                    val matchesSegmentDir = basePrefixes.any { cacheKey.startsWith(it) }
+                    if (matchesExact || matchesSegmentDir) {
+                        try {
+                            videoCache.removeResource(cacheKey)
+                        } catch (_: Throwable) {}
                     }
                 }
             } catch (_: Throwable) {}
         }
     }
 
-    private fun trimAndPersistM3u8IndexLocked(now: Long = System.currentTimeMillis()) {
-        try {
-            val maxEntries = maxDiskM3u8Entries
-            if (m3u8Cache.size > maxEntries) {
-                val oldestKeys = m3u8Timestamps.entries
-                    .sortedBy { it.value }
-                    .take(m3u8Cache.size - maxEntries)
-                    .map { it.key }
-                for (oldKey in oldestKeys) {
-                    m3u8Cache.remove(oldKey)
-                    m3u8Timestamps.remove(oldKey)
-                }
-            }
-            val root = JSONObject()
-            for ((k, v) in m3u8Cache) {
-                val obj = JSONObject()
-                val primary = v.tallUrl ?: v.squareUrl ?: ""
-                obj.put("url", primary)
-                if (!v.tallUrl.isNullOrEmpty()) obj.put("tall", v.tallUrl)
-                if (!v.squareUrl.isNullOrEmpty()) obj.put("square", v.squareUrl)
-                obj.put("ts", m3u8Timestamps[k] ?: now)
-                root.put(k, obj)
-            }
-            File(getArtworkCacheDir(), "m3u8_index.json").writeText(root.toString())
-        } catch (_: Throwable) {}
-    }
-
-    private fun saveM3u8ToDiskCache(trackKey: String, variants: M3u8Variants) {
-        val now = System.currentTimeMillis()
-        m3u8Cache[trackKey] = variants
-        m3u8Timestamps[trackKey] = now
-        thread {
-            synchronized(diskCacheLock) {
-                trimAndPersistM3u8IndexLocked(now)
-            }
-        }
-    }
-
-    private fun putStaticCoverInRam(trackKey: String, bitmap: Bitmap) {
-        if (staticCoverCache.size >= maxRamStaticCovers && !staticCoverCache.containsKey(trackKey)) {
-            val firstKey = staticCoverCache.keys().nextElement()
-            if (firstKey != null) staticCoverCache.remove(firstKey)
-        }
-        staticCoverCache[trackKey] = bitmap
-    }
-
-
-    private fun saveStaticCoverToDisk(trackKey: String, bitmap: Bitmap, verifiedStatic: Boolean) {
-        putStaticCoverInRam(trackKey, bitmap)
-        thread {
-            synchronized(diskCacheLock) {
-                var tmpFile: File? = null
-                try {
-                    val dir = getCoversCacheDir()
-                    val hash = ArtworkFetcher.hashTrackKey(trackKey)
-                    val prefix = if (verifiedStatic) "s_" else "c_"
-                    val target = File(dir, "$prefix$hash.jpg")
-                    tmpFile = File(dir, "$prefix$hash.jpg.tmp")
-
-                    val compressedOk = FileOutputStream(tmpFile).use { out ->
-                        val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
-                        out.flush()
-                        ok
-                    }
-
-                    if (compressedOk && tmpFile.length() > 0L) {
-                        if (target.exists() && !tmpFile.renameTo(target)) {
-                            target.delete()
-                            tmpFile.renameTo(target)
-                        } else if (!target.exists()) {
-                            tmpFile.renameTo(target)
-                        }
-                        if (verifiedStatic) {
-                            File(dir, "c_$hash.jpg").delete()
-                        }
-                    } else {
-                        tmpFile.delete()
-                    }
-                    trimDiskCoversCache(dir)
-                } catch (_: Throwable) {
-                    try {
-                        tmpFile?.delete()
-                    } catch (_: Throwable) {}
-                }
-            }
-        }
-    }
-
-    private fun loadStaticCoverFromDisk(trackKey: String, allowCellularTemporary: Boolean): Bitmap? {
-        synchronized(diskCacheLock) {
-            return try {
-                val dir = getCoversCacheDir()
-                val hash = ArtworkFetcher.hashTrackKey(trackKey)
-                val verifiedFile = File(dir, "s_$hash.jpg")
-                val cellularFile = File(dir, "c_$hash.jpg")
-                val file = when {
-                    verifiedFile.exists() -> verifiedFile
-                    allowCellularTemporary && cellularFile.exists() -> cellularFile
-                    else -> null
-                } ?: return null
-
-                val bytes = file.readBytes()
-                if (!ArtworkFetcher.isCompleteImageBytes(bytes)) {
-                    file.delete()
-                    return null
-                }
-
-                file.setLastModified(System.currentTimeMillis())
-                val opts = BitmapFactory.Options().apply {
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                }
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                if (bmp == null || bmp.width <= 0 || bmp.height <= 0) {
-                    file.delete()
-                    return null
-                }
-                bmp
-            } catch (_: Throwable) {
-                null
-            }
-        }
-    }
-
-    private fun trimDiskCoversCache(dir: File) {
-        try {
-            val files = dir.listFiles()?.toList() ?: return
-            var totalBytes = files.sumOf { it.length() }
-            if (totalBytes <= maxDiskCoverBytes) return
-
-            val sortedOldestFirst = files.sortedBy { it.lastModified() }
-            for (f in sortedOldestFirst) {
-                if (totalBytes <= maxDiskCoverBytes) break
-                val size = f.length()
-                if (f.delete()) {
-                    totalBytes -= size
-                }
-            }
-        } catch (_: Throwable) {}
-    }
-
     private fun clearAllArtworkCaches(onComplete: (() -> Unit)? = null) {
-        m3u8Cache.clear()
-        m3u8Timestamps.clear()
-        staticCoverCache.clear()
-        SpotifyCanvasClient.clearCache(applicationContext)
-        lyricsEngine.clearRam()
-        lyricsRomanizer.clearRam()
-        thread {
-            synchronized(diskCacheLock) {
-                try {
-                    releaseSharedVideoCache()
-                    getArtworkCacheDir().deleteRecursively()
-                } catch (_: Throwable) {}
-            }
-            onComplete?.invoke()
-        }
+        artworkResolver.clearAllArtworkCaches(
+            onReleaseVideoCache = { releaseSharedVideoCache() },
+            onClearLyricsRam = {
+                lyricsEngine.clearRam()
+                lyricsRomanizer.clearRam()
+            },
+            onComplete = onComplete
+        )
     }
 
-    @OptIn(UnstableApi::class)
     private fun clearSingleTrackArtworkCache(
         trackKey: String,
         cachedVariants: M3u8Variants?,
         activeM3u8Url: String?,
         onComplete: (() -> Unit)? = null
     ) {
-        val removedVariants = m3u8Cache.remove(trackKey) ?: cachedVariants
-        m3u8Timestamps.remove(trackKey)
-        staticCoverCache.remove(trackKey)
-        SpotifyCanvasClient.removeTrackFromCache(trackKey, applicationContext)
-        lyricsEngine.removeFromRam(trackKey)
-        lyricsRomanizer.removeFromRam(trackKey)
-
-        thread {
-            synchronized(diskCacheLock) {
-                try {
-                    val indexFile = File(getArtworkCacheDir(), "m3u8_index.json")
-                    if (indexFile.exists()) {
-                        val json = JSONObject(indexFile.readText())
-                        if (json.has(trackKey)) {
-                            json.remove(trackKey)
-                            indexFile.writeText(json.toString())
-                        }
-                    }
-                } catch (_: Throwable) {}
-
-                try {
-                    val coversDir = getCoversCacheDir()
-                    val hash = ArtworkFetcher.hashTrackKey(trackKey)
-                    File(coversDir, "s_$hash.jpg").delete()
-                    File(coversDir, "c_$hash.jpg").delete()
-                    lyricsEngine.deleteDiskEntryLocked(trackKey)
-                    lyricsRomanizer.deleteDiskEntryLocked(trackKey)
-                } catch (_: Throwable) {}
-            }
-
-            // Remove apenas os segmentos de vídeo vinculados a esta faixa (preserva o resto dos 175 MB)
-            val urlsToPurge = linkedSetOf<String>()
-            removedVariants?.tallUrl?.takeIf { it.isNotBlank() }?.let { urlsToPurge.add(it) }
-            removedVariants?.squareUrl?.takeIf { it.isNotBlank() }?.let { urlsToPurge.add(it) }
-            activeM3u8Url?.takeIf { it.isNotBlank() }?.let { urlsToPurge.add(it) }
-
-            if (urlsToPurge.isNotEmpty()) {
-                synchronized(videoCacheLock) {
-                    val videoCache = sharedVideoCache
-                    if (videoCache != null) {
-                        try {
-                            val basePrefixes = urlsToPurge.mapNotNull { u ->
-                                val clean = u.substringBefore("?")
-                                val dirPrefix = clean.substringBeforeLast("/", "")
-                                if (dirPrefix.length > 24) "$dirPrefix/" else null
-                            }.distinct()
-
-                            val keysSnapshot = videoCache.keys.toList()
-                            for (cacheKey in keysSnapshot) {
-                                val matchesExact = urlsToPurge.any {
-                                    cacheKey == it || cacheKey.startsWith(it.substringBefore("?"))
-                                }
-                                val matchesSegmentDir = basePrefixes.any { cacheKey.startsWith(it) }
-                                if (matchesExact || matchesSegmentDir) {
-                                    try {
-                                        videoCache.removeResource(cacheKey)
-                                    } catch (_: Throwable) {}
-                                }
-                            }
-                        } catch (_: Throwable) {}
-                    }
-                }
-            }
-
-            onComplete?.invoke()
-        }
+        artworkResolver.clearSingleTrackArtworkCache(
+            trackKey = trackKey,
+            cachedVariants = cachedVariants,
+            activeM3u8Url = activeM3u8Url,
+            onRemoveLyricsRam = { key ->
+                lyricsEngine.removeFromRam(key)
+                lyricsRomanizer.removeFromRam(key)
+            },
+            onDeleteLyricsDiskLocked = { key ->
+                lyricsEngine.deleteDiskEntryLocked(key)
+                lyricsRomanizer.deleteDiskEntryLocked(key)
+            },
+            onPurgeVideoCacheUrls = { urls -> purgeVideoCacheUrls(urls) },
+            onComplete = onComplete
+        )
     }
 
     inner class BlurVideoEngine : Engine(), SurfaceTexture.OnFrameAvailableListener {
@@ -633,12 +325,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var pendingText3Colors: IntArray? = null
         private var hasText3ColorsForCurrentTrack: Boolean = false
         private var hasVideoText3ColorsExtractedForCurrentTrack: Boolean = false
-        private val lyricsGlowCache = LinkedHashMap<String, LyricGlowCacheEntry>(8, 0.75f, true)
-        private val lyricsWaveLayoutCache = LinkedHashMap<String, LyricWaveLayoutEntry>(8, 0.75f, true)
-        private val lyricsGlowRevealMaskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-        }
-        private val lyricsGlowBlitPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val lyricsOverlayRenderer = LyricsOverlayRenderer()
         private var currentMetadataBgLuma: Float = 0.20f
         private var currentLyricsBgLuma: Float = 0.20f
         private var hasSampledBgLumaForCurrentTrack: Boolean = false
@@ -1085,6 +772,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         private var isUsingOnlineCover = false
         private var isSearchInProgress = false
         private var hasUpdatedCoverForCurrentTrack = false
+        private var hasAppliedOnlineCoverToGl = false
         private var hasTransitionedForCurrentTrack = false
 
         // Assinaturas para controle de atualização tardia da capa da notificação (Bitmap e URI)
@@ -1174,6 +862,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                             isMusicPlaybackPaused = false
                             searchGeneration++
                             isSearchInProgress = false
+                            hasAppliedOnlineCoverToGl = false
+                            artworkResolver.resetInFlightHdStatic()
                             cancelDelayedVerifications()
                             clearPendingDeferredPlayback()
                             resetLyricsState(clearDebug = true)
@@ -1200,7 +890,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                             val prevSearchMode = searchMode
                             val prevAnimatedMode = animatedCoversMode
                             val prevForceSquare = userForceSquareCover
-                            val prevCacheLimitMb = artworkCacheLimitMb
+                            val prevCacheLimitMb = artworkResolver.artworkCacheLimitMb
                             val prevShowSyncedLyrics = userShowSyncedLyrics
                             val prevLyricsRomanize = userLyricsRomanize
                             val prevSpotifyEnabled = spotifyCanvasEnabled
@@ -1208,7 +898,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                             val prevSpotifyCookieSig = spotifyCookieSig
                             loadUserPreferences()
                             loadHomeWallpaperToOpenGL()
-                            val cacheLimitChanged = (prevCacheLimitMb != artworkCacheLimitMb)
+                            val cacheLimitChanged = (prevCacheLimitMb != artworkResolver.artworkCacheLimitMb)
                             val spotifyChanged = (prevSpotifyEnabled != spotifyCanvasEnabled) ||
                                     (prevSpotifyPriority != spotifyCanvasPriority) ||
                                     (prevSpotifyCookieSig != spotifyCookieSig)
@@ -1239,7 +929,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                                 !shouldBlockAnimatedForNetwork() &&
                                 !isAutoSlowOfflineActive()
                             ) {
-                                val cachedVariants = m3u8Cache[currentTrackKey]
+                                val cachedVariants = artworkResolver.getCachedVariants(currentTrackKey)
                                 val preferredUrl = cachedVariants?.let { resolvePreferredM3u8Url(it) }
                                 if (userForceSquareCover && cachedVariants?.squareUrl.isNullOrEmpty()) {
                                     currentTrackKey = ""
@@ -1378,7 +1068,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                         !shouldBlockAnimatedForNetwork() &&
                         !isAutoSlowOfflineActive()
                     ) {
-                        val cachedVariants = m3u8Cache[currentTrackKey]
+                        val cachedVariants = artworkResolver.getCachedVariants(currentTrackKey)
                         val targetUrl = cachedVariants?.let { resolvePreferredM3u8Url(it) }
                         if (!targetUrl.isNullOrEmpty() && targetUrl != currentPlayingM3u8Url) {
                             val formatTag = if (targetUrl == cachedVariants?.squareUrl) "1:1" else "3:4"
@@ -1655,7 +1345,7 @@ class BlurVideoWallpaperService : WallpaperService() {
         private fun reloadCurrentTrackArtworkOnly() {
             val targetKey = currentTrackKey.ifEmpty { resolveActiveTrackKeyFromControllers() }
             val activeUrl = currentPlayingM3u8Url ?: pendingM3u8Url
-            val cachedVariants = if (targetKey.isNotEmpty()) m3u8Cache[targetKey] else null
+            val cachedVariants = if (targetKey.isNotEmpty()) artworkResolver.getCachedVariants(targetKey) else null
 
             mainHandler.removeCallbacks(pauseCoverFreezeRunnable)
             isMusicPlaybackPaused = false
@@ -1668,6 +1358,8 @@ class BlurVideoWallpaperService : WallpaperService() {
             isUsingOnlineCover = false
             isSearchInProgress = false
             hasUpdatedCoverForCurrentTrack = false
+            hasAppliedOnlineCoverToGl = false
+            artworkResolver.resetInFlightHdStatic()
             hasTransitionedForCurrentTrack = false
             lastAttemptedArtUriForTrack = ""
             slowNetworkCircuitUntilMs = 0L
@@ -1707,12 +1399,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             exoPlayer = null
 
             thread {
-                synchronized(diskCacheLock) {
-                    trimDiskCoversCache(getCoversCacheDir())
-                    if (m3u8Cache.size > maxDiskM3u8Entries) {
-                        trimAndPersistM3u8IndexLocked()
-                    }
-                }
+                artworkResolver.trimDiskCachesForUpdatedLimit()
                 releaseSharedVideoCache()
                 // Inicializa o SimpleCache em background para aplicar eventual evicção LRU sem travar a UI
                 getOrCreateVideoCache()
@@ -1771,10 +1458,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             canvazMs: Long,
             cacheHit: Boolean
         ) {
-            Log.i(
-                "CanvasPerf",
-                "visible=$visible source=$source appleMs=$appleMs tokenMs=$tokenMs searchMs=$searchMs canvazMs=$canvazMs cacheHit=$cacheHit"
-            )
+            ArtworkResolver.logCanvasPerf(visible, source, appleMs, tokenMs, searchMs, canvazMs, cacheHit)
         }
 
         private fun clearPendingDeferredPlayback() {
@@ -1792,6 +1476,55 @@ class BlurVideoWallpaperService : WallpaperService() {
             pendingLyricsAlbum = ""
             pendingLyricsTitle = ""
             pendingLyricsDurationMs = 0L
+        }
+
+        private fun isScreenInteractiveNow(): Boolean {
+            return try {
+                powerManager?.isInteractive != false
+            } catch (_: Throwable) {
+                true
+            }
+        }
+
+        private fun broadcastCoverCacheUpdated() {
+            try {
+                sendBroadcast(Intent("com.lucasvinicius.musicwallpaper2.ACTION_DEBUG_METADATA_UPDATED").apply {
+                    setPackage(packageName)
+                })
+            } catch (_: Throwable) {}
+        }
+
+        private fun ensureHdStaticCoverCachedAsync(
+            trackKey: String,
+            artist: String,
+            album: String,
+            title: String,
+            generation: Int,
+            ampStaticHint: String = "",
+            itunesHint: ItunesCandidate? = null
+        ) {
+            if (trackKey.isEmpty() || offlineOnlyMode) return
+            if (!isEngineVisible && (!isScreenInteractiveNow() || isMusicPlaybackPaused)) return
+            artworkResolver.ensureHdStaticCoverCachedAsync(
+                trackKey = trackKey,
+                artist = artist,
+                album = album,
+                title = title,
+                ampStaticHint = ampStaticHint,
+                itunesHint = itunesHint,
+                networkPolicy = networkPolicy,
+                isStillCurrent = { generation == searchGeneration && currentTrackKey == trackKey && !offlineOnlyMode },
+                onSavedToDisk = { broadcastCoverCacheUpdated() },
+                onBitmapReady = { bmp ->
+                    if (isEngineVisible && displayMode != 2 && !hasAppliedOnlineCoverToGl) {
+                        isUsingOnlineCover = true
+                        hasUpdatedCoverForCurrentTrack = true
+                        hasAppliedOnlineCoverToGl = true
+                        updateCoverColorsForPixelLockscreen(bmp)
+                        uploadStaticBitmapToOpenGL(bmp, isDefaultFullWallpaper = false)
+                    }
+                }
+            )
         }
 
         private fun resumeDeferredPlaybackIfNeeded() {
@@ -1835,6 +1568,16 @@ class BlurVideoWallpaperService : WallpaperService() {
                     pendingVideoIsSpotifyCanvas = false
                     pendingVideoFromSpotifyCache = false
                     isUsingOnlineCover = true
+                    if (artworkResolver.getCachedStaticCover(currentTrackKey) == null) {
+                        val parts = currentTrackKey.split("|", limit = 3)
+                        ensureHdStaticCoverCachedAsync(
+                            trackKey = currentTrackKey,
+                            artist = parts.getOrElse(0) { pendingMetaArtist },
+                            album = parts.getOrElse(1) { pendingMetaAlbum },
+                            title = parts.getOrElse(2) { pendingMetaTitle },
+                            generation = searchGeneration
+                        )
+                    }
                     if (deferredIsSpotify) {
                         saveAndBroadcastDebugMetadata(status = "⚡ Spotify Canvas (Resumed)")
                         startVideoPlayback(
@@ -1844,7 +1587,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                             fromSpotifyCache = deferredFromSpotifyCache
                         )
                     } else {
-                        val cachedV = m3u8Cache[currentTrackKey]
+                        val cachedV = artworkResolver.getCachedVariants(currentTrackKey)
                         val aspectLabel = if (deferredUrl == cachedV?.squareUrl) "1:1" else "3:4"
                         saveAndBroadcastDebugMetadata(status = "⚡ Animated $aspectLabel .m3u8 (Resumed)")
                         startVideoPlayback(deferredUrl, allowCrossfade = pendingVideoAllowCrossfade, isSpotifyCanvas = false)
@@ -1857,13 +1600,18 @@ class BlurVideoWallpaperService : WallpaperService() {
                 }
             }
 
-            if (!hasUpdatedCoverForCurrentTrack && !isSearchInProgress && pendingOnlineFetchTrackKey.isEmpty()) {
-                val preResolvedStatic = staticCoverCache[currentTrackKey]
+            // Garante upgrade da capa estática HD no OpenGL (substituindo eventual miniatura da notificação)
+            if (!hasAppliedOnlineCoverToGl && displayMode != 2 && !isSearchInProgress && pendingOnlineFetchTrackKey.isEmpty()) {
+                val preResolvedStatic = artworkResolver.getCachedStaticCover(currentTrackKey)
                 if (preResolvedStatic != null) {
                     isUsingOnlineCover = true
                     hasUpdatedCoverForCurrentTrack = true
+                    hasAppliedOnlineCoverToGl = true
                     updateCoverColorsForPixelLockscreen(preResolvedStatic)
                     uploadStaticBitmapToOpenGL(preResolvedStatic, isDefaultFullWallpaper = false)
+                    return
+                } else if (isUsingOnlineCover) {
+                    loadDiskStaticWhileHidden(currentTrackKey, searchGeneration)
                     return
                 }
             }
@@ -1885,16 +1633,14 @@ class BlurVideoWallpaperService : WallpaperService() {
         }
 
         private fun loadDiskStaticWhileHidden(trackKey: String, generation: Int) {
-            thread {
-                val diskBmp = loadStaticCoverFromDisk(trackKey, allowCellularTemporary = true) ?: return@thread
-                putStaticCoverInRam(trackKey, diskBmp)
-                mainHandler.post {
-                    if (generation != searchGeneration || currentTrackKey != trackKey) return@post
-                    if (displayMode == 2 || isUsingOnlineCover) return@post
-                    hasUpdatedCoverForCurrentTrack = true
-                    updateCoverColorsForPixelLockscreen(diskBmp)
-                    uploadStaticBitmapToOpenGL(diskBmp, isDefaultFullWallpaper = false)
-                }
+            artworkResolver.loadDiskStaticAsync(trackKey) { diskBmp ->
+                if (generation != searchGeneration || currentTrackKey != trackKey) return@loadDiskStaticAsync
+                if (!isEngineVisible || displayMode == 2 || hasAppliedOnlineCoverToGl) return@loadDiskStaticAsync
+                isUsingOnlineCover = true
+                hasUpdatedCoverForCurrentTrack = true
+                hasAppliedOnlineCoverToGl = true
+                updateCoverColorsForPixelLockscreen(diskBmp)
+                uploadStaticBitmapToOpenGL(diskBmp, isDefaultFullWallpaper = false)
             }
         }
 
@@ -2631,7 +2377,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             } else if (!offlineOnlyMode && !pendingM3u8Url.isNullOrEmpty()) {
                 resumeDeferredPlaybackIfNeeded()
             } else if (displayMode == 2 && activeVideoRole != VIDEO_ROLE_MUSIC && !hasVideoFrame && !offlineOnlyMode) {
-                val cachedVariants = m3u8Cache[currentTrackKey]
+                val cachedVariants = artworkResolver.getCachedVariants(currentTrackKey)
                 val preferredUrl = cachedVariants?.let { resolvePreferredM3u8Url(it) }
                 if (!preferredUrl.isNullOrEmpty() && !shouldBlockAnimatedForNetwork() && !isAutoSlowOfflineActive()) {
                     startVideoPlayback(preferredUrl, allowCrossfade = false)
@@ -3182,11 +2928,11 @@ class BlurVideoWallpaperService : WallpaperService() {
                     prevLyricsFontStyle != userLyricsFontStyle ||
                     prevLyricsRomanizePref != userLyricsRomanize
                 ) {
-                    clearLyricsGlowCache()
+                    lyricsOverlayRenderer.clearCache()
                 }
                 lyricsTextureDirty = true
             }
-            applyCacheQuotaFromLimitMb(prefs.getInt(KEY_ARTWORK_CACHE_LIMIT_MB, 200))
+            artworkResolver.applyCacheQuotaFromLimitMb(prefs.getInt(KEY_ARTWORK_CACHE_LIMIT_MB, 200))
 
             val delaySec = prefs.getInt("pause_delay_seconds", 5).coerceIn(1, 60)
             pauseDelayMs = delaySec * 1000L
@@ -3462,93 +3208,31 @@ class BlurVideoWallpaperService : WallpaperService() {
                     state == PlaybackState.STATE_CONNECTING
         }
 
-        private fun computeBitmapSignature(bmp: Bitmap?): Int {
-            if (bmp == null || bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return 0
-            return try {
-                val w = bmp.width
-                val h = bmp.height
-                var hash = w * 31 + h
-                val xs = intArrayOf(w / 5, w / 2, (w * 4) / 5)
-                val ys = intArrayOf(h / 5, h / 2, (h * 4) / 5)
-                for (x in xs) {
-                    for (y in ys) {
-                        hash = hash * 31 + bmp.getPixel(x, y)
-                    }
-                }
-                hash
-            } catch (_: Throwable) {
-                0
-            }
-        }
-
-        private fun isLocalArtUri(artUri: String): Boolean {
-            return artUri.startsWith("content://", ignoreCase = true) ||
-                    artUri.startsWith("file://", ignoreCase = true)
-        }
-
-        private fun upgradeArtUriResolution(artUri: String): String {
-            if (!artUri.contains("mzstatic.com", ignoreCase = true)) return artUri
-            var result = artUri.replace("{w}x{h}", "1000x1000")
-            result = Regex("""/(\d{2,4})x(\d{2,4})(bb|cc|sr)?\.(jpg|jpeg|png|webp)""", RegexOption.IGNORE_CASE)
-                .replace(result) { match ->
-                    val ext = match.groupValues[4]
-                    "/1000x1000bb.$ext"
-                }
-            return result
-        }
-
-        private fun loadBitmapFromArtUri(artUri: String, allowNetwork: Boolean): Bitmap? {
-            if (artUri.isBlank()) return null
-            return try {
-                when {
-                    isLocalArtUri(artUri) -> {
-                        val opts = BitmapFactory.Options().apply {
-                            inPreferredConfig = Bitmap.Config.ARGB_8888
-                        }
-                        contentResolver.openInputStream(Uri.parse(artUri))?.use { input ->
-                            BitmapFactory.decodeStream(input, null, opts)
-                        }
-                    }
-                    (artUri.startsWith("http://", ignoreCase = true) ||
-                            artUri.startsWith("https://", ignoreCase = true)) && allowNetwork -> {
-                        val upgraded = upgradeArtUriResolution(artUri)
-                        if (upgraded != artUri) {
-                            ArtworkFetcher.downloadBitmapFromUrl(upgraded, networkPolicy) ?: ArtworkFetcher.downloadBitmapFromUrl(artUri, networkPolicy)
-                        } else {
-                            ArtworkFetcher.downloadBitmapFromUrl(artUri, networkPolicy)
-                        }
-                    }
-                    else -> null
-                }
-            } catch (_: Throwable) {
-                null
-            }
-        }
-
         private fun loadArtUriFallbackAsync(
             trackKey: String,
             artUri: String,
             generation: Int,
             allowNetwork: Boolean
         ) {
-            if (artUri.isBlank()) return
-            thread {
-                val bmp = makeGlSafeBitmap(loadBitmapFromArtUri(artUri, allowNetwork))
-                mainHandler.post {
-                    if (generation != searchGeneration || currentTrackKey != trackKey) return@post
-                    if (isUsingOnlineCover) return@post
-                    if (bmp != null) {
-                        hasUpdatedCoverForCurrentTrack = true
-                        saveAndBroadcastDebugMetadata(
-                            status = when {
-                                offlineOnlyMode -> "Offline Mode (Local Art URI)"
-                                searchMode == 1 && isSearchInProgress -> "⚡ Auto Mode (Player Art URI -> Searching online...)"
-                                else -> "🖼️ Static (Player Art URI)"
-                            }
-                        )
-                        updateCoverColorsForPixelLockscreen(bmp)
-                        uploadStaticBitmapToOpenGL(bmp, isDefaultFullWallpaper = false)
-                    }
+            artworkResolver.loadArtUriFallbackAsync(
+                trackKey = trackKey,
+                artUri = artUri,
+                allowNetwork = allowNetwork,
+                networkPolicy = networkPolicy
+            ) { bmp ->
+                if (generation != searchGeneration || currentTrackKey != trackKey) return@loadArtUriFallbackAsync
+                if (isUsingOnlineCover) return@loadArtUriFallbackAsync
+                if (bmp != null) {
+                    hasUpdatedCoverForCurrentTrack = true
+                    saveAndBroadcastDebugMetadata(
+                        status = when {
+                            offlineOnlyMode -> "Offline Mode (Local Art URI)"
+                            searchMode == 1 && isSearchInProgress -> "⚡ Auto Mode (Player Art URI -> Searching online...)"
+                            else -> "🖼️ Static (Player Art URI)"
+                        }
+                    )
+                    updateCoverColorsForPixelLockscreen(bmp)
+                    uploadStaticBitmapToOpenGL(bmp, isDefaultFullWallpaper = false)
                 }
             }
         }
@@ -3686,8 +3370,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                 val rawBitmap = metadata.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
                     ?: metadata.getBitmap(MediaMetadata.METADATA_KEY_ART)
                     ?: metadata.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-                val safeFallbackBitmap = makeGlSafeBitmap(rawBitmap)
-                val currentBmpSignature = computeBitmapSignature(safeFallbackBitmap)
+                val safeFallbackBitmap = ArtworkResolver.makeGlSafeBitmap(rawBitmap)
+                val currentBmpSignature = ArtworkResolver.computeBitmapSignature(safeFallbackBitmap)
 
                 val newKey = "$artist|$album|$title"
                 currentTrackPackageName = playingController.packageName ?: ""
@@ -3718,6 +3402,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                     val currentGen = searchGeneration
                     isUsingOnlineCover = false
                     hasUpdatedCoverForCurrentTrack = false
+                    hasAppliedOnlineCoverToGl = false
+                    artworkResolver.resetInFlightHdStatic()
                     hasTransitionedForCurrentTrack = false
                     lastAttemptedArtUriForTrack = ""
                     clearPendingDeferredPlayback()
@@ -3802,7 +3488,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                         if (isFreshNotificationBitmap && safeFallbackBitmap != null) {
                             hasUpdatedCoverForCurrentTrack = true
                             uploadStaticBitmapToOpenGL(safeFallbackBitmap, isDefaultFullWallpaper = false)
-                        } else if (isLocalArtUri(rawArtUri)) {
+                        } else if (ArtworkResolver.isLocalArtUri(rawArtUri)) {
                             lastAttemptedArtUriForTrack = rawArtUri
                             loadArtUriFallbackAsync(newKey, rawArtUri, currentGen, allowNetwork = false)
                         }
@@ -3815,7 +3501,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                     if (!isEngineVisible && !explicitForegroundReload) {
                         exoPlayer?.pause()
 
-                        val cachedOnlineBitmap = staticCoverCache[newKey]
+                        val cachedOnlineBitmap = artworkResolver.getCachedStaticCover(newKey)
                         val canUseSpotifyNow = spotifyCanvasEnabled &&
                                 !blockAnimated &&
                                 !autoSlowOffline &&
@@ -3831,23 +3517,29 @@ class BlurVideoWallpaperService : WallpaperService() {
                                     pendingVideoIsSpotifyCanvas = true
                                     pendingVideoFromSpotifyCache = true
                                     pendingVideoAllowCrossfade = true
+                                    if (isScreenInteractive && !isDeviceOffline()) {
+                                        ensureHdStaticCoverCachedAsync(newKey, artist, album, title, currentGen)
+                                    }
                                     logCanvasPerf(false, "spotify_cache", 0L, 0L, 0L, 0L, true)
                                     return
                                 }
                             }
                             val allowAppleCacheHit = !preferSpotifyNow || SpotifyCanvasClient.hasCachedEntry(newKey, this@BlurVideoWallpaperService)
                             if (allowAppleCacheHit) {
-                                val cachedVariants = m3u8Cache[newKey]
+                                val cachedVariants = artworkResolver.getCachedVariants(newKey)
                                 val needsMissingSquareLookup = shouldPreferSquareArtwork() &&
                                         cachedVariants != null &&
                                         cachedVariants.squareUrl.isNullOrEmpty()
                                 val preferredCachedUrl = cachedVariants?.let { resolvePreferredM3u8Url(it) }
                                 if (!preferredCachedUrl.isNullOrEmpty() && !needsMissingSquareLookup) {
-                                    m3u8Timestamps[newKey] = System.currentTimeMillis()
+                                    artworkResolver.touchM3u8Timestamp(newKey)
                                     pendingM3u8Url = preferredCachedUrl
                                     pendingVideoIsSpotifyCanvas = false
                                     pendingVideoFromSpotifyCache = false
                                     pendingVideoAllowCrossfade = true
+                                    if (isScreenInteractive && !isDeviceOffline()) {
+                                        ensureHdStaticCoverCachedAsync(newKey, artist, album, title, currentGen)
+                                    }
                                     logCanvasPerf(false, "apple_cache", 0L, 0L, 0L, 0L, true)
                                     return
                                 }
@@ -3859,6 +3551,9 @@ class BlurVideoWallpaperService : WallpaperService() {
                                     pendingVideoIsSpotifyCanvas = true
                                     pendingVideoFromSpotifyCache = true
                                     pendingVideoAllowCrossfade = true
+                                    if (isScreenInteractive && !isDeviceOffline()) {
+                                        ensureHdStaticCoverCachedAsync(newKey, artist, album, title, currentGen)
+                                    }
                                     logCanvasPerf(false, "spotify_cache", 0L, 0L, 0L, 0L, true)
                                     return
                                 }
@@ -3920,9 +3615,10 @@ class BlurVideoWallpaperService : WallpaperService() {
                             val cachedSpotifyUrl = SpotifyCanvasClient.getCachedCanvasUrl(newKey, this@BlurVideoWallpaperService)
                             if (!cachedSpotifyUrl.isNullOrEmpty()) {
                                 if (isAutoMode) {
-                                    val cachedStatic = staticCoverCache[newKey]
+                                    val cachedStatic = artworkResolver.getCachedStaticCover(newKey)
                                     if (cachedStatic != null) {
                                         hasUpdatedCoverForCurrentTrack = true
+                                        hasAppliedOnlineCoverToGl = true
                                         updateCoverColorsForPixelLockscreen(cachedStatic)
                                         uploadStaticBitmapToOpenGL(cachedStatic, isDefaultFullWallpaper = false)
                                     } else if (isFreshNotificationBitmap && safeFallbackBitmap != null) {
@@ -3930,6 +3626,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                                         uploadStaticBitmapToOpenGL(safeFallbackBitmap, isDefaultFullWallpaper = false)
                                     }
                                 }
+                                ensureHdStaticCoverCachedAsync(newKey, artist, album, title, currentGen)
                                 isUsingOnlineCover = true
                                 logCanvasPerf(true, "spotify_cache", 0L, 0L, 0L, 0L, true)
                                 saveAndBroadcastDebugMetadata(status = "⚡ Spotify Canvas (Priority • Cache)")
@@ -3940,7 +3637,7 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                         val allowAppleCacheShortcut = !preferSpotifyVisible || SpotifyCanvasClient.hasCachedEntry(newKey, this@BlurVideoWallpaperService)
                         if (allowAppleCacheShortcut) {
-                            val cachedVariants = m3u8Cache[newKey]
+                            val cachedVariants = artworkResolver.getCachedVariants(newKey)
                             val needsMissingSquareLookup = shouldPreferSquareArtwork() &&
                                     cachedVariants != null &&
                                     cachedVariants.squareUrl.isNullOrEmpty()
@@ -3949,21 +3646,23 @@ class BlurVideoWallpaperService : WallpaperService() {
                                 // No Modo Auto (offline-first), aplica imediatamente a capa local antes de tentar o vídeo
                                 // para evitar tela congelada na música anterior caso os dados móveis estejam bloqueados no sistema
                                 if (isAutoMode) {
-                                    val cachedStatic = staticCoverCache[newKey]
+                                    val cachedStatic = artworkResolver.getCachedStaticCover(newKey)
                                     if (cachedStatic != null) {
                                         hasUpdatedCoverForCurrentTrack = true
+                                        hasAppliedOnlineCoverToGl = true
                                         updateCoverColorsForPixelLockscreen(cachedStatic)
                                         uploadStaticBitmapToOpenGL(cachedStatic, isDefaultFullWallpaper = false)
                                     } else if (isFreshNotificationBitmap && safeFallbackBitmap != null) {
                                         hasUpdatedCoverForCurrentTrack = true
                                         uploadStaticBitmapToOpenGL(safeFallbackBitmap, isDefaultFullWallpaper = false)
-                                    } else if (isLocalArtUri(rawArtUri)) {
+                                    } else if (ArtworkResolver.isLocalArtUri(rawArtUri)) {
                                         lastAttemptedArtUriForTrack = rawArtUri
                                         loadArtUriFallbackAsync(newKey, rawArtUri, currentGen, allowNetwork = false)
                                     }
                                 }
+                                ensureHdStaticCoverCachedAsync(newKey, artist, album, title, currentGen)
                                 isUsingOnlineCover = true
-                                m3u8Timestamps[newKey] = System.currentTimeMillis()
+                                artworkResolver.touchM3u8Timestamp(newKey)
                                 val aspectLabel = if (preferredCachedUrl == cachedVariants.squareUrl) "1:1" else "3:4"
                                 logCanvasPerf(true, "apple_cache", 0L, 0L, 0L, 0L, true)
                                 saveAndBroadcastDebugMetadata(status = "⚡ Animated $aspectLabel .m3u8 (Disk/RAM Cache)")
@@ -3975,6 +3674,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                         if (canUseSpotifyVisible && !preferSpotifyVisible) {
                             val cachedSpotifyUrl = SpotifyCanvasClient.getCachedCanvasUrl(newKey, this@BlurVideoWallpaperService)
                             if (!cachedSpotifyUrl.isNullOrEmpty()) {
+                                ensureHdStaticCoverCachedAsync(newKey, artist, album, title, currentGen)
                                 isUsingOnlineCover = true
                                 logCanvasPerf(true, "spotify_cache", 0L, 0L, 0L, 0L, true)
                                 saveAndBroadcastDebugMetadata(status = "⚡ Spotify Canvas (Fallback • Cache)")
@@ -3984,11 +3684,12 @@ class BlurVideoWallpaperService : WallpaperService() {
                         }
                     }
 
-                    val cachedOnlineBitmap = staticCoverCache[newKey]
+                    val cachedOnlineBitmap = artworkResolver.getCachedStaticCover(newKey)
                     val needsSpotifyLookupOverStatic = canUseSpotifyVisible && !SpotifyCanvasClient.hasCachedEntry(newKey, this@BlurVideoWallpaperService)
                     if (cachedOnlineBitmap != null && !needsSpotifyLookupOverStatic) {
                         isUsingOnlineCover = true
                         hasUpdatedCoverForCurrentTrack = true
+                        hasAppliedOnlineCoverToGl = true
                         saveAndBroadcastDebugMetadata(
                             status = when {
                                 autoSlowOffline -> "⚡ Static (RAM Cache - Auto Offline)"
@@ -4009,7 +3710,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                         uploadStaticBitmapToOpenGL(safeFallbackBitmap, isDefaultFullWallpaper = false)
                     } else if (isAutoMode && !hasUpdatedCoverForCurrentTrack && rawArtUri.isNotEmpty()) {
                         val allowNetUri = !isDeviceOffline()
-                        if (isLocalArtUri(rawArtUri) || allowNetUri) {
+                        if (ArtworkResolver.isLocalArtUri(rawArtUri) || allowNetUri) {
                             lastAttemptedArtUriForTrack = rawArtUri
                             loadArtUriFallbackAsync(newKey, rawArtUri, currentGen, allowNetwork = allowNetUri)
                         }
@@ -4046,8 +3747,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                             }
                         }
                     }
-                    val allowLocalDuringSearch = (searchMode == 1) || !isEngineVisible
-                    if (safeFallbackBitmap != null && !isUsingOnlineCover && (!isSearchInProgress || allowLocalDuringSearch)) {
+                    val allowLocalDuringSearch = (searchMode == 1)
+                    if (isEngineVisible && safeFallbackBitmap != null && !isUsingOnlineCover && (!isSearchInProgress || allowLocalDuringSearch)) {
                         val isNoLongerStale = (stalePreviousTrackSignature == 0 || currentBmpSignature != stalePreviousTrackSignature)
                         if (isNoLongerStale && (!hasUpdatedCoverForCurrentTrack || displayMode == 0 || displayMode == 3 || currentBmpSignature != lastNotificationBitmapSignature)) {
                             lastNotificationBitmapSignature = currentBmpSignature
@@ -4057,7 +3758,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                             updateCoverColorsForPixelLockscreen(safeFallbackBitmap)
                             uploadStaticBitmapToOpenGL(safeFallbackBitmap, isDefaultFullWallpaper = false)
                         }
-                    } else if (safeFallbackBitmap == null &&
+                    } else if (isEngineVisible && safeFallbackBitmap == null &&
                         !isUsingOnlineCover &&
                         (!isSearchInProgress || allowLocalDuringSearch) &&
                         !hasUpdatedCoverForCurrentTrack &&
@@ -4065,7 +3766,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                         rawArtUri != lastAttemptedArtUriForTrack
                     ) {
                         val allowNet = isEngineVisible && !offlineOnlyMode && !isDeviceOffline()
-                        if (isLocalArtUri(rawArtUri) || allowNet) {
+                        if (ArtworkResolver.isLocalArtUri(rawArtUri) || allowNet) {
                             lastAttemptedArtUriForTrack = rawArtUri
                             loadArtUriFallbackAsync(newKey, rawArtUri, searchGeneration, allowNetwork = allowNet)
                         }
@@ -4215,6 +3916,8 @@ class BlurVideoWallpaperService : WallpaperService() {
                 isUsingOnlineCover = false
                 isSearchInProgress = false
                 hasUpdatedCoverForCurrentTrack = false
+                hasAppliedOnlineCoverToGl = false
+                artworkResolver.resetInFlightHdStatic()
                 hasTransitionedForCurrentTrack = false
                 lastNotificationBitmapSignature = 0
                 stalePreviousTrackSignature = 0
@@ -4225,31 +3928,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
         }
 
-        private fun makeGlSafeBitmap(src: Bitmap?, maxAllowedDim: Int = 1400): Bitmap? {
-            if (src == null || src.isRecycled || src.width <= 0 || src.height <= 0) return null
-            return try {
-                val maxDim = max(src.width, src.height)
-                val scale = if (maxDim > maxAllowedDim) maxAllowedDim.toFloat() / maxDim else 1f
-                val targetW = (src.width * scale).toInt().coerceAtLeast(1)
-                val targetH = (src.height * scale).toInt().coerceAtLeast(1)
 
-                val safeCopy = src.copy(Bitmap.Config.ARGB_8888, false)
-                if (safeCopy != null) {
-                    if (scale < 1f) {
-                        Bitmap.createScaledBitmap(safeCopy, targetW, targetH, true)
-                    } else {
-                        safeCopy
-                    }
-                } else {
-                    val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                    val canvas = Canvas(out)
-                    canvas.drawBitmap(src, null, android.graphics.Rect(0, 0, targetW, targetH), null)
-                    out
-                }
-            } catch (_: Throwable) {
-                null
-            }
-        }
 
         private fun loadHomeWallpaperToOpenGL() {
             if (eglDisplay == EGL14.EGL_NO_DISPLAY || eglSurface == EGL14.EGL_NO_SURFACE) return
@@ -4816,6 +4495,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                             hasVideoFrame = true
                             if (!standbyMode) {
                                 hasUpdatedCoverForCurrentTrack = true
+                                hasAppliedOnlineCoverToGl = true
                                 hasDynamicMetadataColorForCurrentTrack = false
                                 hasVideoDynamicColorExtractedForCurrentTrack = false
                                 hasVibrantHaloColorForCurrentTrack = false
@@ -4887,6 +4567,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                             isPlayingSpotifyCanvas = false
                             isCurrentSpotifyVideoFromCache = false
                             isUsingOnlineCover = false
+                            hasAppliedOnlineCoverToGl = false
 
                             if (failedWasSpotify && failedTrackKey.isNotEmpty()) {
                                 SpotifyCanvasClient.removeTrackFromCache(failedTrackKey, this@BlurVideoWallpaperService)
@@ -4934,9 +4615,11 @@ class BlurVideoWallpaperService : WallpaperService() {
                                 if (!hasUpdatedCoverForCurrentTrack || displayMode == 2) {
                                     hasUpdatedCoverForCurrentTrack = false
                                     stalePreviousTrackSignature = 0
-                                    val cachedStatic = staticCoverCache[failedTrackKey]
+                                    val cachedStatic = artworkResolver.getCachedStaticCover(failedTrackKey)
                                     if (cachedStatic != null) {
+                                        isUsingOnlineCover = true
                                         hasUpdatedCoverForCurrentTrack = true
+                                        hasAppliedOnlineCoverToGl = true
                                         updateCoverColorsForPixelLockscreen(cachedStatic)
                                         uploadStaticBitmapToOpenGL(cachedStatic, isDefaultFullWallpaper = false)
                                     } else {
@@ -4969,505 +4652,191 @@ class BlurVideoWallpaperService : WallpaperService() {
             preResolveOnly: Boolean = false
         ) {
             isSearchInProgress = true
-            thread {
-                val fetchStartMs = SystemClock.elapsedRealtime()
-                var perfAppleMs = 0L
-                var perfTokenMs = 0L
-                var perfSearchMs = 0L
-                var perfCanvazMs = 0L
-                var perfCacheHit = false
-                try {
-                    val primaryArtist = artist.split(",", "&", "feat.", "ft.", "/").firstOrNull()?.trim() ?: artist
-                    val noiseCleanedTitle = ArtworkFetcher.cleanMediaNoise(title)
-                    val noiseCleanedAlbum = ArtworkFetcher.cleanMediaNoise(album)
-                    val cleanTitle = noiseCleanedTitle.replace(Regex("""\s*[(\[].*?[)\]]"""), "").trim()
-                    val cleanAlbum = noiseCleanedAlbum.replace(Regex("""\s*[(\[].*?[)\]]"""), "").trim()
-                    val editionQualifiers = ArtworkFetcher.extractEditionQualifiers(noiseCleanedAlbum, noiseCleanedTitle)
+            val blockAnimated = shouldBlockAnimatedForNetwork()
+            val autoSlowOfflineStart = isAutoSlowOfflineActive()
+            val canUseSpotifyForFetch = spotifyCanvasEnabled &&
+                    !blockAnimated &&
+                    !autoSlowOfflineStart &&
+                    !isDeviceOffline() &&
+                    !spotifyFailedForCurrentTrack &&
+                    SpotifyPreferences.hasSpDcCookie(this@BlurVideoWallpaperService)
+            val prioritizeSpotifyForFetch = canUseSpotifyForFetch &&
+                    spotifyCanvasPriority == SpotifyPreferences.PRIORITY_PRIORITIZE_SPOTIFY
 
-                    val blockAnimated = shouldBlockAnimatedForNetwork()
-                    val autoSlowOfflineStart = isAutoSlowOfflineActive()
-                    val canUseSpotifyForFetch = spotifyCanvasEnabled &&
-                            !blockAnimated &&
-                            !autoSlowOfflineStart &&
-                            !isDeviceOffline() &&
-                            !spotifyFailedForCurrentTrack &&
-                            SpotifyPreferences.hasSpDcCookie(this@BlurVideoWallpaperService)
-                    val prioritizeSpotifyForFetch = canUseSpotifyForFetch &&
-                            spotifyCanvasPriority == SpotifyPreferences.PRIORITY_PRIORITIZE_SPOTIFY
+            val request = ArtworkResolveRequest(
+                trackKey = trackKey,
+                artist = artist,
+                album = album,
+                title = title,
+                artUri = artUri,
+                generation = generation,
+                retryStage = retryStage,
+                preResolveOnly = preResolveOnly,
+                blockAnimated = blockAnimated,
+                autoSlowOfflineStart = autoSlowOfflineStart,
+                canUseSpotifyForFetch = canUseSpotifyForFetch,
+                prioritizeSpotifyForFetch = prioritizeSpotifyForFetch,
+                shouldPreferSquareArtwork = shouldPreferSquareArtwork(),
+                animatedCoversMode = animatedCoversMode,
+                searchMode = searchMode
+            )
 
-                    val diskStatic = loadStaticCoverFromDisk(
-                        trackKey,
-                        allowCellularTemporary = blockAnimated || autoSlowOfflineStart
-                    )
-                    if (diskStatic != null) {
-                        putStaticCoverInRam(trackKey, diskStatic)
-                        val shouldCheckSpotifyDespiteDiskStatic = canUseSpotifyForFetch &&
-                                !SpotifyCanvasClient.hasCachedEntry(trackKey, this@BlurVideoWallpaperService)
-                        if (!shouldCheckSpotifyDespiteDiskStatic) {
-                            logCanvasPerf(isEngineVisible, "static_disk_cache", 0L, 0L, 0L, 0L, true)
-                            mainHandler.post {
-                                isSearchInProgress = false
-                                if (generation != searchGeneration || offlineOnlyMode) return@post
-                                isUsingOnlineCover = true
-                                cancelDelayedVerifications()
-                                saveAndBroadcastDebugMetadata(
-                                    parsedArtist = primaryArtist,
-                                    parsedAlbum = album.ifEmpty { cleanAlbum },
-                                    parsedTitle = title.ifEmpty { cleanTitle },
-                                    status = when {
-                                        autoSlowOfflineStart -> "💾 Static (Disk Cache - Auto Offline)"
-                                        animatedCoversMode == 2 -> "💾 Static HD (Disk Cache - Animated Off)"
-                                        blockAnimated -> "💾 Static (Disk Cache - Wi-Fi Only)"
-                                        else -> "💾 Static (Disk Cache)"
-                                    }
-                                )
-                                if (isEngineVisible) {
-                                    hasUpdatedCoverForCurrentTrack = true
-                                    updateCoverColorsForPixelLockscreen(diskStatic)
-                                    uploadStaticBitmapToOpenGL(diskStatic, isDefaultFullWallpaper = false)
-                                }
-                            }
-                            return@thread
-                        } else if (!preResolveOnly) {
-                            // Aplica a capa estática em disco como fallback imediato enquanto verifica o Spotify Canvas
-                            mainHandler.post {
-                                if (generation != searchGeneration || offlineOnlyMode || !isEngineVisible) return@post
-                                if (displayMode != 2) {
-                                    hasUpdatedCoverForCurrentTrack = true
-                                    updateCoverColorsForPixelLockscreen(diskStatic)
-                                    uploadStaticBitmapToOpenGL(diskStatic, isDefaultFullWallpaper = false)
-                                }
-                            }
-                        }
+            artworkResolver.fetchCoverForTrackAsync(
+                request = request,
+                networkPolicy = networkPolicy,
+                isStillCurrent = { generation == searchGeneration && !offlineOnlyMode },
+                isEngineVisibleNow = { isEngineVisible },
+                isAutoSlowOfflineNow = { isAutoSlowOfflineActive() },
+                getLastAnyHttpResponseMs = { lastAnyHttpResponseRealtimeMs },
+                onTripSlowNetworkCircuit = { tripSlowNetworkCircuit() },
+                onDiskStaticFallbackImmediate = { diskStatic ->
+                    if (generation != searchGeneration || offlineOnlyMode || !isEngineVisible) return@fetchCoverForTrackAsync
+                    if (displayMode != 2) {
+                        hasUpdatedCoverForCurrentTrack = true
+                        updateCoverColorsForPixelLockscreen(diskStatic)
+                        uploadStaticBitmapToOpenGL(diskStatic, isDefaultFullWallpaper = false)
                     }
-
-                    if (autoSlowOfflineStart) {
-                        val uriBmp = if (artUri.isNotEmpty() && (isLocalArtUri(artUri) || !isDeviceOffline())) {
-                            makeGlSafeBitmap(loadBitmapFromArtUri(artUri, allowNetwork = !isDeviceOffline()))
-                        } else {
-                            null
+                },
+                onEnsureHdStatic = { ampStaticHint, itunesHint ->
+                    ensureHdStaticCoverCachedAsync(
+                        trackKey = trackKey,
+                        artist = artist,
+                        album = album,
+                        title = title,
+                        generation = generation,
+                        ampStaticHint = ampStaticHint,
+                        itunesHint = itunesHint
+                    )
+                },
+                onStaticCoverSavedToDisk = {
+                    if (generation == searchGeneration && currentTrackKey == trackKey) {
+                        broadcastCoverCacheUpdated()
+                    }
+                },
+                onOutcome = { outcome ->
+                    isSearchInProgress = false
+                    if (generation != searchGeneration || offlineOnlyMode) return@fetchCoverForTrackAsync
+                    when (outcome) {
+                        is ArtworkResolveOutcome.DiskStaticHit -> {
+                            isUsingOnlineCover = true
+                            cancelDelayedVerifications()
+                            saveAndBroadcastDebugMetadata(
+                                parsedArtist = outcome.primaryArtist,
+                                parsedAlbum = album.ifEmpty { outcome.cleanAlbum },
+                                parsedTitle = title.ifEmpty { outcome.cleanTitle },
+                                status = outcome.status
+                            )
+                            if (isEngineVisible) {
+                                hasUpdatedCoverForCurrentTrack = true
+                                hasAppliedOnlineCoverToGl = true
+                                updateCoverColorsForPixelLockscreen(outcome.bitmap)
+                                uploadStaticBitmapToOpenGL(outcome.bitmap, isDefaultFullWallpaper = false)
+                            }
                         }
-                        mainHandler.post {
-                            isSearchInProgress = false
-                            if (generation != searchGeneration || offlineOnlyMode) return@post
+                        is ArtworkResolveOutcome.AutoSlowOffline -> {
                             isUsingOnlineCover = false
                             saveAndBroadcastDebugMetadata(
-                                parsedArtist = primaryArtist,
-                                parsedAlbum = album.ifEmpty { cleanAlbum },
-                                parsedTitle = title.ifEmpty { cleanTitle },
-                                status = if (uriBmp != null) {
-                                    "📶 Auto Mode (Offline/Cooldown -> Player Art URI)"
-                                } else {
-                                    "📶 Auto Mode (Offline/Cooldown -> Local Cover)"
-                                }
+                                parsedArtist = outcome.primaryArtist,
+                                parsedAlbum = album.ifEmpty { outcome.cleanAlbum },
+                                parsedTitle = title.ifEmpty { outcome.cleanTitle },
+                                status = outcome.status
                             )
-                            if (uriBmp != null) {
+                            if (outcome.uriBitmap != null) {
                                 hasUpdatedCoverForCurrentTrack = true
-                                updateCoverColorsForPixelLockscreen(uriBmp)
-                                uploadStaticBitmapToOpenGL(uriBmp, isDefaultFullWallpaper = false)
+                                updateCoverColorsForPixelLockscreen(outcome.uriBitmap)
+                                uploadStaticBitmapToOpenGL(outcome.uriBitmap, isDefaultFullWallpaper = false)
                             } else {
                                 checkCurrentMusic()
                             }
                         }
-                        return@thread
-                    }
-
-                    val encArtist = URLEncoder.encode(primaryArtist, "UTF-8")
-
-                    var m3u8Found: M3u8Variants? = m3u8Cache[trackKey]
-                    var m3u8SourceLabel = when (retryStage) {
-                        1 -> "Plan A (Retry 2s)"
-                        2 -> "Plan A (Retry 4s)"
-                        else -> "Plan A (Apple AMP API)"
-                    }
-                    var ampResult: AmpLookupResult? = null
-                    var ampStorefront: String? = null
-                    var ampFailTag: String? = null
-                    var itunesMatch: ItunesCandidate? = null
-
-                    fun deliverSpotifyCanvas(canvasUrl: String, modeLabel: String, fromSpotifyCache: Boolean) {
-                        // Garante capa estática HD em cache em segundo plano somente quando visível (pré-resolução fica só em texto/URL)
-                        if (!preResolveOnly && isEngineVisible && staticCoverCache[trackKey] == null && !isDeviceOffline()) {
-                            val ampStaticHint = ampResult?.staticArtworkUrl ?: ""
-                            val itunesHint = itunesMatch
-                            thread {
-                                try {
-                                    if (generation != searchGeneration || offlineOnlyMode || isDeviceOffline()) return@thread
-                                    var bgBmp: Bitmap? = null
-                                    if (ampStaticHint.isNotEmpty()) {
-                                        bgBmp = makeGlSafeBitmap(ArtworkFetcher.downloadBitmapFromUrl(ampStaticHint, networkPolicy))
-                                    }
-                                    if (bgBmp == null && !isDeviceOffline()) {
-                                        val itMatch = itunesHint ?: ArtworkFetcher.queryItunesCatalog(artist, primaryArtist, album, title, networkPolicy)
-                                        val artUrl = itMatch?.artworkUrl ?: ""
-                                        if (artUrl.isNotEmpty()) {
-                                            bgBmp = makeGlSafeBitmap(ArtworkFetcher.downloadBitmapFromUrl(artUrl, networkPolicy))
-                                        }
-                                    }
-                                    if (bgBmp == null && !isDeviceOffline()) {
-                                        val dzUrl = ArtworkFetcher.queryDeezerCoverUrl(primaryArtist, album, title, networkPolicy)
-                                        if (dzUrl.isNotEmpty()) {
-                                            bgBmp = makeGlSafeBitmap(ArtworkFetcher.downloadBitmapFromUrl(dzUrl, networkPolicy))
-                                        }
-                                    }
-                                    if (bgBmp != null) {
-                                        saveStaticCoverToDisk(trackKey, bgBmp, verifiedStatic = false)
-                                    }
-                                } catch (_: Throwable) {}
-                            }
-                        }
-                        mainHandler.post {
-                            isSearchInProgress = false
-                            if (generation != searchGeneration || offlineOnlyMode) return@post
+                        is ArtworkResolveOutcome.SpotifyCanvasFound -> {
                             cancelDelayedVerifications()
                             if (!isEngineVisible) {
-                                pendingM3u8Url = canvasUrl
+                                pendingM3u8Url = outcome.canvasUrl
                                 pendingVideoIsSpotifyCanvas = true
-                                pendingVideoFromSpotifyCache = fromSpotifyCache
+                                pendingVideoFromSpotifyCache = outcome.fromSpotifyCache
                                 pendingVideoAllowCrossfade = true
                                 saveAndBroadcastDebugMetadata(
-                                    parsedArtist = primaryArtist,
-                                    parsedAlbum = album.ifEmpty { cleanAlbum },
-                                    parsedTitle = title.ifEmpty { cleanTitle },
-                                    status = "✅ Spotify Canvas ($modeLabel • Ready)"
+                                    parsedArtist = outcome.primaryArtist,
+                                    parsedAlbum = album.ifEmpty { outcome.cleanAlbum },
+                                    parsedTitle = title.ifEmpty { outcome.cleanTitle },
+                                    status = "✅ Spotify Canvas (${outcome.modeLabel} • Ready)"
                                 )
-                                return@post
+                                return@fetchCoverForTrackAsync
                             }
                             isUsingOnlineCover = true
                             saveAndBroadcastDebugMetadata(
-                                parsedArtist = primaryArtist,
-                                parsedAlbum = album.ifEmpty { cleanAlbum },
-                                parsedTitle = title.ifEmpty { cleanTitle },
-                                status = "✅ Spotify Canvas ($modeLabel)"
+                                parsedArtist = outcome.primaryArtist,
+                                parsedAlbum = album.ifEmpty { outcome.cleanAlbum },
+                                parsedTitle = title.ifEmpty { outcome.cleanTitle },
+                                status = "✅ Spotify Canvas (${outcome.modeLabel})"
                             )
-                            startVideoPlayback(canvasUrl, isSpotifyCanvas = true, fromSpotifyCache = fromSpotifyCache)
+                            startVideoPlayback(
+                                outcome.canvasUrl,
+                                isSpotifyCanvas = true,
+                                fromSpotifyCache = outcome.fromSpotifyCache
+                            )
                         }
-                    }
-
-                    // Modo Priorizar Spotify Canvas: tenta Spotify antes da Apple Music
-                    if (prioritizeSpotifyForFetch) {
-                        val spotifyRes = SpotifyCanvasClient.fetchCanvasResult(
-                            context = this@BlurVideoWallpaperService,
-                            trackKey = trackKey,
-                            artist = artist,
-                            album = album,
-                            title = title,
-                            net = networkPolicy
-                        )
-                        perfTokenMs += spotifyRes.tokenMs
-                        perfSearchMs += spotifyRes.searchMs
-                        perfCanvazMs += spotifyRes.canvazMs
-                        perfCacheHit = perfCacheHit || spotifyRes.cacheHit
-                        if (generation != searchGeneration || offlineOnlyMode) return@thread
-                        if (!spotifyRes.url.isNullOrBlank()) {
-                            logCanvasPerf(isEngineVisible, "spotify_priority", perfAppleMs, perfTokenMs, perfSearchMs, perfCanvazMs, spotifyRes.cacheHit)
-                            deliverSpotifyCanvas(spotifyRes.url, "Priority", spotifyRes.cacheHit)
-                            return@thread
-                        }
-                    }
-
-                    val appleLookupStartMs = SystemClock.elapsedRealtime()
-                    if (!blockAnimated && !isDeviceOffline()) {
-                        // Novo Plano A: Busca direta na Apple Music AMP API (com extend=editorialVideo)
-                        val needsAmpLookup = (m3u8Found == null) ||
-                                (shouldPreferSquareArtwork() && m3u8Found.squareUrl.isNullOrEmpty())
-                        if (needsAmpLookup && !isDeviceOffline()) {
-                            val ampOutcome = ArtworkFetcher.queryAppleAmpCatalog(artist, primaryArtist, album, title, networkPolicy)
-                            ampResult = ampOutcome.result
-                            ampStorefront = ampOutcome.storefront
-                            ampFailTag = ampOutcome.failTag
-                            val ampVariants = ampResult?.variants
-                            if (ampVariants != null && ampVariants.isValid()) {
-                                val hadNoneBefore = (m3u8Found == null)
-                                m3u8Found = ArtworkFetcher.mergeVariants(m3u8Found, ampVariants)
-                                if (hadNoneBefore || !ampVariants.squareUrl.isNullOrEmpty()) {
-                                    val sfSuffix = if (!ampStorefront.isNullOrEmpty()) " [$ampStorefront]" else ""
-                                    m3u8SourceLabel = when (retryStage) {
-                                        1 -> "Plan A (Retry 2s$sfSuffix)"
-                                        2 -> "Plan A (Retry 4s$sfSuffix)"
-                                        else -> "Plan A (Apple AMP API$sfSuffix)"
-                                    }
-                                }
-                            }
-                        }
-
-                        val ampConfirmedStatic = (ampResult?.confirmedStatic == true)
-                        val ampDiagSuffix = if (!ampFailTag.isNullOrEmpty()) " • AMP: $ampFailTag" else ""
-
-                        // Plano B: artwork.m8tec.top (somente se AMP API falhou ou não encontrou match)
-                        if (m3u8Found == null && ampResult == null && !ampConfirmedStatic && !isDeviceOffline()) {
-                            if (cleanAlbum.isNotEmpty()) {
-                                val encAlbum = URLEncoder.encode(cleanAlbum, "UTF-8")
-                                m3u8Found = ArtworkFetcher.requestM3u8FromEndpoint(
-                                    "https://artwork.m8tec.top/api/v1/artwork/search?artist=$encArtist&album=$encAlbum",
-                                    primaryArtist,
-                                    noiseCleanedAlbum.ifEmpty { cleanAlbum },
-                                    editionQualifiers,
-                                    networkPolicy
-                                )
-                            }
-
-                            val allowTitleAsAlbumQuery = cleanAlbum.isEmpty() || ArtworkFetcher.normalizeBase(noiseCleanedAlbum) == ArtworkFetcher.normalizeBase(noiseCleanedTitle)
-                            if (m3u8Found == null && !isDeviceOffline() && cleanTitle.isNotEmpty() && allowTitleAsAlbumQuery) {
-                                val queryTitleForApi = if (editionQualifiers.isNotEmpty()) noiseCleanedTitle else cleanTitle
-                                if (cleanAlbum.isEmpty() || !queryTitleForApi.equals(cleanAlbum, ignoreCase = true)) {
-                                    val encTitle = URLEncoder.encode(queryTitleForApi, "UTF-8")
-                                    m3u8Found = ArtworkFetcher.requestM3u8FromEndpoint(
-                                        "https://artwork.m8tec.top/api/v1/artwork/search?artist=$encArtist&album=$encTitle",
-                                        primaryArtist,
-                                        noiseCleanedTitle.ifEmpty { cleanTitle },
-                                        editionQualifiers,
-                                        networkPolicy
-                                    )
-                                }
-                            }
-
-                            if (m3u8Found == null && !isDeviceOffline()) {
-                                itunesMatch = ArtworkFetcher.queryItunesCatalog(artist, primaryArtist, album, title, networkPolicy)
-                                val officialAlbumName = itunesMatch?.albumName ?: ""
-                                if (officialAlbumName.isNotEmpty() && !officialAlbumName.equals(cleanAlbum, ignoreCase = true) && !isDeviceOffline()) {
-                                    val encItunesAlbum = URLEncoder.encode(officialAlbumName, "UTF-8")
-                                    m3u8Found = ArtworkFetcher.requestM3u8FromEndpoint(
-                                        "https://artwork.m8tec.top/api/v1/artwork/search?artist=$encArtist&album=$encItunesAlbum",
-                                        primaryArtist,
-                                        officialAlbumName,
-                                        ArtworkFetcher.extractEditionQualifiers(officialAlbumName, noiseCleanedTitle),
-                                        networkPolicy
-                                    )
-                                }
-                            }
-
-                            if (m3u8Found != null && m3u8Found.isValid()) {
-                                m3u8SourceLabel = when (retryStage) {
-                                    1 -> "Plan B (Retry 2s$ampDiagSuffix)"
-                                    2 -> "Plan B (Retry 4s$ampDiagSuffix)"
-                                    else -> "Plan B (API$ampDiagSuffix)"
-                                }
-                            }
-                        }
-
-                        // Plano C: iTunes Search + Recorte estrito do cabeçalho HTML Apple (pula se AMP confirmou estático)
-                        val needsSquareUpgrade = shouldPreferSquareArtwork() && m3u8Found != null && m3u8Found.squareUrl.isNullOrEmpty()
-                        if (((m3u8Found == null && !ampConfirmedStatic) || needsSquareUpgrade) && !isDeviceOffline()) {
-                            if (itunesMatch == null) {
-                                itunesMatch = ArtworkFetcher.queryItunesCatalog(artist, primaryArtist, album, title, networkPolicy)
-                            }
-                            val collectionViewUrl = itunesMatch?.collectionViewUrl ?: ""
-                            if (collectionViewUrl.isNotEmpty() && !isDeviceOffline()) {
-                                val appleVariants = ArtworkFetcher.extractM3u8FromAppleMusicPage(collectionViewUrl, networkPolicy)
-                                if (appleVariants != null) {
-                                    val hadNoneBefore = (m3u8Found == null)
-                                    m3u8Found = ArtworkFetcher.mergeVariants(m3u8Found, appleVariants)
-                                    if (hadNoneBefore || !appleVariants.squareUrl.isNullOrEmpty()) {
-                                        m3u8SourceLabel = when (retryStage) {
-                                            1 -> "Plan C (Retry 2s$ampDiagSuffix)"
-                                            2 -> "Plan C (Retry 4s$ampDiagSuffix)"
-                                            else -> "Plan C (Apple Direct .m3u8$ampDiagSuffix)"
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (!blockAnimated && !isDeviceOffline()) {
-                        perfAppleMs = SystemClock.elapsedRealtime() - appleLookupStartMs
-                    }
-                    if (generation != searchGeneration || offlineOnlyMode) return@thread
-
-                    // Modo Fallback Spotify Canvas: tenta Spotify somente se a Apple Music não encontrou capa animada
-                    if ((m3u8Found == null || !m3u8Found.isValid()) &&
-                        canUseSpotifyForFetch &&
-                        !prioritizeSpotifyForFetch
-                    ) {
-                        val spotifyFallbackRes = SpotifyCanvasClient.fetchCanvasResult(
-                            context = this@BlurVideoWallpaperService,
-                            trackKey = trackKey,
-                            artist = artist,
-                            album = album,
-                            title = title,
-                            net = networkPolicy
-                        )
-                        perfTokenMs += spotifyFallbackRes.tokenMs
-                        perfSearchMs += spotifyFallbackRes.searchMs
-                        perfCanvazMs += spotifyFallbackRes.canvazMs
-                        perfCacheHit = perfCacheHit || spotifyFallbackRes.cacheHit
-                        if (generation != searchGeneration || offlineOnlyMode) return@thread
-                        if (!spotifyFallbackRes.url.isNullOrBlank()) {
-                            logCanvasPerf(isEngineVisible, "spotify_fallback", perfAppleMs, perfTokenMs, perfSearchMs, perfCanvazMs, spotifyFallbackRes.cacheHit)
-                            deliverSpotifyCanvas(spotifyFallbackRes.url, "Fallback", spotifyFallbackRes.cacheHit)
-                            return@thread
-                        }
-                    }
-
-                    if (m3u8Found != null && m3u8Found.isValid()) {
-                        saveM3u8ToDiskCache(trackKey, m3u8Found)
-                        logCanvasPerf(isEngineVisible, "apple_animated", perfAppleMs, perfTokenMs, perfSearchMs, perfCanvazMs, false)
-                        val finalVariants = m3u8Found
-                        val finalSourceLabel = m3u8SourceLabel
-                        mainHandler.post {
-                            isSearchInProgress = false
-                            if (generation != searchGeneration || offlineOnlyMode) return@post
-                            val selectedUrl = resolvePreferredM3u8Url(finalVariants) ?: return@post
+                        is ArtworkResolveOutcome.AppleAnimatedFound -> {
+                            val selectedUrl = resolvePreferredM3u8Url(outcome.variants) ?: return@fetchCoverForTrackAsync
                             cancelDelayedVerifications()
-                            val aspectLabel = if (selectedUrl == finalVariants.squareUrl) "1:1" else "3:4"
+                            val aspectLabel = if (selectedUrl == outcome.variants.squareUrl) "1:1" else "3:4"
                             if (!isEngineVisible) {
                                 pendingM3u8Url = selectedUrl
                                 pendingVideoIsSpotifyCanvas = false
                                 pendingVideoFromSpotifyCache = false
                                 pendingVideoAllowCrossfade = true
                                 saveAndBroadcastDebugMetadata(
-                                    parsedArtist = primaryArtist,
-                                    parsedAlbum = album.ifEmpty { cleanAlbum },
-                                    parsedTitle = title.ifEmpty { cleanTitle },
-                                    status = "✅ Animated $aspectLabel ($finalSourceLabel • Ready)"
+                                    parsedArtist = outcome.primaryArtist,
+                                    parsedAlbum = album.ifEmpty { outcome.cleanAlbum },
+                                    parsedTitle = title.ifEmpty { outcome.cleanTitle },
+                                    status = "✅ Animated $aspectLabel (${outcome.sourceLabel} • Ready)"
                                 )
-                                return@post
+                                return@fetchCoverForTrackAsync
                             }
                             isUsingOnlineCover = true
                             saveAndBroadcastDebugMetadata(
-                                parsedArtist = primaryArtist,
-                                parsedAlbum = album.ifEmpty { cleanAlbum },
-                                parsedTitle = title.ifEmpty { cleanTitle },
-                                status = "✅ Animated $aspectLabel ($finalSourceLabel)"
+                                parsedArtist = outcome.primaryArtist,
+                                parsedAlbum = album.ifEmpty { outcome.cleanAlbum },
+                                parsedTitle = title.ifEmpty { outcome.cleanTitle },
+                                status = "✅ Animated $aspectLabel (${outcome.sourceLabel})"
                             )
                             startVideoPlayback(selectedUrl)
                         }
-                    } else {
-                        var safeOnlineStatic: Bitmap? = null
-                        var fromAppleAmpStatic = false
-                        var fromDeezer = false
-                        var fromPlayerArtUri = false
-
-                        // 1. Capa estática 1000x1000 direta da Apple AMP API (quando álbum exato confirmado estático)
-                        val ampStaticUrl = ampResult?.staticArtworkUrl ?: ""
-                        if (ampStaticUrl.isNotEmpty() && !isDeviceOffline()) {
-                            val ampStaticBmp = ArtworkFetcher.downloadBitmapFromUrl(ampStaticUrl, networkPolicy)
-                            safeOnlineStatic = makeGlSafeBitmap(ampStaticBmp)
-                            if (safeOnlineStatic != null) {
-                                fromAppleAmpStatic = true
+                        is ArtworkResolveOutcome.OnlineStaticFound -> {
+                            isUsingOnlineCover = true
+                            cancelDelayedVerifications()
+                            saveAndBroadcastDebugMetadata(
+                                parsedArtist = outcome.primaryArtist,
+                                parsedAlbum = album.ifEmpty { outcome.cleanAlbum },
+                                parsedTitle = title.ifEmpty { outcome.cleanTitle },
+                                status = outcome.status
+                            )
+                            if (isEngineVisible) {
+                                hasUpdatedCoverForCurrentTrack = true
+                                hasAppliedOnlineCoverToGl = true
+                                updateCoverColorsForPixelLockscreen(outcome.bitmap)
+                                uploadStaticBitmapToOpenGL(outcome.bitmap, isDefaultFullWallpaper = false)
                             }
                         }
-
-                        // 2. Fallback estático iTunes 1000x1000
-                        if (safeOnlineStatic == null && !isDeviceOffline()) {
-                            if (itunesMatch == null) {
-                                itunesMatch = ArtworkFetcher.queryItunesCatalog(artist, primaryArtist, album, title, networkPolicy)
-                            }
-                            val highResArtUrl = itunesMatch?.artworkUrl ?: ""
-                            if (highResArtUrl.isNotEmpty() && !isDeviceOffline()) {
-                                val downloadedStatic = ArtworkFetcher.downloadBitmapFromUrl(highResArtUrl, networkPolicy)
-                                safeOnlineStatic = makeGlSafeBitmap(downloadedStatic)
-                            }
-                        }
-
-                        // 3. Fallback estático Deezer 1000x1000
-                        if (safeOnlineStatic == null && !isDeviceOffline()) {
-                            val deezerCoverUrl = ArtworkFetcher.queryDeezerCoverUrl(primaryArtist, album, title, networkPolicy)
-                            if (deezerCoverUrl.isNotEmpty() && !isDeviceOffline()) {
-                                val deezerBmp = ArtworkFetcher.downloadBitmapFromUrl(deezerCoverUrl, networkPolicy)
-                                safeOnlineStatic = makeGlSafeBitmap(deezerBmp)
-                                if (safeOnlineStatic != null) {
-                                    fromDeezer = true
-                                }
+                        is ArtworkResolveOutcome.FallbackOnly -> {
+                            isUsingOnlineCover = false
+                            saveAndBroadcastDebugMetadata(
+                                parsedArtist = outcome.primaryArtist,
+                                parsedAlbum = album.ifEmpty { outcome.cleanAlbum },
+                                parsedTitle = title.ifEmpty { outcome.cleanTitle },
+                                status = outcome.status
+                            )
+                            checkCurrentMusic()
+                            if (outcome.retryStage >= 2 && !hasUpdatedCoverForCurrentTrack) {
+                                showDefaultWallpaper()
                             }
                         }
-
-                        // 4. Fallback artUri do player
-                        if (safeOnlineStatic == null && artUri.isNotEmpty()) {
-                            val allowNetForUri = !offlineOnlyMode && !isDeviceOffline()
-                            val uriBmp = loadBitmapFromArtUri(artUri, allowNetwork = allowNetForUri)
-                            safeOnlineStatic = makeGlSafeBitmap(uriBmp)
-                            if (safeOnlineStatic != null) {
-                                fromPlayerArtUri = true
-                            }
-                        }
-
-                        val noServerResponded = (lastAnyHttpResponseRealtimeMs < fetchStartMs)
-                        if (safeOnlineStatic == null && searchMode == 1 && noServerResponded) {
-                            tripSlowNetworkCircuit()
-                        }
-
-                        if (generation != searchGeneration || offlineOnlyMode) return@thread
-
-                        if (safeOnlineStatic != null) {
-                            saveStaticCoverToDisk(trackKey, safeOnlineStatic, verifiedStatic = !blockAnimated && !fromPlayerArtUri)
-                        }
-
-                        val finalStatic = safeOnlineStatic
-                        val finalFromAmpStatic = fromAppleAmpStatic
-                        val finalFromDeezer = fromDeezer
-                        val finalFromUri = fromPlayerArtUri
-                        val finalAmpSfSuffix = if (!ampStorefront.isNullOrEmpty()) " [$ampStorefront]" else ""
-                        val finalAmpFailSuffix = if (!ampFailTag.isNullOrEmpty()) " • AMP: $ampFailTag" else ""
-                        val trippedAutoOffline = isAutoSlowOfflineActive()
-                        logCanvasPerf(
-                            isEngineVisible,
-                            if (finalStatic != null) "static_online" else "none",
-                            perfAppleMs,
-                            perfTokenMs,
-                            perfSearchMs,
-                            perfCanvazMs,
-                            perfCacheHit
-                        )
-                        mainHandler.post {
-                            isSearchInProgress = false
-                            if (generation != searchGeneration || offlineOnlyMode) return@post
-                            if (finalStatic != null) {
-                                isUsingOnlineCover = true
-                                cancelDelayedVerifications()
-                                val staticStatus = when {
-                                    finalFromUri -> "🖼️ Static (Player Art URI$finalAmpFailSuffix)"
-                                    finalFromDeezer -> "🖼️ Static (Deezer 1000x1000$finalAmpFailSuffix)"
-                                    finalFromAmpStatic && retryStage == 1 -> "🖼️ Static (Apple AMP 1000x1000$finalAmpSfSuffix - Retry 2s)"
-                                    finalFromAmpStatic && retryStage == 2 -> "🖼️ Static (Apple AMP 1000x1000$finalAmpSfSuffix - Retry 4s)"
-                                    finalFromAmpStatic -> "🖼️ Static (Apple AMP 1000x1000$finalAmpSfSuffix)"
-                                    animatedCoversMode == 2 -> "🖼️ Static HD (iTunes 1000x1000 - Animated Off)"
-                                    blockAnimated -> "📶 Static (iTunes 1000x1000 - Wi-Fi Only)"
-                                    retryStage == 1 -> "🖼️ Static (iTunes 1000x1000 - Retry 2s$finalAmpFailSuffix)"
-                                    retryStage == 2 -> "🖼️ Static (iTunes 1000x1000 - Retry 4s$finalAmpFailSuffix)"
-                                    else -> "🖼️ Static (iTunes 1000x1000$finalAmpFailSuffix)"
-                                }
-                                saveAndBroadcastDebugMetadata(
-                                    parsedArtist = primaryArtist,
-                                    parsedAlbum = album.ifEmpty { cleanAlbum },
-                                    parsedTitle = title.ifEmpty { cleanTitle },
-                                    status = staticStatus
-                                )
-                                if (isEngineVisible) {
-                                    hasUpdatedCoverForCurrentTrack = true
-                                    updateCoverColorsForPixelLockscreen(finalStatic)
-                                    uploadStaticBitmapToOpenGL(finalStatic, isDefaultFullWallpaper = false)
-                                }
-                            } else {
-                                isUsingOnlineCover = false
-                                val fallbackStatus = when {
-                                    trippedAutoOffline -> "📶 Auto Mode (Offline/Cooldown -> Local Cover)"
-                                    retryStage == 1 -> "📱 Static (Notification Fallback - Verified 2s$finalAmpFailSuffix)"
-                                    retryStage == 2 -> "📱 Static (Notification Fallback - Verified 4s$finalAmpFailSuffix)"
-                                    else -> "📱 Static (Notification Fallback - Waiting 2s/4s check$finalAmpFailSuffix)"
-                                }
-                                saveAndBroadcastDebugMetadata(
-                                    parsedArtist = primaryArtist,
-                                    parsedAlbum = album.ifEmpty { cleanAlbum },
-                                    parsedTitle = title.ifEmpty { cleanTitle },
-                                    status = fallbackStatus
-                                )
-                                checkCurrentMusic()
-
-                                if (retryStage >= 2 && !hasUpdatedCoverForCurrentTrack) {
-                                    showDefaultWallpaper()
-                                }
-                            }
-                        }
+                        is ArtworkResolveOutcome.Failed -> Unit
                     }
-                } catch (e: Throwable) {
-                    mainHandler.post { isSearchInProgress = false }
-                    Log.e("BlurWallpaper", "Erro ao buscar capa", e)
                 }
-            }
+            )
         }
-
 
         private fun releasePlayer() {
             exoPlayer?.release()
@@ -5774,22 +5143,6 @@ class BlurVideoWallpaperService : WallpaperService() {
             GLES20.glVertexAttribPointer(texHandle, 2, GLES20.GL_FLOAT, false, 16, vertexBuffer)
         }
 
-        private fun buildMetadataStaticLayout(
-            text: String,
-            paint: TextPaint,
-            widthPx: Int,
-            alignment: Layout.Alignment,
-            maxLines: Int
-        ): StaticLayout {
-            return StaticLayout.Builder.obtain(text, 0, text.length, paint, widthPx)
-                .setAlignment(alignment)
-                .setIncludePad(false)
-                .setMaxLines(maxLines)
-                .setEllipsize(TextUtils.TruncateAt.END)
-                .build()
-        }
-
-
         private fun readBoundFarFboPixels(): IntArray? {
             return try {
                 val buf = ByteBuffer.allocateDirect(farFboWidth * farFboHeight * 4).order(ByteOrder.nativeOrder())
@@ -5810,22 +5163,6 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
         }
 
-        private fun subsampleFarFboPixels(fullPixels: IntArray): IntArray {
-            val step = 3
-            val out = ArrayList<Int>(640)
-            var y = 0
-            while (y < farFboHeight) {
-                val rowOff = y * farFboWidth
-                var x = 0
-                while (x < farFboWidth) {
-                    out.add(fullPixels[rowOff + x])
-                    x += step
-                }
-                y += step
-            }
-            return IntArray(out.size) { out[it] }
-        }
-
         private fun sampleFromBoundFarFbo(
             sampleDynamicColor: Boolean,
             sampleVibrantHalo: Boolean,
@@ -5835,9 +5172,26 @@ class BlurVideoWallpaperService : WallpaperService() {
             effectiveHomeAlpha: Float
         ) {
             val fullPixels = readBoundFarFboPixels() ?: return
-            val subPixels = if (sampleDynamicColor || sampleVibrantHalo || sampleText3Colors || sampleOrbPalette) subsampleFarFboPixels(fullPixels) else null
-            if (sampleDynamicColor && subPixels != null) {
-                val extracted = ArtworkFetcher.extractReadableCoverAccentColorFromPixels(subPixels)
+            val homeBlend = if (sampleBgLuma) getHomeLyricsBlend(effectiveHomeAlpha) else 0f
+            val metaCenterFrac = if (sampleBgLuma) (resolveActiveMetadataVerticalPercent(homeBlend) / 100f) else 0.78f
+            val lyrCenterFrac = if (sampleBgLuma) (resolveActiveLyricsVerticalPercent(homeBlend) / 100f) else 0.76f
+            val dimFactor = (1f - (userCoverDim + computeNightDimmerFraction()).coerceIn(0f, 0.75f))
+
+            val sample = CoverPaletteExtractor.extractFarFboSample(
+                fullPixels = fullPixels,
+                fboWidth = farFboWidth,
+                fboHeight = farFboHeight,
+                sampleDynamicColor = sampleDynamicColor,
+                sampleVibrantHalo = sampleVibrantHalo,
+                sampleText3Colors = sampleText3Colors,
+                sampleOrbPalette = sampleOrbPalette,
+                sampleBgLuma = sampleBgLuma,
+                metaCenterFrac = metaCenterFrac,
+                lyricsCenterFrac = lyrCenterFrac,
+                dimFactor = dimFactor
+            )
+
+            sample.dynamicColor?.let { extracted ->
                 hasDynamicMetadataColorForCurrentTrack = true
                 if (displayMode == 2) {
                     hasVideoDynamicColorExtractedForCurrentTrack = true
@@ -5848,50 +5202,37 @@ class BlurVideoWallpaperService : WallpaperService() {
                     lyricsTextureDirty = true
                 }
             }
-            if (sampleVibrantHalo && subPixels != null) {
-                val extractedHalo = extractVibrantHaloColorFromPixels(subPixels)
+            sample.vibrantHaloColor?.let { extractedHalo ->
                 hasVibrantHaloColorForCurrentTrack = true
                 if (displayMode == 2) {
                     hasVideoVibrantHaloColorExtractedForCurrentTrack = true
                 }
                 if (currentVibrantHaloColor != extractedHalo) {
                     currentVibrantHaloColor = extractedHalo
-                    clearLyricsGlowCache()
+                    lyricsOverlayRenderer.clearCache()
                     if (userMetadataGlowMode != 0) metadataTextureDirty = true
                     if (userLyricsGlowMode != 0) lyricsTextureDirty = true
                 }
             }
-            if (sampleText3Colors && subPixels != null) {
-                currentText3Colors = extractText3ColorPaletteFromPixels(subPixels)
+            sample.text3Colors?.let { extractedText3 ->
+                currentText3Colors = extractedText3
                 hasText3ColorsForCurrentTrack = true
                 if (displayMode == 2) {
                     hasVideoText3ColorsExtractedForCurrentTrack = true
                 }
             }
-            if (sampleOrbPalette && subPixels != null) {
-                currentOrbColors = ArtworkFetcher.extractOrbPaletteFromPixels(subPixels)
+            sample.orbColors?.let { extractedOrbs ->
+                currentOrbColors = extractedOrbs
                 hasOrbPaletteForCurrentTrack = true
             }
-            if (sampleBgLuma) {
-                val homeBlend = getHomeLyricsBlend(effectiveHomeAlpha)
-                val metaCenterFrac = (resolveActiveMetadataVerticalPercent(homeBlend) / 100f).coerceIn(0.06f, 0.94f)
-                val lyrCenterFrac = (resolveActiveLyricsVerticalPercent(homeBlend) / 100f).coerceIn(0.06f, 0.94f)
-                val rawMetaLuma = ArtworkFetcher.computeVerticalBandLumaFromPixels(
-                    fullPixels, farFboWidth, farFboHeight, metaCenterFrac, halfBandFrac = 0.09f
-                )
-                val rawLyrLuma = ArtworkFetcher.computeVerticalBandLumaFromPixels(
-                    fullPixels, farFboWidth, farFboHeight, lyrCenterFrac, halfBandFrac = 0.10f
-                )
-                val dimFactor = (1f - (userCoverDim + computeNightDimmerFraction()).coerceIn(0f, 0.75f))
-                val adjMetaLuma = (rawMetaLuma * dimFactor).coerceIn(0f, 1f)
-                val adjLyrLuma = (rawLyrLuma * dimFactor).coerceIn(0f, 1f)
+            if (sampleBgLuma && sample.metadataBgLuma != null && sample.lyricsBgLuma != null) {
                 hasSampledBgLumaForCurrentTrack = true
-                if (abs(adjMetaLuma - currentMetadataBgLuma) >= 0.07f) {
-                    currentMetadataBgLuma = adjMetaLuma
+                if (abs(sample.metadataBgLuma - currentMetadataBgLuma) >= 0.07f) {
+                    currentMetadataBgLuma = sample.metadataBgLuma
                     metadataTextureDirty = true
                 }
-                if (abs(adjLyrLuma - currentLyricsBgLuma) >= 0.07f) {
-                    currentLyricsBgLuma = adjLyrLuma
+                if (abs(sample.lyricsBgLuma - currentLyricsBgLuma) >= 0.07f) {
+                    currentLyricsBgLuma = sample.lyricsBgLuma
                     lyricsTextureDirty = true
                 }
             }
@@ -5926,7 +5267,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                     hasVibrantHaloColorForCurrentTrack = true
                 }
                 if (haloChanged) {
-                    clearLyricsGlowCache()
+                    lyricsOverlayRenderer.clearCache()
                     if (userLyricsGlowMode != 0) lyricsTextureDirty = true
                 }
             }
@@ -5948,66 +5289,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             publishAodState()
         }
 
-        private fun resolveFontSpec(fontStyle: Int): Triple<Pair<Typeface, Typeface>, Float, Boolean> {
-            return when (fontStyle) {
-                1 -> Triple(
-                    Pair(
-                        Typeface.create("sans-serif-light", Typeface.NORMAL),
-                        Typeface.create("sans-serif-light", Typeface.NORMAL)
-                    ),
-                    0.03f,
-                    false
-                )
-                2 -> Triple(
-                    Pair(
-                        Typeface.create(Typeface.SERIF, Typeface.BOLD),
-                        Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-                    ),
-                    0.0f,
-                    false
-                )
-                3 -> Triple(
-                    Pair(
-                        Typeface.create(Typeface.SERIF, Typeface.ITALIC),
-                        Typeface.create(Typeface.SERIF, Typeface.ITALIC)
-                    ),
-                    0.0f,
-                    false
-                )
-                4 -> Triple(
-                    Pair(
-                        Typeface.create("sans-serif-condensed", Typeface.BOLD),
-                        Typeface.create("sans-serif-condensed", Typeface.NORMAL)
-                    ),
-                    0.0f,
-                    false
-                )
-                5 -> Triple(
-                    Pair(
-                        Typeface.create(Typeface.MONOSPACE, Typeface.BOLD),
-                        Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
-                    ),
-                    0.0f,
-                    false
-                )
-                6 -> Triple(
-                    Pair(
-                        Typeface.create("sans-serif-medium", Typeface.BOLD),
-                        Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    ),
-                    0.12f,
-                    true
-                )
-                else -> Triple(
-                    Pair(
-                        Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD),
-                        Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-                    ),
-                    0.0f,
-                    false
-                )
-            }
-        }
+
 
         private fun refreshMetadataTextureIfDirty() {
             renderMetadataBitmapToTexture()
@@ -6029,7 +5311,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             }
             metadataTextureDirty = false
 
-            val (typefaces, fontLetterSpacing, useUppercase) = resolveFontSpec(userMetadataFontStyle)
+            val (typefaces, fontLetterSpacing, useUppercase) = LyricsOverlayRenderer.resolveFontSpec(userMetadataFontStyle)
             val (titleTypeface, bodyTypeface) = typefaces
             val rawTitle = currentTrackTitle.trim()
             val rawArtist = currentTrackArtist.trim()
@@ -6132,9 +5414,9 @@ class BlurVideoWallpaperService : WallpaperService() {
 
                 val titleMaxLines = if (userMetadataWidthPercent <= 65) 3 else 2
                 val artistMaxLines = if (userMetadataWidthPercent <= 65) 2 else 1
-                val titleLayout = if (title.isNotEmpty()) buildMetadataStaticLayout(title, titlePaint, boxWidthPx, alignment, titleMaxLines) else null
-                val artistLayout = if (artist.isNotEmpty()) buildMetadataStaticLayout(artist, artistPaint, boxWidthPx, alignment, artistMaxLines) else null
-                val albumLayout = if (album.isNotEmpty()) buildMetadataStaticLayout(album, albumPaint, boxWidthPx, alignment, 1) else null
+                val titleLayout = if (title.isNotEmpty()) LyricsOverlayRenderer.buildStaticLayout(title, titlePaint, boxWidthPx, alignment, titleMaxLines) else null
+                val artistLayout = if (artist.isNotEmpty()) LyricsOverlayRenderer.buildStaticLayout(artist, artistPaint, boxWidthPx, alignment, artistMaxLines) else null
+                val albumLayout = if (album.isNotEmpty()) LyricsOverlayRenderer.buildStaticLayout(album, albumPaint, boxWidthPx, alignment, 1) else null
 
                 var contentH = 0
                 if (titleLayout != null) contentH += titleLayout.height
@@ -6196,7 +5478,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                         color = Color.argb(outerAlpha, haloR, haloG, haloB)
                         maskFilter = BlurMaskFilter(outerRadius, BlurMaskFilter.Blur.NORMAL)
                     }
-                    val outerLayout = buildMetadataStaticLayout(textStr, glowPaint, boxWidthPx, alignment, maxLines)
+                    val outerLayout = LyricsOverlayRenderer.buildStaticLayout(textStr, glowPaint, boxWidthPx, alignment, maxLines)
                     canvas.save()
                     canvas.translate(boxLeftPx.toFloat(), yPos)
                     // 1. Halo externo suave (sem empilhamento opaco)
@@ -6204,7 +5486,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                     // 2. Núcleo interno macio
                     glowPaint.color = Color.argb(coreAlpha, haloR, haloG, haloB)
                     glowPaint.maskFilter = BlurMaskFilter(coreRadius, BlurMaskFilter.Blur.NORMAL)
-                    val coreLayout = buildMetadataStaticLayout(textStr, glowPaint, boxWidthPx, alignment, maxLines)
+                    val coreLayout = LyricsOverlayRenderer.buildStaticLayout(textStr, glowPaint, boxWidthPx, alignment, maxLines)
                     coreLayout.draw(canvas)
                     canvas.restore()
                 }
@@ -6274,7 +5556,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             activeLyricLineIndex = -1
             activeSecondaryLyricLineIndex = -1
             lastRenderedLyricsPosMs = -1L
-            clearLyricsGlowCache()
+            lyricsOverlayRenderer.clearCache()
             hasLyricsTexture = false
             lyricsTextureDirty = false
             lyricsRenderedHeightPx = 0f
@@ -6674,7 +5956,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                 activeSecondaryLyricLineIndex = -1
             }
             lastRenderedLyricsPosMs = -1L
-            clearLyricsGlowCache()
+            lyricsOverlayRenderer.clearCache()
             lyricsTextureDirty = userShowSyncedLyrics && displayEntry.hasLyrics && displayEntry.lines.isNotEmpty()
             if (!lyricsTextureDirty) {
                 hasLyricsTexture = false
@@ -6719,7 +6001,7 @@ class BlurVideoWallpaperService : WallpaperService() {
                                 userLyricsRomanize
                             ) {
                                 currentLyricsLines = updatedEntry.lines
-                                clearLyricsGlowCache()
+                                lyricsOverlayRenderer.clearCache()
                                 lastRenderedLyricsPosMs = -1L
                                 publishAodState()
                                 if (userShowSyncedLyrics) {
@@ -6773,683 +6055,6 @@ class BlurVideoWallpaperService : WallpaperService() {
         }
 
         // --- Renderização da Textura de Letras (Canvas -> GL_TEXTURE9) ---
-
-        private fun clearLyricsGlowCache() {
-            for (entry in lyricsGlowCache.values) {
-                try {
-                    if (!entry.bitmap.isRecycled) entry.bitmap.recycle()
-                } catch (_: Throwable) {}
-            }
-            lyricsGlowCache.clear()
-            lyricsWaveLayoutCache.clear()
-        }
-
-        private fun getOrBuildLyricGlowEntry(
-            displayText: String,
-            boxWidthPx: Int,
-            alignment: Layout.Alignment,
-            maxLines: Int,
-            textSizePx: Float,
-            typeface: Typeface,
-            letterSpacing: Float,
-            haloColor: Int,
-            glowMode: Int,
-            density: Float,
-            isBgVocal: Boolean
-        ): LyricGlowCacheEntry? {
-            if (glowMode == 0 || displayText.isEmpty() || boxWidthPx <= 0) return null
-            val isMonoCover = isHaloColorMonochrome(haloColor)
-            val monoAtten = if (isMonoCover) 0.50f else 1.0f
-            val resolvedHalo = clampVibrantHaloColor(haloColor, glowMode)
-            val cacheKey = "$displayText|$boxWidthPx|${alignment.ordinal}|$maxLines|${textSizePx.toInt()}|$userLyricsFontStyle|$resolvedHalo|$glowMode|$isMonoCover|$isBgVocal"
-            val cached = lyricsGlowCache[cacheKey]
-            if (cached != null && !cached.bitmap.isRecycled) {
-                return cached
-            }
-            return try {
-                val strengthScale = if (isBgVocal) 0.78f else 1.0f
-                val (outerDp, coreDp, baseOuterA, baseCoreA) = when (glowMode) {
-                    1 -> floatArrayOf(9.0f, 3.6f, 118f, 105f)
-                    2 -> floatArrayOf(13.0f, 5.0f, 152f, 135f)
-                    else -> floatArrayOf(17.5f, 6.2f, 186f, 165f)
-                }
-                val outerRadius = (outerDp * density * strengthScale).coerceAtLeast(1f)
-                val coreRadius = (coreDp * density * strengthScale).coerceAtLeast(1f)
-                val outerAlpha = (baseOuterA * strengthScale * monoAtten).toInt().coerceIn(0, 225)
-                val coreAlpha = (baseCoreA * strengthScale * monoAtten).toInt().coerceIn(0, 210)
-                // Padding generoso (~1.95x o raio externo) para o blur esmaecer até zero sem nunca cortar em borda reta
-                val padX = (outerRadius * 1.95f).toInt().coerceIn((16f * density).toInt(), (64f * density).toInt())
-                val padY = (outerRadius * 1.95f).toInt().coerceIn((16f * density).toInt(), (64f * density).toInt())
-
-                val hr = Color.red(resolvedHalo)
-                val hg = Color.green(resolvedHalo)
-                val hb = Color.blue(resolvedHalo)
-
-                val glowPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-                    textSize = textSizePx
-                    this.typeface = typeface
-                    this.letterSpacing = letterSpacing
-                    color = Color.argb(outerAlpha, hr, hg, hb)
-                    maskFilter = BlurMaskFilter(outerRadius, BlurMaskFilter.Blur.NORMAL)
-                }
-                val outerLayout = buildMetadataStaticLayout(displayText, glowPaint, boxWidthPx, alignment, maxLines)
-                val bmpW = (boxWidthPx + padX * 2).coerceIn(16, 2048)
-                val bmpH = (outerLayout.height + padY * 2).coerceIn(16, 1280)
-                val glowBmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-                val glowCanvas = Canvas(glowBmp)
-
-                glowCanvas.save()
-                glowCanvas.translate(padX.toFloat(), padY.toFloat())
-                // 1. Halo externo suave (degradê orgânico sem platô opaco)
-                outerLayout.draw(glowCanvas)
-                // 2. Núcleo interno macio
-                glowPaint.color = Color.argb(coreAlpha, hr, hg, hb)
-                glowPaint.maskFilter = BlurMaskFilter(coreRadius, BlurMaskFilter.Blur.NORMAL)
-                val coreLayout = buildMetadataStaticLayout(displayText, glowPaint, boxWidthPx, alignment, maxLines)
-                coreLayout.draw(glowCanvas)
-                glowCanvas.restore()
-
-                while (lyricsGlowCache.size >= 6) {
-                    val oldestKey = lyricsGlowCache.entries.firstOrNull()?.key ?: break
-                    val removed = lyricsGlowCache.remove(oldestKey)
-                    if (removed != null && !removed.bitmap.isRecycled) {
-                        removed.bitmap.recycle()
-                    }
-                }
-                LyricGlowCacheEntry(cacheKey, glowBmp, padX, padY).also {
-                    lyricsGlowCache[cacheKey] = it
-                }
-            } catch (_: Throwable) {
-                null
-            }
-        }
-
-        private fun getOrBuildLyricWaveLayout(
-            displayText: String,
-            baseLayout: StaticLayout,
-            measurePaint: TextPaint,
-            words: List<LyricWord>,
-            boxWidthPx: Int,
-            alignment: Layout.Alignment,
-            maxLines: Int,
-            locale: Locale,
-            isBgVocal: Boolean
-        ): LyricWaveLayoutEntry {
-            val firstStart = words.firstOrNull()?.startMs ?: 0L
-            val lastEnd = words.lastOrNull()?.endMs ?: 0L
-            val cacheKey = "$displayText|$boxWidthPx|${alignment.ordinal}|$maxLines|${measurePaint.textSize.toInt()}|$userLyricsFontStyle|$firstStart|$lastEnd|$isBgVocal"
-            lyricsWaveLayoutCache[cacheKey]?.let { return it }
-
-            val textLen = displayText.length
-            val charSylId = IntArray(textLen) { -1 }
-            val sylStarts = ArrayList<Long>(words.size * 2 + 2)
-            val sylEnds = ArrayList<Long>(words.size * 2 + 2)
-
-            var cursorChar = 0
-            for (wi in words.indices) {
-                val word = words[wi]
-                val wStart = cursorChar.coerceAtMost(textLen)
-                val wEnd = (cursorChar + word.text.length).coerceAtMost(textLen)
-                if (word.syllables.isNotEmpty()) {
-                    for (syl in word.syllables) {
-                        val sStart = (wStart + syl.startChar).coerceIn(wStart, wEnd)
-                        val sEnd = (wStart + syl.endChar).coerceIn(sStart, wEnd)
-                        val sId = sylStarts.size
-                        sylStarts.add(syl.startMs)
-                        sylEnds.add(syl.endMs.coerceAtLeast(syl.startMs + 60L))
-                        for (c in sStart until sEnd) {
-                            charSylId[c] = sId
-                        }
-                    }
-                    // Garante cobertura caso algum caractere da palavra tenha ficado fora das subsílabas
-                    var fallbackWordSylId = -1
-                    for (c in wStart until wEnd) {
-                        if (charSylId[c] == -1) {
-                            if (fallbackWordSylId == -1) {
-                                fallbackWordSylId = sylStarts.size
-                                sylStarts.add(word.startMs)
-                                sylEnds.add(word.endMs.coerceAtLeast(word.startMs + 60L))
-                            }
-                            charSylId[c] = fallbackWordSylId
-                        }
-                    }
-                } else {
-                    val sId = sylStarts.size
-                    sylStarts.add(word.startMs)
-                    sylEnds.add(word.endMs.coerceAtLeast(word.startMs + 60L))
-                    for (c in wStart until wEnd) {
-                        charSylId[c] = sId
-                    }
-                }
-                cursorChar += word.text.length
-                if (wi < words.lastIndex) {
-                    if (cursorChar < textLen && charSylId[cursorChar] == -1) {
-                        charSylId[cursorChar] = (sylStarts.size - 1).coerceAtLeast(0)
-                    }
-                    cursorChar += 1
-                }
-            }
-            if (sylStarts.isNotEmpty()) {
-                var lastValidId = 0
-                for (c in 0 until textLen) {
-                    if (charSylId[c] >= 0) {
-                        lastValidId = charSylId[c]
-                    } else {
-                        charSylId[c] = lastValidId
-                    }
-                }
-            }
-
-            // Pré-segmenta grafemas com BreakIterator por linha visual do StaticLayout preservando kerning e acentos/emojis
-            val rawRowGlyphs = ArrayList<MutableList<Triple<Int, Int, Int>>>(baseLayout.lineCount)
-            val sylGlyphTotal = IntArray(sylStarts.size.coerceAtLeast(1))
-            val breakIter = BreakIterator.getCharacterInstance(locale)
-
-            for (row in 0 until baseLayout.lineCount) {
-                val rowStart = baseLayout.getLineStart(row)
-                val rowEnd = baseLayout.getLineEnd(row)
-                val rowText = displayText.substring(rowStart, rowEnd)
-                breakIter.setText(rowText)
-                val rowList = ArrayList<Triple<Int, Int, Int>>(rowText.length)
-                var start = breakIter.first()
-                var end = breakIter.next()
-                while (end != BreakIterator.DONE) {
-                    val seg = rowText.substring(start, end)
-                    if (seg.isNotBlank()) {
-                        val globalStart = (rowStart + start).coerceIn(0, (textLen - 1).coerceAtLeast(0))
-                        val sId = if (sylStarts.isNotEmpty()) charSylId[globalStart].coerceIn(0, sylStarts.lastIndex) else 0
-                        val idxInSyl = sylGlyphTotal[sId]
-                        sylGlyphTotal[sId] = idxInSyl + 1
-                        rowList.add(Triple(start, end, (sId shl 12) or (idxInSyl and 0xFFF)))
-                    }
-                    start = end
-                    end = breakIter.next()
-                }
-                rawRowGlyphs.add(rowList)
-            }
-
-            val fm = measurePaint.fontMetrics
-            val glyphs = ArrayList<LyricWaveGlyph>(textLen)
-            for (row in 0 until baseLayout.lineCount) {
-                val rowStart = baseLayout.getLineStart(row)
-                val rowEnd = baseLayout.getLineEnd(row)
-                val rowText = displayText.substring(rowStart, rowEnd)
-                val lineLeft = baseLayout.getLineLeft(row)
-                val baselineY = baseLayout.getLineBaseline(row).toFloat()
-                val lineTop = baseLayout.getLineTop(row).toFloat()
-                val lineBottom = baseLayout.getLineBottom(row).toFloat()
-                val pivotY = baselineY + (fm.ascent + fm.descent) * 0.42f
-                val isRtl = baseLayout.getParagraphDirection(row) < 0
-                val rowList = rawRowGlyphs[row]
-
-                for (gi in rowList.indices) {
-                    val (localStart, localEnd, packedSyl) = rowList[gi]
-                    val sId = (packedSyl ushr 12).coerceIn(0, (sylStarts.size - 1).coerceAtLeast(0))
-                    val idxInSyl = packedSyl and 0xFFF
-                    val glyphStr = rowText.substring(localStart, localEnd)
-
-                    val charX: Float
-                    val advance: Float
-                    if (!isRtl) {
-                        val prefixW = if (localStart > 0) measurePaint.measureText(rowText, 0, localStart) else 0f
-                        val nextPrefixW = measurePaint.measureText(rowText, 0, localEnd)
-                        charX = lineLeft + prefixW
-                        advance = (nextPrefixW - prefixW).coerceAtLeast(measurePaint.measureText(glyphStr))
-                    } else {
-                        val gStart = (rowStart + localStart).coerceIn(0, textLen)
-                        val gEnd = (rowStart + localEnd).coerceIn(gStart, textLen)
-                        val x0 = baseLayout.getPrimaryHorizontal(gStart)
-                        val x1 = if (gEnd < rowEnd) baseLayout.getPrimaryHorizontal(gEnd) else baseLayout.getLineLeft(row)
-                        charX = min(x0, x1)
-                        advance = abs(x1 - x0).coerceAtLeast(measurePaint.measureText(glyphStr))
-                    }
-
-                    val sylStartMs = sylStarts.getOrElse(sId) { 0L }
-                    val sylEndMs = sylEnds.getOrElse(sId) { sylStartMs + 180L }
-                    val sylDurMs = (sylEndMs - sylStartMs).coerceAtLeast(60L)
-                    val charsInSyl = sylGlyphTotal.getOrElse(sId) { 1 }.coerceAtLeast(1)
-                    val staggerMs = if (charsInSyl > 1) {
-                        min(28f, (sylDurMs * 0.56f) / (charsInSyl - 1).toFloat())
-                    } else {
-                        0f
-                    }
-                    val charStartMs = sylStartMs + (idxInSyl * staggerMs).toLong()
-                    val animDurMs = (sylDurMs * 0.72f).toLong().coerceIn(130L, 230L)
-
-                    glyphs.add(
-                        LyricWaveGlyph(
-                            row = row,
-                            text = glyphStr,
-                            x = charX,
-                            advance = advance,
-                            baselineY = baselineY,
-                            lineTop = lineTop,
-                            lineBottom = lineBottom,
-                            pivotX = charX + advance * 0.5f,
-                            pivotY = pivotY,
-                            startMs = charStartMs,
-                            animDurMs = animDurMs,
-                            isFirstInRow = (gi == 0),
-                            isLastInRow = (gi == rowList.lastIndex)
-                        )
-                    )
-                }
-            }
-
-            while (lyricsWaveLayoutCache.size >= 8) {
-                val oldestKey = lyricsWaveLayoutCache.entries.firstOrNull()?.key ?: break
-                lyricsWaveLayoutCache.remove(oldestKey)
-            }
-            return LyricWaveLayoutEntry(
-                key = cacheKey,
-                glyphs = glyphs,
-                lineCount = baseLayout.lineCount,
-                layoutHeight = baseLayout.height
-            ).also {
-                lyricsWaveLayoutCache[cacheKey] = it
-            }
-        }
-
-        private fun evaluateZoomWaveCurve(uRaw: Float, fontSizePx: Float): Triple<Float, Float, Float> {
-            val u = uRaw.coerceIn(0f, 1f)
-            // 1. Opacidade: sobe suavemente de 0.32 (próximas palavras) -> 1.0 (cantada)
-            val aLin = (u / 0.54f).coerceIn(0f, 1f)
-            val alphaEase = aLin * aLin * (3f - 2f * aLin)
-            val alphaFrac = 0.32f + 0.68f * alphaEase
-            // 2. Escala (pop suave): 0.90 -> 1.10 -> 1.0
-            val scale = if (u < 0.52f) {
-                val p = (u / 0.52f).coerceIn(0f, 1f)
-                val inv = 1f - p
-                val easeOut = 1f - inv * inv * inv
-                0.90f + (1.10f - 0.90f) * easeOut
-            } else {
-                val p = ((u - 0.52f) / 0.48f).coerceIn(0f, 1f)
-                val settle = p * p * (3f - 2f * p)
-                1.10f + (1.00f - 1.10f) * settle
-            }
-            // 3. Leve elevação vertical (+5.5% da altura da fonte -> 0)
-            val invY = 1f - u
-            val offsetY = (invY * invY * invY) * (fontSizePx * 0.055f)
-            return Triple(alphaFrac, scale, offsetY)
-        }
-
-        private fun drawSoftRevealedGlowRow(
-            canvas: Canvas,
-            glowEntry: LyricGlowCacheEntry,
-            boxWidthPx: Int,
-            layoutHeight: Int,
-            rowTop: Float,
-            rowBot: Float,
-            isFirstRow: Boolean,
-            isLastRow: Boolean,
-            nextRowAlsoSung: Boolean,
-            fullRow: Boolean,
-            splitX: Float,
-            isRtl: Boolean,
-            featherPx: Float,
-            glowAlpha: Int
-        ) {
-            val padX = glowEntry.padX.toFloat()
-            val padY = glowEntry.padY.toFloat()
-            val glowLeft = -padX
-            val glowRight = boxWidthPx.toFloat() + padX
-            val clipTop = if (isFirstRow) -padY else rowTop
-            val softBottomExtend = if (!isLastRow && !nextRowAlsoSung) padY * 0.65f else 0f
-            val clipBot = if (isLastRow) (layoutHeight.toFloat() + padY) else (rowBot + softBottomExtend)
-
-            lyricsGlowBlitPaint.alpha = glowAlpha.coerceIn(0, 255)
-            val needsHorizontalFade = !fullRow
-            val needsVerticalFade = (!isLastRow && !nextRowAlsoSung && softBottomExtend > 1f)
-
-            if (!needsHorizontalFade && !needsVerticalFade) {
-                canvas.save()
-                canvas.clipRect(glowLeft, clipTop, glowRight, clipBot)
-                canvas.drawBitmap(glowEntry.bitmap, -padX, -padY, lyricsGlowBlitPaint)
-                canvas.restore()
-                return
-            }
-
-            val layerId = canvas.saveLayer(glowLeft, clipTop, glowRight, clipBot, null)
-            canvas.drawBitmap(glowEntry.bitmap, -padX, -padY, lyricsGlowBlitPaint)
-            if (needsHorizontalFade) {
-                val glowFeather = max(featherPx * 1.55f, padX * 0.85f).coerceAtLeast(14f)
-                lyricsGlowRevealMaskPaint.shader = if (!isRtl) {
-                    LinearGradient(
-                        splitX - glowFeather * 0.70f,
-                        0f,
-                        splitX + glowFeather * 0.55f,
-                        0f,
-                        Color.BLACK,
-                        Color.TRANSPARENT,
-                        Shader.TileMode.CLAMP
-                    )
-                } else {
-                    LinearGradient(
-                        splitX + glowFeather * 0.70f,
-                        0f,
-                        splitX - glowFeather * 0.55f,
-                        0f,
-                        Color.BLACK,
-                        Color.TRANSPARENT,
-                        Shader.TileMode.CLAMP
-                    )
-                }
-                canvas.drawRect(glowLeft, clipTop, glowRight, clipBot, lyricsGlowRevealMaskPaint)
-                lyricsGlowRevealMaskPaint.shader = null
-            }
-            if (needsVerticalFade) {
-                lyricsGlowRevealMaskPaint.shader = LinearGradient(
-                    0f,
-                    rowBot - 4f,
-                    0f,
-                    clipBot,
-                    Color.BLACK,
-                    Color.TRANSPARENT,
-                    Shader.TileMode.CLAMP
-                )
-                canvas.drawRect(glowLeft, clipTop, glowRight, clipBot, lyricsGlowRevealMaskPaint)
-                lyricsGlowRevealMaskPaint.shader = null
-            }
-            canvas.restoreToCount(layerId)
-        }
-
-        private fun drawZoomWaveTextLayout(
-            canvas: Canvas,
-            waveEntry: LyricWaveLayoutEntry,
-            baseLayout: StaticLayout,
-            basePaint: TextPaint,
-            posMs: Long,
-            boxWidthPx: Int,
-            fullColor: Int,
-            featherPx: Float,
-            shadowRadius: Float,
-            shadowDy: Float,
-            shadowAlpha: Int,
-            glowEntry: LyricGlowCacheEntry?,
-            glowAlpha: Int
-        ) {
-            val glyphs = waveEntry.glyphs
-            if (glyphs.isEmpty()) return
-
-            val baseFullAlpha = Color.alpha(fullColor)
-            val baseR = Color.red(fullColor)
-            val baseG = Color.green(fullColor)
-            val baseB = Color.blue(fullColor)
-            val futureR = 216
-            val futureG = 220
-            val futureB = 228
-            val futureAlpha = (baseFullAlpha * 0.32f).toInt().coerceIn(0, 92)
-            val futureShadowAlpha = (shadowAlpha * 0.45f).toInt().coerceIn(0, 120)
-            val fontSizePx = basePaint.textSize
-
-            // 1. Halo colorido pré-renderizado em cache revelado continuamente por degradê suave (zero recortes quadrados!)
-            if (glowEntry != null && !glowEntry.bitmap.isRecycled && glowAlpha > 2) {
-                val lineCount = waveEntry.lineCount.coerceAtLeast(1)
-                val rowHasStarted = BooleanArray(lineCount)
-                val rowAllDone = BooleanArray(lineCount) { true }
-                val rowFrontierX = FloatArray(lineCount)
-                val rowTopArr = FloatArray(lineCount)
-                val rowBotArr = FloatArray(lineCount)
-                val rowSeen = BooleanArray(lineCount)
-
-                for (g in glyphs) {
-                    val r = g.row.coerceIn(0, lineCount - 1)
-                    if (!rowSeen[r]) {
-                        rowSeen[r] = true
-                        rowTopArr[r] = g.lineTop
-                        rowBotArr[r] = g.lineBottom
-                        val isRtlRow = r < baseLayout.lineCount && baseLayout.getParagraphDirection(r) < 0
-                        rowFrontierX[r] = if (isRtlRow) (boxWidthPx.toFloat() + glowEntry.padX.toFloat()) else -glowEntry.padX.toFloat()
-                    }
-                    val elapsed = posMs - g.startMs
-                    if (elapsed > 0L) {
-                        rowHasStarted[r] = true
-                        val u = (elapsed.toFloat() / g.animDurMs.toFloat()).coerceIn(0f, 1f)
-                        val smoothU = u * u * (3f - 2f * u)
-                        val isRtlRow = r < baseLayout.lineCount && baseLayout.getParagraphDirection(r) < 0
-                        if (!isRtlRow) {
-                            val gxEnd = g.x + g.advance * smoothU
-                            if (gxEnd > rowFrontierX[r]) rowFrontierX[r] = gxEnd
-                        } else {
-                            val gxStart = g.x + g.advance * (1f - smoothU)
-                            if (gxStart < rowFrontierX[r]) rowFrontierX[r] = gxStart
-                        }
-                        if (elapsed < g.animDurMs) {
-                            rowAllDone[r] = false
-                        }
-                    } else {
-                        rowAllDone[r] = false
-                    }
-                }
-
-                for (r in 0 until lineCount) {
-                    if (!rowSeen[r] || !rowHasStarted[r]) break
-                    val isRtlRow = r < baseLayout.lineCount && baseLayout.getParagraphDirection(r) < 0
-                    val nextRowSung = (r + 1 < lineCount) && rowHasStarted[r + 1]
-                    drawSoftRevealedGlowRow(
-                        canvas = canvas,
-                        glowEntry = glowEntry,
-                        boxWidthPx = boxWidthPx,
-                        layoutHeight = waveEntry.layoutHeight,
-                        rowTop = rowTopArr[r],
-                        rowBot = rowBotArr[r],
-                        isFirstRow = (r == 0),
-                        isLastRow = (r == lineCount - 1),
-                        nextRowAlsoSung = nextRowSung,
-                        fullRow = rowAllDone[r],
-                        splitX = rowFrontierX[r],
-                        isRtl = isRtlRow,
-                        featherPx = featherPx,
-                        glowAlpha = glowAlpha
-                    )
-                }
-            }
-
-            // 2. Caracteres nítidos por cima: futuras palavras em cinza translúcido (~32%) e escala reduzida (0.90x)
-            val glyphPaint = TextPaint(basePaint).apply {
-                shader = null
-                color = Color.argb(baseFullAlpha, baseR, baseG, baseB)
-            }
-
-            for (g in glyphs) {
-                val elapsed = posMs - g.startMs
-                if (elapsed < 0L) {
-                    // Próximas palavras ainda não cantadas: cinza suave (~32%) e 0.90x de escala na posição fixa
-                    glyphPaint.color = Color.argb(futureAlpha, futureR, futureG, futureB)
-                    glyphPaint.setShadowLayer(shadowRadius, 0f, shadowDy, Color.argb(futureShadowAlpha, 0, 0, 0))
-                    canvas.save()
-                    canvas.scale(0.90f, 0.90f, g.pivotX, g.pivotY)
-                    canvas.drawText(g.text, g.x, g.baselineY, glyphPaint)
-                    canvas.restore()
-                } else if (elapsed >= g.animDurMs) {
-                    glyphPaint.color = Color.argb(baseFullAlpha, baseR, baseG, baseB)
-                    glyphPaint.setShadowLayer(shadowRadius, 0f, shadowDy, Color.argb(shadowAlpha, 0, 0, 0))
-                    canvas.drawText(g.text, g.x, g.baselineY, glyphPaint)
-                } else {
-                    val u = (elapsed.toFloat() / g.animDurMs.toFloat()).coerceIn(0f, 1f)
-                    val (alphaFrac, scale, offsetY) = evaluateZoomWaveCurve(u, fontSizePx)
-                    val colorBlend = ((alphaFrac - 0.32f) / 0.68f).coerceIn(0f, 1f)
-                    val gr = (futureR + (baseR - futureR) * colorBlend).toInt().coerceIn(0, 255)
-                    val gg = (futureG + (baseG - futureG) * colorBlend).toInt().coerceIn(0, 255)
-                    val gb = (futureB + (baseB - futureB) * colorBlend).toInt().coerceIn(0, 255)
-                    val gAlpha = (baseFullAlpha * alphaFrac).toInt().coerceIn(0, 255)
-                    val gShadowAlpha = (futureShadowAlpha + (shadowAlpha - futureShadowAlpha) * colorBlend).toInt().coerceIn(0, 255)
-                    glyphPaint.color = Color.argb(gAlpha, gr, gg, gb)
-                    glyphPaint.setShadowLayer(shadowRadius, 0f, shadowDy, Color.argb(gShadowAlpha, 0, 0, 0))
-                    canvas.save()
-                    canvas.translate(0f, offsetY)
-                    canvas.scale(scale, scale, g.pivotX, g.pivotY)
-                    canvas.drawText(g.text, g.x, g.baselineY, glyphPaint)
-                    canvas.restore()
-                }
-            }
-        }
-
-        private fun drawKaraokeTextLayout(
-            canvas: Canvas,
-            displayText: String,
-            baseLayout: StaticLayout,
-            basePaint: TextPaint,
-            words: List<LyricWord>,
-            posMs: Long,
-            boxWidthPx: Int,
-            boxLeftPx: Int,
-            sideMarginPx: Int,
-            alignment: Layout.Alignment,
-            maxLines: Int,
-            fullColor: Int,
-            transparentColor: Int,
-            featherPx: Float,
-            shadowRadius: Float,
-            shadowDy: Float,
-            shadowAlpha: Int,
-            useExtraHalo: Boolean,
-            glowEntry: LyricGlowCacheEntry?,
-            glowAlpha: Int
-        ) {
-            var totalSungChars = 0f
-            if (words.isNotEmpty() && displayText.isNotEmpty()) {
-                var cursorChar = 0
-                for (wi in words.indices) {
-                    val word = words[wi]
-                    val wordLen = word.text.length
-                    if (posMs >= word.endMs) {
-                        cursorChar += wordLen
-                        totalSungChars = cursorChar.toFloat()
-                        if (wi < words.lastIndex) {
-                            cursorChar += 1
-                            totalSungChars = cursorChar.toFloat()
-                        }
-                    } else if (posMs > word.startMs) {
-                        totalSungChars = cursorChar.toFloat() + word.charsSungAt(posMs)
-                        break
-                    } else {
-                        totalSungChars = cursorChar.toFloat()
-                        break
-                    }
-                }
-            }
-            val clampedSung = totalSungChars.coerceIn(0f, displayText.length.toFloat())
-
-            // 1. Halo colorido pré-renderizado em cache (atrás do texto, revelado suavemente junto com o sweep)
-            if (glowEntry != null && !glowEntry.bitmap.isRecycled && clampedSung > 0.001f && glowAlpha > 2) {
-                val lastRow = baseLayout.lineCount - 1
-                for (row in 0 until baseLayout.lineCount) {
-                    val rowStart = baseLayout.getLineStart(row)
-                    val rowEnd = baseLayout.getLineEnd(row)
-                    if (clampedSung <= rowStart.toFloat()) break
-                    val fullRow = clampedSung >= rowEnd.toFloat()
-                    val nextRowSung = (row + 1 < baseLayout.lineCount) && (clampedSung > baseLayout.getLineStart(row + 1).toFloat())
-                    val isRtl = baseLayout.getParagraphDirection(row) < 0
-                    val splitX = if (fullRow) {
-                        0f
-                    } else {
-                        val wholeIdx = clampedSung.toInt().coerceIn(rowStart, (rowEnd - 1).coerceAtLeast(rowStart))
-                        val frac = (clampedSung - wholeIdx.toFloat()).coerceIn(0f, 1f)
-                        val x0 = baseLayout.getPrimaryHorizontal(wholeIdx)
-                        val nextIdx = (wholeIdx + 1).coerceAtMost(displayText.length)
-                        val x1 = if (nextIdx < rowEnd) {
-                            baseLayout.getPrimaryHorizontal(nextIdx)
-                        } else {
-                            baseLayout.getLineRight(row)
-                        }
-                        x0 + (x1 - x0) * frac
-                    }
-                    drawSoftRevealedGlowRow(
-                        canvas = canvas,
-                        glowEntry = glowEntry,
-                        boxWidthPx = boxWidthPx,
-                        layoutHeight = baseLayout.height,
-                        rowTop = baseLayout.getLineTop(row).toFloat(),
-                        rowBot = baseLayout.getLineBottom(row).toFloat(),
-                        isFirstRow = (row == 0),
-                        isLastRow = (row == lastRow),
-                        nextRowAlsoSung = nextRowSung,
-                        fullRow = fullRow,
-                        splitX = splitX,
-                        isRtl = isRtl,
-                        featherPx = featherPx,
-                        glowAlpha = glowAlpha
-                    )
-                    if (!fullRow) break
-                }
-            }
-
-            // 2. Sílabas futuras / base translúcida com micro-sombra escura sutil
-            if (useExtraHalo) {
-                baseLayout.draw(canvas)
-            }
-            baseLayout.draw(canvas)
-
-            if (words.isEmpty() || displayText.isEmpty() || clampedSung <= 0.001f) return
-
-            // 3. Sílabas cantadas nítidas por cima (com micro-sombra escura sutil quando o halo colorido estiver ativo)
-            val sungPaint = TextPaint(basePaint).apply {
-                color = fullColor
-                if (glowEntry != null) {
-                    clearShadowLayer()
-                } else {
-                    setShadowLayer(shadowRadius, 0f, shadowDy, Color.argb(shadowAlpha, 0, 0, 0))
-                }
-            }
-
-            for (row in 0 until baseLayout.lineCount) {
-                val rowStart = baseLayout.getLineStart(row)
-                val rowEnd = baseLayout.getLineEnd(row)
-                if (clampedSung <= rowStart.toFloat()) break
-
-                val rowTop = baseLayout.getLineTop(row).toFloat() - 4f
-                val rowBot = baseLayout.getLineBottom(row).toFloat() + 4f
-
-                if (clampedSung >= rowEnd.toFloat()) {
-                    sungPaint.shader = null
-                    val fullRowLayout = buildMetadataStaticLayout(displayText, sungPaint, boxWidthPx, alignment, maxLines)
-                    canvas.save()
-                    canvas.clipRect((-boxLeftPx).toFloat(), rowTop, (boxWidthPx + sideMarginPx).toFloat(), rowBot)
-                    fullRowLayout.draw(canvas)
-                    canvas.restore()
-                } else {
-                    val wholeIdx = clampedSung.toInt().coerceIn(rowStart, (rowEnd - 1).coerceAtLeast(rowStart))
-                    val frac = (clampedSung - wholeIdx.toFloat()).coerceIn(0f, 1f)
-                    val x0 = baseLayout.getPrimaryHorizontal(wholeIdx)
-                    val nextIdx = (wholeIdx + 1).coerceAtMost(displayText.length)
-                    val x1 = if (nextIdx < rowEnd) {
-                        baseLayout.getPrimaryHorizontal(nextIdx)
-                    } else {
-                        baseLayout.getLineRight(row)
-                    }
-                    val splitX = x0 + (x1 - x0) * frac
-                    val isRtl = baseLayout.getParagraphDirection(row) < 0
-                    sungPaint.shader = if (!isRtl) {
-                        LinearGradient(
-                            splitX - featherPx,
-                            0f,
-                            splitX + featherPx * 0.35f,
-                            0f,
-                            fullColor,
-                            transparentColor,
-                            Shader.TileMode.CLAMP
-                        )
-                    } else {
-                        LinearGradient(
-                            splitX + featherPx,
-                            0f,
-                            splitX - featherPx * 0.35f,
-                            0f,
-                            fullColor,
-                            transparentColor,
-                            Shader.TileMode.CLAMP
-                        )
-                    }
-                    val sweepLayout = buildMetadataStaticLayout(displayText, sungPaint, boxWidthPx, alignment, maxLines)
-                    canvas.save()
-                    canvas.clipRect((-boxLeftPx).toFloat(), rowTop, (boxWidthPx + sideMarginPx).toFloat(), rowBot)
-                    sweepLayout.draw(canvas)
-                    canvas.restore()
-                    break
-                }
-            }
-        }
 
         private fun refreshLyricsTextureIfDirty() {
             if (lyricsTextureId == 0) {
@@ -7507,444 +6112,44 @@ class BlurVideoWallpaperService : WallpaperService() {
             lyricsTextureDirty = false
             lastRenderedLyricsPosMs = posMs
 
-            try {
-                val (typefaces, fontLetterSpacing, useUppercase) = resolveFontSpec(userLyricsFontStyle)
-                val (activeTypeface, secondaryTypeface) = typefaces
-                val locale = Locale.getDefault()
-
-                val texScale = targetW.toFloat() / surfaceWidth.coerceAtLeast(1).toFloat()
-                val dm = resources.displayMetrics
-                val density = dm.density * texScale
-                val scale = userLyricsTextSizePercent / 100f
-                val activeSp = 18.5f * scale
-                val secondarySp = activeSp * 0.82f
-                val bgSp = activeSp * 0.78f
-                val minLyrMarginDp = when (userLyricsGlowMode) {
-                    3 -> 32f
-                    2 -> 28f
-                    else -> 24f
-                }
-                val sideMarginPx = (minLyrMarginDp * density).toInt().coerceAtLeast(8)
-                val availWidthPx = (targetW - sideMarginPx * 2).coerceAtLeast(64)
-                val boxWidthPx = (availWidthPx * (userLyricsWidthPercent / 100f)).toInt().coerceAtLeast(64)
-                val padVPx = (10f * density).toInt().coerceAtLeast(4)
-                val lineGapPx = (6f * density).toInt().coerceAtLeast(3)
-                val bgGapPx = (3f * density).toInt().coerceAtLeast(2)
-
-                // Se houver 2 linhas ativas simultâneas, não duplica o verso anterior
-                val hasDualActive = activeIndices.size == 2
-                val firstActiveIdx = activeIndices.firstOrNull() ?: effectiveIdx
-                val lastActiveIdx = activeIndices.lastOrNull() ?: effectiveIdx
-                val prevLine = if (!hasDualActive && userLyricsLayoutLines == 3 && firstActiveIdx - 1 in lines.indices) {
-                    lines[firstActiveIdx - 1]
-                } else null
-                val nextLine = if (userLyricsLayoutLines >= 2) {
-                    val nextIdx = if (effectiveIdx < 0) 0 else lastActiveIdx + 1
-                    if (nextIdx in lines.indices) lines[nextIdx] else null
-                } else null
-
-                // Inversão de dueto (isOppositeVoice): só inverte de lado quando largura >= 85%
-                val allowOppositeFlip = (userLyricsWidthPercent >= 85)
-                fun resolveAlignmentForVoice(isOppositeVoice: Boolean): Layout.Alignment {
-                    return when {
-                        allowOppositeFlip && isOppositeVoice && userLyricsAlignment == 0 -> Layout.Alignment.ALIGN_OPPOSITE
-                        allowOppositeFlip && isOppositeVoice && userLyricsAlignment == 2 -> Layout.Alignment.ALIGN_NORMAL
-                        userLyricsAlignment == 0 -> Layout.Alignment.ALIGN_NORMAL
-                        userLyricsAlignment == 2 -> Layout.Alignment.ALIGN_OPPOSITE
-                        else -> Layout.Alignment.ALIGN_CENTER
-                    }
-                }
-                fun resolveBoxLeft(al: Layout.Alignment): Int {
-                    return when (al) {
-                        Layout.Alignment.ALIGN_NORMAL -> sideMarginPx
-                        Layout.Alignment.ALIGN_OPPOSITE -> targetW - sideMarginPx - boxWidthPx
-                        else -> sideMarginPx + (availWidthPx - boxWidthPx) / 2
-                    }
-                }
-
-                val activeMaxLines = if (userLyricsWidthPercent <= 70) 3 else 2
-                val secondaryMaxLines = if (userLyricsWidthPercent <= 70 && userLyricsLayoutLines <= 2) 2 else 1
-
-                // Cor do texto nas letras: branco padrão ou branco puro para o gradiente animado no shader GPU
-                val baseAccentColor = Color.WHITE
-                val baseR = Color.red(baseAccentColor)
-                val baseG = Color.green(baseAccentColor)
-                val baseB = Color.blue(baseAccentColor)
-
-                val bgLuma = currentLyricsBgLuma.coerceIn(0f, 1f)
-                val brightBoost = ((bgLuma - 0.42f) / 0.34f).coerceIn(0f, 1f)
-                val useExtraHalo = brightBoost > 0.25f
-
-                val activeAlpha = if (!isTransitioning) {
-                    255
-                } else if (isAnyKaraokeFrame) {
-                    (210f + 45f * transEase).toInt().coerceIn(0, 255)
-                } else {
-                    (120f + 135f * transEase).toInt().coerceIn(0, 255)
-                }
-                val karaokeUnsungAlpha = if (!isTransitioning) {
-                    90
-                } else {
-                    (74f + 16f * transEase).toInt().coerceIn(0, 255)
-                }
-                val prevAlpha = if (!isTransitioning) {
-                    90
-                } else if (lyricsSlideDirection >= 0f) {
-                    (210f - 120f * transEase).toInt().coerceIn(0, 255)
-                } else {
-                    (90f * transEase).toInt().coerceIn(0, 255)
-                }
-                val nextAlpha = if (!isTransitioning) {
-                    115
-                } else if (lyricsSlideDirection >= 0f) {
-                    (115f * transEase).toInt().coerceIn(0, 255)
-                } else {
-                    (210f - 95f * transEase).toInt().coerceIn(0, 255)
-                }
-                val bgActiveAlpha = (activeAlpha * 0.74f).toInt().coerceIn(0, 255)
-                val bgUnsungAlpha = (karaokeUnsungAlpha * 0.82f).toInt().coerceIn(0, 255)
-
-                val fullColor = Color.argb(activeAlpha, baseR, baseG, baseB)
-                val karaokeUnsungColor = Color.argb(karaokeUnsungAlpha, baseR, baseG, baseB)
-                val bgFullColor = Color.argb(bgActiveAlpha, baseR, baseG, baseB)
-                val bgUnsungColor = Color.argb(bgUnsungAlpha, baseR, baseG, baseB)
-                val transparentColor = Color.argb(0, baseR, baseG, baseB)
-                val nextColor = Color.argb(nextAlpha, baseR, baseG, baseB)
-                val prevColor = Color.argb(prevAlpha, baseR, baseG, baseB)
-
-                val activeSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, activeSp, dm) * texScale
-                val secondarySizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, secondarySp, dm) * texScale
-                val bgSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, bgSp, dm) * texScale
-
-                val prevShadowAlpha = ((150f + 50f * brightBoost) * (prevAlpha / 90f).coerceIn(0f, 1.3f)).toInt().coerceIn(0, 225)
-                val nextShadowAlpha = ((160f + 50f * brightBoost) * (nextAlpha / 115f).coerceIn(0f, 1.25f)).toInt().coerceIn(0, 225)
-                val activeShadowAlpha = ((195f + 55f * brightBoost) * (activeAlpha / 255f).coerceIn(0.45f, 1f)).toInt().coerceIn(0, 250)
-                val bgShadowAlpha = ((165f + 55f * brightBoost) * (bgActiveAlpha / 200f).coerceIn(0.45f, 1f)).toInt().coerceIn(0, 230)
-
-                val hasLyricsColorGlow = (userLyricsGlowMode != 0)
-                // Micro-sombra escura super justa (1.2-2.0 px) quando o halo colorido está ativo
-                val activeShadowRadius = if (hasLyricsColorGlow) (1.4f + 0.6f * brightBoost) else (5.0f + 4.5f * brightBoost) * density
-                val activeShadowDy = if (hasLyricsColorGlow) 0.9f else (1.6f + 0.6f * brightBoost) * density
-                val secShadowRadius = (3.5f + 3.5f * brightBoost) * density
-                val secShadowDy = (1.2f + 0.5f * brightBoost) * density
-                val bgShadowRadius = if (hasLyricsColorGlow) (1.2f + 0.5f * brightBoost) else (3.8f + 3.5f * brightBoost) * density
-                val bgShadowDy = if (hasLyricsColorGlow) 0.8f else (1.2f + 0.5f * brightBoost) * density
-
-                val prevPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-                    color = prevColor
-                    textSize = secondarySizePx
-                    typeface = secondaryTypeface
-                    letterSpacing = fontLetterSpacing
-                    setShadowLayer(secShadowRadius, 0f, secShadowDy, Color.argb(prevShadowAlpha, 0, 0, 0))
-                }
-                val nextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-                    color = nextColor
-                    textSize = secondarySizePx
-                    typeface = secondaryTypeface
-                    letterSpacing = fontLetterSpacing
-                    setShadowLayer(secShadowRadius, 0f, secShadowDy, Color.argb(nextShadowAlpha, 0, 0, 0))
-                }
-
-                fun fmtText(raw: String): String = if (useUppercase) raw.uppercase(locale) else raw
-
-                val prevAlignment = resolveAlignmentForVoice(prevLine?.isOppositeVoice == true)
-                val nextAlignment = resolveAlignmentForVoice(nextLine?.isOppositeVoice == true)
-                val prevLayout = prevLine?.text?.takeIf { it.isNotBlank() }?.let {
-                    buildMetadataStaticLayout(fmtText(it), prevPaint, boxWidthPx, prevAlignment, secondaryMaxLines)
-                }
-                val nextLayout = nextLine?.text?.takeIf { it.isNotBlank() }?.let {
-                    buildMetadataStaticLayout(fmtText(it), nextPaint, boxWidthPx, nextAlignment, secondaryMaxLines)
-                }
-
-                // Pré-monta layouts das 1 ou 2 linhas ativas + seus backing vocals (x-bg)
-                val preparedActiveLines = ArrayList<Triple<LyricLine, StaticLayout, Pair<TextPaint, Layout.Alignment>>>(2)
-                val preparedActiveTexts = ArrayList<String>(2)
-                val preparedActiveKaraoke = ArrayList<Boolean>(2)
-                val preparedBgsPerLine = ArrayList<List<Pair<LyricBackgroundVocal, Triple<String, StaticLayout, TextPaint>>>>(2)
-
-                val karaokeTailMs = getKaraokeTailWindowMs()
-                for (aIdx in activeIndices) {
-                    val line = lines[aIdx]
-                    val dispText = fmtText(line.text).takeIf { it.isNotBlank() } ?: continue
-                    val lineKaraoke = allowKaraoke && line.isWordSynced && posMs in line.timeMs..(line.endMs + karaokeTailMs)
-                    val lineAlignment = resolveAlignmentForVoice(line.isOppositeVoice)
-                    val linePaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-                        color = if (lineKaraoke) karaokeUnsungColor else fullColor
-                        textSize = activeSizePx
-                        typeface = activeTypeface
-                        letterSpacing = fontLetterSpacing
-                        setShadowLayer(activeShadowRadius, 0f, activeShadowDy, Color.argb(activeShadowAlpha, 0, 0, 0))
-                    }
-                    val lineLayout = buildMetadataStaticLayout(dispText, linePaint, boxWidthPx, lineAlignment, activeMaxLines)
-                    preparedActiveLines.add(Triple(line, lineLayout, Pair(linePaint, lineAlignment)))
-                    preparedActiveTexts.add(dispText)
-                    preparedActiveKaraoke.add(lineKaraoke)
-
-                    val visibleBgs = line.backgroundVocals.filter { bg ->
-                        bg.text.isNotBlank() && (
-                                posMs in (bg.startMs - 180L)..(bg.endMs + 240L) ||
-                                        (bg.startMs >= line.timeMs - 150L && bg.endMs <= line.endMs + 250L)
-                                )
-                    }
-                    val bgEntries = ArrayList<Pair<LyricBackgroundVocal, Triple<String, StaticLayout, TextPaint>>>(visibleBgs.size)
-                    for (bg in visibleBgs) {
-                        val bgDisp = fmtText(bg.text)
-                        val bgKaraoke = allowKaraoke && bg.isWordSynced && posMs in bg.startMs..(bg.endMs + karaokeTailMs)
-                        val bgPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-                            color = if (bgKaraoke) bgUnsungColor else bgFullColor
-                            textSize = bgSizePx
-                            typeface = secondaryTypeface
-                            letterSpacing = fontLetterSpacing
-                            setShadowLayer(bgShadowRadius, 0f, bgShadowDy, Color.argb(bgShadowAlpha, 0, 0, 0))
-                        }
-                        val bgLayout = buildMetadataStaticLayout(bgDisp, bgPaint, boxWidthPx, lineAlignment, 2)
-                        bgEntries.add(Pair(bg, Triple(bgDisp, bgLayout, bgPaint)))
-                    }
-                    preparedBgsPerLine.add(bgEntries)
-                }
-
-                var contentH = 0
-                if (prevLayout != null) contentH += prevLayout.height
-                for (i in preparedActiveLines.indices) {
-                    val (_, aLayout, _) = preparedActiveLines[i]
-                    if (contentH > 0) contentH += lineGapPx
-                    contentH += aLayout.height
-                    for ((_, bgTriple) in preparedBgsPerLine[i]) {
-                        contentH += bgGapPx + bgTriple.second.height
-                    }
-                }
-                if (nextLayout != null) {
-                    if (contentH > 0) contentH += lineGapPx
-                    contentH += nextLayout.height
-                }
-
-                if (contentH <= 0) {
-                    hasLyricsTexture = false
-                    return
-                }
-
-                val lineStepPx = (secondarySizePx * 1.25f + lineGapPx).coerceAtLeast(14f * density)
-                val glowPadExtraV = when (userLyricsGlowMode) {
-                    3 -> (32f * density).toInt()
-                    2 -> (24f * density).toInt()
-                    1 -> (16f * density).toInt()
-                    else -> 0
-                }
-                val extraSlidePadPx = max((lineStepPx * 0.55f).toInt().coerceAtLeast((10f * density).toInt()), glowPadExtraV)
-                val slideOffsetPx = if (isTransitioning) {
-                    (1f - transEase) * (lineStepPx * 0.48f) * lyricsSlideDirection
-                } else {
-                    0f
-                }
-
-                val texH = (contentH + padVPx * 2 + extraSlidePadPx * 2).coerceIn(16, 1280)
-                val bmp = Bitmap.createBitmap(targetW, texH, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(bmp)
-                var drawY = padVPx.toFloat() + extraSlidePadPx.toFloat() + slideOffsetPx
-                val featherPx = (18f * texScale).coerceAtLeast(6f)
-
-                if (prevLayout != null) {
-                    val pLeft = resolveBoxLeft(prevAlignment)
-                    canvas.save()
-                    canvas.translate(pLeft.toFloat(), drawY)
-                    if (useExtraHalo) prevLayout.draw(canvas)
-                    prevLayout.draw(canvas)
-                    canvas.restore()
-                    drawY += prevLayout.height + lineGapPx
-                }
-
-                for (i in preparedActiveLines.indices) {
-                    val (line, aLayout, paintAndAlign) = preparedActiveLines[i]
-                    val (linePaint, lineAlign) = paintAndAlign
-                    val dispText = preparedActiveTexts[i]
-                    val lineKaraoke = preparedActiveKaraoke[i]
-                    val aLeft = resolveBoxLeft(lineAlign)
-                    val lineGlowEntry = if (hasLyricsColorGlow) {
-                        getOrBuildLyricGlowEntry(
-                            displayText = dispText,
-                            boxWidthPx = boxWidthPx,
-                            alignment = lineAlign,
-                            maxLines = activeMaxLines,
-                            textSizePx = activeSizePx,
-                            typeface = activeTypeface,
-                            letterSpacing = fontLetterSpacing,
-                            haloColor = currentVibrantHaloColor,
-                            glowMode = userLyricsGlowMode,
-                            density = density,
-                            isBgVocal = false
-                        )
-                    } else null
-
-                    canvas.save()
-                    canvas.translate(aLeft.toFloat(), drawY)
-                    if (lineKaraoke && userLyricsSyllableAnim == 1 && line.words.isNotEmpty()) {
-                        val waveEntry = getOrBuildLyricWaveLayout(
-                            displayText = dispText,
-                            baseLayout = aLayout,
-                            measurePaint = linePaint,
-                            words = line.words,
-                            boxWidthPx = boxWidthPx,
-                            alignment = lineAlign,
-                            maxLines = activeMaxLines,
-                            locale = locale,
-                            isBgVocal = false
-                        )
-                        drawZoomWaveTextLayout(
-                            canvas = canvas,
-                            waveEntry = waveEntry,
-                            baseLayout = aLayout,
-                            basePaint = linePaint,
-                            posMs = posMs,
-                            boxWidthPx = boxWidthPx,
-                            fullColor = fullColor,
-                            featherPx = featherPx,
-                            shadowRadius = activeShadowRadius,
-                            shadowDy = activeShadowDy,
-                            shadowAlpha = activeShadowAlpha,
-                            glowEntry = lineGlowEntry,
-                            glowAlpha = activeAlpha
-                        )
-                    } else if (lineKaraoke) {
-                        drawKaraokeTextLayout(
-                            canvas = canvas,
-                            displayText = dispText,
-                            baseLayout = aLayout,
-                            basePaint = linePaint,
-                            words = line.words,
-                            posMs = posMs,
-                            boxWidthPx = boxWidthPx,
-                            boxLeftPx = aLeft,
-                            sideMarginPx = sideMarginPx,
-                            alignment = lineAlign,
-                            maxLines = activeMaxLines,
-                            fullColor = fullColor,
-                            transparentColor = transparentColor,
-                            featherPx = featherPx,
-                            shadowRadius = activeShadowRadius * 0.92f,
-                            shadowDy = activeShadowDy,
-                            shadowAlpha = (activeShadowAlpha * 0.90f).toInt().coerceIn(0, 235),
-                            useExtraHalo = !hasLyricsColorGlow && useExtraHalo,
-                            glowEntry = lineGlowEntry,
-                            glowAlpha = activeAlpha
-                        )
-                    } else {
-                        if (lineGlowEntry != null && !lineGlowEntry.bitmap.isRecycled && activeAlpha > 2) {
-                            lyricsGlowBlitPaint.alpha = activeAlpha.coerceIn(0, 255)
-                            canvas.drawBitmap(lineGlowEntry.bitmap, -lineGlowEntry.padX.toFloat(), -lineGlowEntry.padY.toFloat(), lyricsGlowBlitPaint)
-                        }
-                        if (!hasLyricsColorGlow && useExtraHalo) aLayout.draw(canvas)
-                        aLayout.draw(canvas)
-                    }
-                    canvas.restore()
-                    drawY += aLayout.height
-
-                    val bgEntries = preparedBgsPerLine[i]
-                    for ((bg, bgTriple) in bgEntries) {
-                        val (bgDisp, bgLayout, bgPaint) = bgTriple
-                        drawY += bgGapPx
-                        val bgKaraoke = allowKaraoke && bg.isWordSynced && posMs in bg.startMs..(bg.endMs + karaokeTailMs)
-                        val bgGlowEntry = if (hasLyricsColorGlow) {
-                            getOrBuildLyricGlowEntry(
-                                displayText = bgDisp,
-                                boxWidthPx = boxWidthPx,
-                                alignment = lineAlign,
-                                maxLines = 2,
-                                textSizePx = bgSizePx,
-                                typeface = secondaryTypeface,
-                                letterSpacing = fontLetterSpacing,
-                                haloColor = currentVibrantHaloColor,
-                                glowMode = userLyricsGlowMode,
-                                density = density,
-                                isBgVocal = true
-                            )
-                        } else null
-                        canvas.save()
-                        canvas.translate(aLeft.toFloat(), drawY)
-                        if (bgKaraoke && userLyricsSyllableAnim == 1 && bg.words.isNotEmpty()) {
-                            val bgWaveEntry = getOrBuildLyricWaveLayout(
-                                displayText = bgDisp,
-                                baseLayout = bgLayout,
-                                measurePaint = bgPaint,
-                                words = bg.words,
-                                boxWidthPx = boxWidthPx,
-                                alignment = lineAlign,
-                                maxLines = 2,
-                                locale = locale,
-                                isBgVocal = true
-                            )
-                            drawZoomWaveTextLayout(
-                                canvas = canvas,
-                                waveEntry = bgWaveEntry,
-                                baseLayout = bgLayout,
-                                basePaint = bgPaint,
-                                posMs = posMs,
-                                boxWidthPx = boxWidthPx,
-                                fullColor = bgFullColor,
-                                featherPx = featherPx * 0.85f,
-                                shadowRadius = bgShadowRadius,
-                                shadowDy = bgShadowDy,
-                                shadowAlpha = bgShadowAlpha,
-                                glowEntry = bgGlowEntry,
-                                glowAlpha = bgActiveAlpha
-                            )
-                        } else if (bgKaraoke) {
-                            drawKaraokeTextLayout(
-                                canvas = canvas,
-                                displayText = bgDisp,
-                                baseLayout = bgLayout,
-                                basePaint = bgPaint,
-                                words = bg.words,
-                                posMs = posMs,
-                                boxWidthPx = boxWidthPx,
-                                boxLeftPx = aLeft,
-                                sideMarginPx = sideMarginPx,
-                                alignment = lineAlign,
-                                maxLines = 2,
-                                fullColor = bgFullColor,
-                                transparentColor = transparentColor,
-                                featherPx = featherPx * 0.82f,
-                                shadowRadius = bgShadowRadius,
-                                shadowDy = bgShadowDy,
-                                shadowAlpha = bgShadowAlpha,
-                                useExtraHalo = !hasLyricsColorGlow && useExtraHalo,
-                                glowEntry = bgGlowEntry,
-                                glowAlpha = bgActiveAlpha
-                            )
-                        } else {
-                            if (bgGlowEntry != null && !bgGlowEntry.bitmap.isRecycled && bgActiveAlpha > 2) {
-                                lyricsGlowBlitPaint.alpha = bgActiveAlpha.coerceIn(0, 255)
-                                canvas.drawBitmap(bgGlowEntry.bitmap, -bgGlowEntry.padX.toFloat(), -bgGlowEntry.padY.toFloat(), lyricsGlowBlitPaint)
-                            }
-                            if (!hasLyricsColorGlow && useExtraHalo) bgLayout.draw(canvas)
-                            bgLayout.draw(canvas)
-                        }
-                        canvas.restore()
-                        drawY += bgLayout.height
-                    }
-                    drawY += lineGapPx
-                }
-
-                if (nextLayout != null) {
-                    val nLeft = resolveBoxLeft(nextAlignment)
-                    canvas.save()
-                    canvas.translate(nLeft.toFloat(), drawY)
-                    if (useExtraHalo) nextLayout.draw(canvas)
-                    nextLayout.draw(canvas)
-                    canvas.restore()
-                }
-
-                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lyricsTextureId)
-                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
-                bmp.recycle()
-
-                lyricsTexWidth = targetW
-                lyricsTexHeight = texH
-                lyricsRenderedHeightPx = texH.toFloat() / texScale
-                hasLyricsTexture = true
-            } catch (e: Throwable) {
-                Log.e("BlurWallpaper", "Erro ao renderizar textura de letras", e)
+            val rendered = lyricsOverlayRenderer.renderLyricsFrame(
+                LyricsRenderRequest(
+                    lines = lines,
+                    activeIndices = activeIndices,
+                    effectiveIdx = effectiveIdx,
+                    posMs = posMs,
+                    surfaceWidth = surfaceWidth,
+                    displayMetrics = resources.displayMetrics,
+                    fontStyle = userLyricsFontStyle,
+                    textSizePercent = userLyricsTextSizePercent,
+                    widthPercent = userLyricsWidthPercent,
+                    alignmentMode = userLyricsAlignment,
+                    layoutLines = userLyricsLayoutLines,
+                    glowMode = userLyricsGlowMode,
+                    vibrantHaloColor = currentVibrantHaloColor,
+                    bgLuma = currentLyricsBgLuma,
+                    allowKaraoke = allowKaraoke,
+                    syllableAnimMode = userLyricsSyllableAnim,
+                    karaokeTailMs = getKaraokeTailWindowMs(),
+                    isAnyKaraokeFrame = isAnyKaraokeFrame,
+                    isTransitioning = isTransitioning,
+                    transEase = transEase,
+                    slideDirection = lyricsSlideDirection
+                )
+            )
+            if (rendered == null) {
                 hasLyricsTexture = false
+                return
             }
+
+            // Upload exclusivo na thread EGL sem reciclar o bitmap reutilizável do LyricsOverlayRenderer
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lyricsTextureId)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, rendered.bitmap, 0)
+
+            lyricsTexWidth = rendered.texWidth
+            lyricsTexHeight = rendered.texHeight
+            lyricsRenderedHeightPx = rendered.renderedHeightPx
+            hasLyricsTexture = true
         }
 
         private fun renderCompositePass(
@@ -8522,7 +6727,7 @@ class BlurVideoWallpaperService : WallpaperService() {
             metadataTexWidth = 0
             metadataTexHeight = 0
             metadataRenderedHeightPx = 0f
-            clearLyricsGlowCache()
+            lyricsOverlayRenderer.release()
             hasLyricsTexture = false
             lyricsTextureDirty = true
             lyricsTexWidth = 0
@@ -8674,16 +6879,12 @@ class BlurVideoWallpaperService : WallpaperService() {
         const val KEY_GLOW_SCALE_V43_MIGRATED = "glow_scale_v43_migrated"
 
         const val TEXT_COLOR_SPEED_STATIC = 3
-        const val DEFAULT_VIBRANT_HALO_COLOR = 0xFFE6ECF7.toInt()
+        const val DEFAULT_VIBRANT_HALO_COLOR = CoverPaletteExtractor.DEFAULT_VIBRANT_HALO_COLOR
         const val DEFAULT_CUSTOM_TEXT_COLOR_1 = 0xFFFF6B9D.toInt()
         const val DEFAULT_CUSTOM_TEXT_COLOR_2 = 0xFFA66CFF.toInt()
         const val DEFAULT_CUSTOM_TEXT_COLOR_3 = 0xFF5CE1E6.toInt()
 
-        fun defaultText3ColorsCopy(): IntArray = intArrayOf(
-            0xFFFFFFFF.toInt(),
-            0xFFDCE7F9.toInt(),
-            0xFFB9CBE6.toInt()
-        )
+        fun defaultText3ColorsCopy(): IntArray = CoverPaletteExtractor.defaultText3ColorsCopy()
 
         fun migrateGlowScaleIfNeeded(prefs: SharedPreferences) {
             if (prefs.getBoolean(KEY_GLOW_SCALE_V43_MIGRATED, false)) return
@@ -8705,278 +6906,23 @@ class BlurVideoWallpaperService : WallpaperService() {
             return prefs.getInt(KEY_LYRICS_GLOW_MODE, 0).coerceIn(0, 3)
         }
 
-        fun isHaloColorMonochrome(rawColor: Int): Boolean {
-            if ((rawColor and 0x00FFFFFF) == (DEFAULT_VIBRANT_HALO_COLOR and 0x00FFFFFF)) return true
-            val r = Color.red(rawColor)
-            val g = Color.green(rawColor)
-            val b = Color.blue(rawColor)
-            val rgbDelta = max(r, max(g, b)) - min(r, min(g, b))
-            if (rgbDelta < 20) return true
-            val hsv = FloatArray(3)
-            Color.colorToHSV(rawColor, hsv)
-            return hsv[1] < 0.16f
-        }
+        fun isHaloColorMonochrome(rawColor: Int): Boolean =
+            CoverPaletteExtractor.isHaloColorMonochrome(rawColor)
 
-        fun clampVibrantHaloColor(rawColor: Int, glowMode: Int = 1): Int {
-            val r = Color.red(rawColor)
-            val g = Color.green(rawColor)
-            val b = Color.blue(rawColor)
-            val rgbDelta = max(r, max(g, b)) - min(r, min(g, b))
-            val hsv = FloatArray(3)
-            Color.colorToHSV(rawColor, hsv)
-            if (rgbDelta < 20 || hsv[1] < 0.16f) {
-                return DEFAULT_VIBRANT_HALO_COLOR
-            }
-            when (glowMode) {
-                3 -> {
-                    hsv[1] = hsv[1].coerceIn(0.80f, 0.96f)
-                    hsv[2] = hsv[2].coerceIn(0.90f, 0.98f)
-                }
-                2 -> {
-                    hsv[1] = hsv[1].coerceIn(0.72f, 0.93f)
-                    hsv[2] = hsv[2].coerceIn(0.84f, 0.95f)
-                }
-                else -> {
-                    hsv[1] = hsv[1].coerceIn(0.62f, 0.88f)
-                    hsv[2] = hsv[2].coerceIn(0.80f, 0.92f)
-                }
-            }
-            return Color.HSVToColor(hsv)
-        }
+        fun clampVibrantHaloColor(rawColor: Int, glowMode: Int = 1): Int =
+            CoverPaletteExtractor.clampVibrantHaloColor(rawColor, glowMode)
 
-        private fun buildMonochromeText3Palette(
-            validCount: Int,
-            sumR: Long,
-            sumG: Long,
-            sumB: Long
-        ): IntArray {
-            val pureWhite = 0xFFFFFFFF.toInt()
-            val lightSilver = 0xFFD8DCE2.toInt()
-            if (validCount <= 0) {
-                return intArrayOf(pureWhite, lightSilver, 0xFFB8C0CC.toInt())
-            }
-            val avgR = (sumR / validCount).toInt().coerceIn(0, 255)
-            val avgG = (sumG / validCount).toInt().coerceIn(0, 255)
-            val avgB = (sumB / validCount).toInt().coerceIn(0, 255)
-            val avgDelta = max(avgR, max(avgG, avgB)) - min(avgR, min(avgG, avgB))
-            val hsv = FloatArray(3)
-            Color.colorToHSV(Color.rgb(avgR, avgG, avgB), hsv)
-            val safeS = if (avgDelta < 8 || hsv[1] < 0.04f) 0f else hsv[1].coerceAtMost(0.14f)
-            val safeV = hsv[2].coerceIn(0.80f, 0.90f)
-            val subtleTone = Color.HSVToColor(floatArrayOf(hsv[0], safeS, safeV))
-            return intArrayOf(pureWhite, lightSilver, subtleTone)
-        }
+        fun extractText3ColorPaletteFromPixels(pixels: IntArray): IntArray =
+            CoverPaletteExtractor.extractText3ColorPaletteFromPixels(pixels)
 
-        fun extractText3ColorPaletteFromPixels(pixels: IntArray): IntArray {
-            if (pixels.isEmpty()) return defaultText3ColorsCopy()
-            val binCount = 18
-            val binWeights = FloatArray(binCount)
-            val binCounts = IntArray(binCount)
-            val binR = FloatArray(binCount)
-            val binG = FloatArray(binCount)
-            val binB = FloatArray(binCount)
-            val hsv = FloatArray(3)
-            var satCount = 0
-            var validCount = 0
-            var sumR = 0L
-            var sumG = 0L
-            var sumB = 0L
+        fun extractText3ColorPaletteFromBitmap(src: Bitmap?): IntArray =
+            CoverPaletteExtractor.extractText3ColorPaletteFromBitmap(src)
 
-            for (c in pixels) {
-                val r = Color.red(c)
-                val g = Color.green(c)
-                val b = Color.blue(c)
-                val maxC = max(r, max(g, b))
-                val minC = min(r, min(g, b))
-                val rgbDelta = maxC - minC
-                Color.colorToHSV(c, hsv)
-                val h = hsv[0]
-                val s = hsv[1]
-                val v = hsv[2]
+        fun extractVibrantHaloColorFromPixels(pixels: IntArray): Int =
+            CoverPaletteExtractor.extractVibrantHaloColorFromPixels(pixels)
 
-                if (v >= 0.06f) {
-                    validCount++
-                    sumR += r
-                    sumG += g
-                    sumB += b
-                }
-
-                // Filtro rigoroso anti-ruído JPEG: elimina pixels cinza/acromáticos antes de pontuar
-                if (rgbDelta < 22 || s < 0.16f || v < 0.16f || (v > 0.96f && s < 0.22f)) continue
-                satCount++
-                val bin = ((h / 20f).toInt()).coerceIn(0, binCount - 1)
-                val chromaNorm = (rgbDelta / 255f).coerceIn(0f, 1f)
-                val w = (0.35f + 0.65f * s) * (0.45f + 0.55f * v) * (0.50f + 0.50f * chromaNorm)
-                binWeights[bin] += w
-                binCounts[bin]++
-                binR[bin] += r * w
-                binG[bin] += g * w
-                binB[bin] += b * w
-            }
-
-            // Se menos de 7% dos pixels válidos tiverem croma real, trata fielmente como capa monocromática
-            val denom = max(validCount, 1)
-            val minChromaticPixels = max((denom * 0.07f).toInt(), 4)
-            if (satCount < minChromaticPixels) {
-                return buildMonochromeText3Palette(validCount, sumR, sumG, sumB)
-            }
-
-            val rankedBins = (0 until binCount)
-                .filter { binWeights[it] > 0.001f }
-                .sortedByDescending { binWeights[it] }
-            if (rankedBins.isEmpty()) {
-                return buildMonochromeText3Palette(validCount, sumR, sumG, sumB)
-            }
-
-            val topWeight = binWeights[rankedBins[0]]
-            val minSecondaryPixels = max((satCount * 0.06f).toInt(), 3)
-            val minSecondaryWeight = topWeight * 0.12f
-
-            val pickedHsv = ArrayList<FloatArray>(3)
-            fun hueDist(h1: Float, h2: Float): Float {
-                val d = abs(h1 - h2) % 360f
-                return if (d > 180f) 360f - d else d
-            }
-
-            for (minDist in floatArrayOf(34f, 22f)) {
-                for (b in rankedBins) {
-                    if (pickedHsv.size >= 3) break
-                    if (pickedHsv.isNotEmpty() && (binCounts[b] < minSecondaryPixels || binWeights[b] < minSecondaryWeight)) {
-                        continue
-                    }
-                    val r = (binR[b] / binWeights[b]).toInt().coerceIn(0, 255)
-                    val g = (binG[b] / binWeights[b]).toInt().coerceIn(0, 255)
-                    val bl = (binB[b] / binWeights[b]).toInt().coerceIn(0, 255)
-                    if (max(r, max(g, bl)) - min(r, min(g, bl)) < 18) continue
-                    val candidate = FloatArray(3)
-                    Color.colorToHSV(Color.rgb(r, g, bl), candidate)
-                    if (candidate[1] < 0.15f) continue
-                    if (pickedHsv.all { hueDist(it[0], candidate[0]) >= minDist }) {
-                        // Preserva o matiz original e garante legibilidade (V >= 0.78) sem saturar artificialmente
-                        val liftedS = candidate[1].coerceIn(0.26f, 0.88f)
-                        val liftedV = candidate[2].coerceIn(0.80f, 1.0f)
-                        pickedHsv.add(floatArrayOf(candidate[0], liftedS, liftedV))
-                    }
-                }
-            }
-
-            if (pickedHsv.isEmpty()) {
-                return buildMonochromeText3Palette(validCount, sumR, sumG, sumB)
-            }
-
-            // Nunca gira o matiz para o lado oposto (+120°/+240°): preenche slots restantes com variações
-            // reais de brilho/saturação ou análogo bem próximo (±14°) derivado da(s) cor(es) existentes
-            if (pickedHsv.size == 1) {
-                val c0 = pickedHsv[0]
-                pickedHsv.add(floatArrayOf(c0[0], (c0[1] * 0.42f).coerceIn(0.12f, 0.48f), 0.98f))
-                val nearH = (c0[0] + 14f) % 360f
-                val nearS = (c0[1] * 0.86f).coerceIn(0.24f, 0.86f)
-                val nearV = (c0[2] * 0.94f).coerceIn(0.78f, 0.96f)
-                pickedHsv.add(floatArrayOf(nearH, nearS, nearV))
-            } else if (pickedHsv.size == 2) {
-                val c0 = pickedHsv[0]
-                pickedHsv.add(floatArrayOf(c0[0], (c0[1] * 0.40f).coerceIn(0.12f, 0.45f), 0.98f))
-            }
-
-            return IntArray(3) { idx -> Color.HSVToColor(pickedHsv[idx]) }
-        }
-
-        fun extractText3ColorPaletteFromBitmap(src: Bitmap?): IntArray {
-            if (src == null || src.isRecycled || src.width <= 0 || src.height <= 0) {
-                return defaultText3ColorsCopy()
-            }
-            return try {
-                val sampleDim = 24
-                val tiny = Bitmap.createScaledBitmap(src, sampleDim, sampleDim, true)
-                val pixels = IntArray(sampleDim * sampleDim)
-                tiny.getPixels(pixels, 0, sampleDim, 0, 0, sampleDim, sampleDim)
-                if (tiny !== src) tiny.recycle()
-                extractText3ColorPaletteFromPixels(pixels)
-            } catch (_: Throwable) {
-                defaultText3ColorsCopy()
-            }
-        }
-
-        fun extractVibrantHaloColorFromPixels(pixels: IntArray): Int {
-            if (pixels.isEmpty()) return DEFAULT_VIBRANT_HALO_COLOR
-            val binCount = 18
-            val binWeights = FloatArray(binCount)
-            val binPeakScore = FloatArray(binCount)
-            val binR = FloatArray(binCount)
-            val binG = FloatArray(binCount)
-            val binB = FloatArray(binCount)
-            val hsv = FloatArray(3)
-            var satPixelCount = 0
-            var validCount = 0
-
-            for (c in pixels) {
-                val r = Color.red(c)
-                val g = Color.green(c)
-                val b = Color.blue(c)
-                val rgbDelta = max(r, max(g, b)) - min(r, min(g, b))
-                Color.colorToHSV(c, hsv)
-                val h = hsv[0]
-                val s = hsv[1]
-                val v = hsv[2]
-                if (v >= 0.06f) validCount++
-                // Filtro duplo anti-ruído JPEG: evita amplificar cinzas/P&B para rosa/magenta
-                if (rgbDelta < 26 || v < 0.20f || s < 0.22f || (v > 0.96f && s < 0.24f)) continue
-                satPixelCount++
-                val bin = ((h / 20f).toInt()).coerceIn(0, binCount - 1)
-                val chromaNorm = (rgbDelta / 255f).coerceIn(0f, 1f)
-                val vividScore = s * s * v * chromaNorm
-                val weight = vividScore * (0.65f + 0.35f * s)
-                binWeights[bin] += weight
-                if (vividScore > binPeakScore[bin]) binPeakScore[bin] = vividScore
-                binR[bin] += r * weight
-                binG[bin] += g * weight
-                binB[bin] += b * weight
-            }
-
-            // Capas monocromáticas / P&B (< 7% pixels com croma real) recebem halo neutro prateado
-            val denom = max(validCount, 1)
-            if (satPixelCount < max((denom * 0.07f).toInt(), 4)) {
-                return DEFAULT_VIBRANT_HALO_COLOR
-            }
-
-            var bestBin = -1
-            var bestScore = 0f
-            for (b in 0 until binCount) {
-                if (binWeights[b] <= 0.0001f) continue
-                val combined = binWeights[b] * (0.45f + 0.55f * binPeakScore[b])
-                if (combined > bestScore) {
-                    bestScore = combined
-                    bestBin = b
-                }
-            }
-            if (bestBin < 0 || binWeights[bestBin] <= 0.0001f) {
-                return DEFAULT_VIBRANT_HALO_COLOR
-            }
-
-            val avgR = (binR[bestBin] / binWeights[bestBin]).toInt().coerceIn(0, 255)
-            val avgG = (binG[bestBin] / binWeights[bestBin]).toInt().coerceIn(0, 255)
-            val avgB = (binB[bestBin] / binWeights[bestBin]).toInt().coerceIn(0, 255)
-            if (max(avgR, max(avgG, avgB)) - min(avgR, min(avgG, avgB)) < 20) {
-                return DEFAULT_VIBRANT_HALO_COLOR
-            }
-            return clampVibrantHaloColor(Color.rgb(avgR, avgG, avgB), glowMode = 1)
-        }
-
-        fun extractVibrantHaloColorFromBitmap(src: Bitmap?): Int {
-            if (src == null || src.isRecycled || src.width <= 0 || src.height <= 0) {
-                return DEFAULT_VIBRANT_HALO_COLOR
-            }
-            return try {
-                val sampleDim = 24
-                val tiny = Bitmap.createScaledBitmap(src, sampleDim, sampleDim, true)
-                val pixels = IntArray(sampleDim * sampleDim)
-                tiny.getPixels(pixels, 0, sampleDim, 0, 0, sampleDim, sampleDim)
-                if (tiny !== src) tiny.recycle()
-                extractVibrantHaloColorFromPixels(pixels)
-            } catch (_: Throwable) {
-                DEFAULT_VIBRANT_HALO_COLOR
-            }
-        }
+        fun extractVibrantHaloColorFromBitmap(src: Bitmap?): Int =
+            CoverPaletteExtractor.extractVibrantHaloColorFromBitmap(src)
 
         fun normalizeTextSizePercent(raw: Int): Int {
             return when (raw) {
